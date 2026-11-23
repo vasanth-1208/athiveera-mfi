@@ -37,33 +37,43 @@ export interface PendingOverdueResult {
  * Used identically by both /api/pending and /api/dashboard to guarantee
  * that metrics, cards, and priority follow-ups match across all views.
  */
+let lastOverdueSyncTime = 0;
+const SYNC_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes throttle for write-on-read
+
 export async function getPendingOverdueRegister(params: PendingOverdueFilter): Promise<PendingOverdueResult> {
   const { branchId, weekday, status = 'ALL', search } = params;
 
-  // Auto-mark any installment whose due date has passed (< today) and has positive balance as OVERDUE (excluding BAD_DEBT)
   const todayStart = new Date();
   todayStart.setHours(0, 0, 0, 0);
 
-  await Installment.updateMany(
-    {
-      dueDate: { $lt: todayStart },
-      balanceAmount: { $gt: 0 },
-      status: { $nin: ['OVERDUE', 'BAD_DEBT', 'PAID', 'WAIVED', 'DISCOUNT'] }
-    },
-    { $set: { status: 'OVERDUE' } }
-  );
+  // Auto-mark past due installments as OVERDUE with 5-minute interval throttle to eliminate Atlas write-lock storms
+  const nowMs = Date.now();
+  if (nowMs - lastOverdueSyncTime > SYNC_INTERVAL_MS) {
+    lastOverdueSyncTime = nowMs;
+    try {
+      await Installment.updateMany(
+        {
+          dueDate: { $lt: todayStart },
+          balanceAmount: { $gt: 0 },
+          status: { $nin: ['OVERDUE', 'BAD_DEBT', 'PAID', 'WAIVED', 'DISCOUNT'] }
+        },
+        { $set: { status: 'OVERDUE' } }
+      );
 
-  // Auto-mark loan status to OVERDUE when it has overdue installments but is still ACTIVE
-  const loansWithOverdueInsts = await Installment.distinct('loanId', {
-    dueDate: { $lt: todayStart },
-    balanceAmount: { $gt: 0 },
-    status: 'OVERDUE'
-  });
-  if (loansWithOverdueInsts.length > 0) {
-    await Loan.updateMany(
-      { _id: { $in: loansWithOverdueInsts }, status: 'ACTIVE' },
-      { $set: { status: 'OVERDUE' } }
-    );
+      const loansWithOverdueInsts = await Installment.distinct('loanId', {
+        dueDate: { $lt: todayStart },
+        balanceAmount: { $gt: 0 },
+        status: 'OVERDUE'
+      });
+      if (loansWithOverdueInsts.length > 0) {
+        await Loan.updateMany(
+          { _id: { $in: loansWithOverdueInsts }, status: 'ACTIVE' },
+          { $set: { status: 'OVERDUE' } }
+        );
+      }
+    } catch (e) {
+      // Non-blocking write failure fallback
+    }
   }
 
   // Build branch-scoped target filter
@@ -109,12 +119,67 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
     .populate('groupId', 'name collectionDay staffName groupCode')
     .lean();
 
+  const activeCandidates = overdueLoans.filter(ol => ol.status !== 'CLOSED' && ol.status !== 'SETTLED' && (ol.outstandingTotal || 0) > 0);
+  const candidateLoanIds = activeCandidates.map(ol => ol._id);
+  const candidateCustIds = activeCandidates.map(ol => (ol.customerId as any)?._id || ol.customerId).filter(Boolean);
+
+  // Pre-fetch FollowUps and Installments in 2 batch queries to eliminate N+1 roundtrips
+  let sDate: Date | null = null;
+  let eDate: Date | null = null;
+  const batchInstQuery: any = {
+    loanId: { $in: candidateLoanIds },
+    $or: [
+      { status: { $in: ['OVERDUE', 'BAD_DEBT'] } },
+      { dueDate: { $lt: todayStart }, balanceAmount: { $gt: 0 } }
+    ]
+  };
+
+  if (params.startDate && params.endDate) {
+    sDate = new Date(params.startDate);
+    sDate.setHours(0, 0, 0, 0);
+    eDate = new Date(params.endDate);
+    eDate.setHours(23, 59, 59, 999);
+    batchInstQuery.dueDate = { $gte: sDate, $lte: eDate };
+  }
+
+  const [batchFollowUps, batchInsts] = await Promise.all([
+    candidateLoanIds.length > 0 || candidateCustIds.length > 0
+      ? FollowUp.find({
+          $or: [
+            { loanId: { $in: candidateLoanIds } },
+            { customerId: { $in: candidateCustIds } }
+          ]
+        }).lean()
+      : [],
+    candidateLoanIds.length > 0
+      ? Installment.find(batchInstQuery).select('loanId balanceAmount status dueDate').lean()
+      : []
+  ]);
+
+  const followUpByLoanId = new Map<string, any>();
+  const followUpByCustId = new Map<string, any>();
+  for (const f of batchFollowUps) {
+    if (f.loanId) followUpByLoanId.set(String(f.loanId), f);
+    if (f.customerId) followUpByCustId.set(String(f.customerId), f);
+  }
+
+  const instsByLoanId = new Map<string, any[]>();
+  for (const inst of batchInsts) {
+    const k = String(inst.loanId);
+    let arr = instsByLoanId.get(k);
+    if (!arr) {
+      arr = [];
+      instsByLoanId.set(k, arr);
+    }
+    arr.push(inst);
+  }
+
   const followUps: any[] = [];
   const processedLoanIds = new Set<string>();
 
   for (const ol of overdueLoans) {
     // Exclude closed or settled loans
-    if (ol.status === 'CLOSED' || ol.status === 'SETTLED' || ol.outstandingTotal <= 0) {
+    if (ol.status === 'CLOSED' || ol.status === 'SETTLED' || (ol.outstandingTotal || 0) <= 0) {
       continue;
     }
 
@@ -126,32 +191,10 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
 
     if (weekday && weekday !== 'ALL' && cDay !== weekday) continue;
 
-    // Look up any saved remarks / follow-up details from FollowUp collection
-    const f = await FollowUp.findOne({ 
-      $or: [
-        { loanId: ol._id },
-        { customerId: c?._id }
-      ]
-    }).lean();
+    // Fast O(1) in-memory lookup instead of findOne
+    const f = followUpByLoanId.get(String(ol._id)) || (c?._id ? followUpByCustId.get(String(c._id)) : null);
 
-    // Calculate actual overdue from installments (with optional date range filter)
-    const instQuery: any = {
-      loanId: ol._id,
-      $or: [
-        { status: { $in: ['OVERDUE', 'BAD_DEBT'] } },
-        { dueDate: { $lt: todayStart }, balanceAmount: { $gt: 0 } }
-      ]
-    };
-
-    if (params.startDate && params.endDate) {
-      const s = new Date(params.startDate);
-      s.setHours(0, 0, 0, 0);
-      const e = new Date(params.endDate);
-      e.setHours(23, 59, 59, 999);
-      instQuery.dueDate = { $gte: s, $lte: e };
-    }
-
-    const overdueInsts = await Installment.find(instQuery).lean();
+    const overdueInsts = instsByLoanId.get(String(ol._id)) || [];
 
     if (params.startDate && params.endDate && overdueInsts.length === 0) {
       continue;

@@ -370,7 +370,7 @@ export const Collections: React.FC = () => {
       staffId: selectedStaffId !== 'ALL' ? selectedStaffId : undefined,
       date: selectedDate
     }),
-    enabled: isManagerOrAdmin
+    enabled: isManagerOrAdmin && selectedDay === 'WEEKLY'
   });
 
   const recordMutation = useMutation({

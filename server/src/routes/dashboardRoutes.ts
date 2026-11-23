@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { Customer } from '../models/Customer';
 import { Group } from '../models/Group';
 import { Loan } from '../models/Loan';
@@ -32,59 +33,112 @@ router.get('/metrics', async (req: Request, res: Response) => {
       query.branchId = branchId;
     }
 
-    // 1-4. Fetch counts and disbursed loans in parallel
+    const aggBranchMatch: any = {};
+    if (query.branchId) {
+      aggBranchMatch.branchId = new mongoose.Types.ObjectId(String(query.branchId));
+    }
+
+    // 1-4. Fetch counts and aggregated loan financials natively in parallel
     const [
       selectedBranch,
       totalCustomers,
       activeGroups,
       activeLoans,
-      allDisbursedLoans
+      loanFinancialsAgg
     ] = await Promise.all([
       query.branchId ? Branch.findById(query.branchId) : null,
       Customer.countDocuments(query),
       Group.countDocuments({ ...query, status: 'LIVE' }),
       Loan.countDocuments({ ...query, status: { $in: ['ACTIVE', 'OVERDUE'] } }),
-      Loan.find({
-        ...query,
-        status: { $in: ['ACTIVE', 'OVERDUE', 'CLOSED', 'SETTLED'] }
-      }).lean()
+      Loan.aggregate([
+        {
+          $match: {
+            ...aggBranchMatch,
+            status: { $in: ['ACTIVE', 'OVERDUE', 'CLOSED', 'SETTLED'] }
+          }
+        },
+        {
+          $group: {
+            _id: null,
+            totalMembersGiven: { $sum: 1 },
+            totalLoanAmountGiven: { $sum: '$principal' },
+            totalDocCharges: { $sum: { $ifNull: ['$docCharges', 0] } },
+            totalInterest: { $sum: { $ifNull: ['$interestAmount', 0] } },
+            totalCollectedWithSavings: { $sum: { $ifNull: ['$totalPaid', 0] } },
+            totalPrincipalOutstanding: {
+              $sum: {
+                $cond: [
+                  { $in: ['$status', ['ACTIVE', 'OVERDUE']] },
+                  { $ifNull: ['$outstandingPrincipal', 0] },
+                  0
+                ]
+              }
+            },
+            totalRouteBalance: {
+              $sum: {
+                $cond: [
+                  { $in: ['$status', ['ACTIVE', 'OVERDUE']] },
+                  {
+                    $cond: [
+                      { $ne: [{ $type: '$outstandingTotal' }, 'missing'] },
+                      { $ifNull: ['$outstandingTotal', 0] },
+                      {
+                        $max: [
+                          0,
+                          {
+                            $subtract: [
+                              { $add: ['$principal', '$interestAmount', { $ifNull: ['$savingsAmount', 0] }] },
+                              { $ifNull: ['$totalPaid', 0] }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  0
+                ]
+              }
+            },
+            totalCollectedAmount: {
+              $sum: {
+                $cond: [
+                  { $in: ['$status', ['ACTIVE', 'OVERDUE']] },
+                  { $ifNull: ['$totalPaid', 0] },
+                  {
+                    $cond: [
+                      { $gt: [{ $ifNull: ['$totalPaid', 0] }, { $add: ['$principal', '$interestAmount'] }] },
+                      { $max: [0, { $subtract: [{ $ifNull: ['$totalPaid', 0] }, { $ifNull: ['$savingsAmount', 0] }] }] },
+                      { $ifNull: ['$totalPaid', 0] }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ])
     ]);
 
-    let totalLoanAmountGiven = 0;
-    let totalDocCharges = 0;
-    let totalInterest = 0;
-    let totalCollectedAmount = 0;
-    let totalRouteBalance = 0;
-    let totalPrincipalOutstanding = 0;
-    let totalCollectedWithSavings = 0;
-    let totalRepaymentWithSavings = 0;
+    const fin = loanFinancialsAgg[0] || {
+      totalMembersGiven: 0,
+      totalLoanAmountGiven: 0,
+      totalDocCharges: 0,
+      totalInterest: 0,
+      totalCollectedWithSavings: 0,
+      totalPrincipalOutstanding: 0,
+      totalRouteBalance: 0,
+      totalCollectedAmount: 0
+    };
 
-    allDisbursedLoans.forEach(l => {
-      const isLive = l.status === 'ACTIVE' || l.status === 'OVERDUE';
-      const principal = l.principal || 0;
-      const interest = l.interestAmount || 0;
-      const docCharges = l.docCharges || 0;
-      const savings = l.savingsAmount || 0;
-      const paid = l.totalPaid || 0;
-
-      totalLoanAmountGiven += principal;
-      totalDocCharges += docCharges;
-      totalInterest += interest;
-      totalCollectedWithSavings += paid;
-
-      if (isLive) {
-        // LIVE LOANS: Add / keep savings until the loan is closed
-        totalCollectedAmount += paid;
-        const balWithSavings = l.outstandingTotal !== undefined ? l.outstandingTotal : Math.max(0, (principal + interest + savings) - paid);
-        totalRouteBalance += balWithSavings;
-        totalPrincipalOutstanding += (l.outstandingPrincipal || 0);
-        totalRepaymentWithSavings += balWithSavings;
-      } else {
-        // CLOSED LOANS: Minus the savings upon loan closure (if paid was gross with savings; otherwise retain net)
-        const netPaid = paid > (principal + interest) ? Math.max(0, paid - savings) : paid;
-        totalCollectedAmount += netPaid;
-      }
-    });
+    const totalLoanAmountGiven = fin.totalLoanAmountGiven;
+    const totalDocCharges = fin.totalDocCharges;
+    const totalInterest = fin.totalInterest;
+    const totalCollectedWithSavings = fin.totalCollectedWithSavings;
+    const totalPrincipalOutstanding = fin.totalPrincipalOutstanding;
+    const totalRouteBalance = fin.totalRouteBalance;
+    const totalRepaymentWithSavings = fin.totalRouteBalance;
+    const totalCollectedAmount = fin.totalCollectedAmount;
+    const totalMembersGiven = fin.totalMembersGiven;
 
     // Contractual Loan + Interest contract
     const totalContractualPayable = totalLoanAmountGiven + totalInterest;
@@ -110,7 +164,7 @@ router.get('/metrics', async (req: Request, res: Response) => {
     }).select('_id').lean();
     const activeRouteLoanIds = activeRouteLoans.map(l => l._id);
 
-    // Batch query installments and payments for today's route
+    // Batch query installments and payments for today's route with selective projections
     const [targetInstallments, todayRoutePayments] = await Promise.all([
       Installment.find({
         loanId: { $in: activeRouteLoanIds },
@@ -119,12 +173,12 @@ router.get('/metrics', async (req: Request, res: Response) => {
           { paidDate: { $gte: todayRouteStart, $lte: todayRouteEnd } },
           { status: { $in: ['PENDING', 'PARTIAL', 'OVERDUE'] } }
         ]
-      }).sort({ installmentNumber: 1 }).lean(),
+      }).select('loanId dueDate paidDate status expectedAmount balanceAmount installmentNumber').sort({ installmentNumber: 1 }).lean(),
       Payment.find({
         groupId: { $in: routeGroupIds },
         paymentDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
         isReversed: false
-      }).lean()
+      }).select('amount').lean()
     ]);
 
     const instMap = new Map<string, any[]>();
@@ -212,7 +266,9 @@ router.get('/metrics', async (req: Request, res: Response) => {
       try {
         const ledger = await getFullDailyLedger(selectedBranch._id, todayDateKey);
         totalCashBalance = Math.max(0, ledger.closingBalance || 0);
-        await Branch.findByIdAndUpdate(selectedBranch._id, { cashBalance: totalCashBalance });
+        if (selectedBranch.cashBalance !== totalCashBalance) {
+          Branch.findByIdAndUpdate(selectedBranch._id, { cashBalance: totalCashBalance }).catch(() => {});
+        }
       } catch (e) {
         totalCashBalance = Math.max(0, selectedBranch.cashBalance || 0);
       }
@@ -224,7 +280,9 @@ router.get('/metrics', async (req: Request, res: Response) => {
           const ledger = await getFullDailyLedger(b._id, todayDateKey);
           const bCash = Math.max(0, ledger.closingBalance || 0);
           totalCashBalance += bCash;
-          await Branch.findByIdAndUpdate(b._id, { cashBalance: bCash });
+          if (b.cashBalance !== bCash) {
+            Branch.findByIdAndUpdate(b._id, { cashBalance: bCash }).catch(() => {});
+          }
         } catch (e) {
           totalCashBalance += Math.max(0, b.cashBalance || 0);
         }
@@ -232,7 +290,6 @@ router.get('/metrics', async (req: Request, res: Response) => {
       }
     }
 
-    const totalMembersGiven = allDisbursedLoans.length;
     const totalOutstanding = totalCashBalance + totalBalanceCollection;
 
     res.json({
@@ -281,9 +338,14 @@ router.get('/charts', async (req: Request, res: Response) => {
       query.branchId = branchId;
     }
 
+    const aggBranchMatch: any = {};
+    if (query.branchId) {
+      aggBranchMatch.branchId = new mongoose.Types.ObjectId(String(query.branchId));
+    }
+
     // 1. Weekday distribution of groups & loans
     const weekdayDistribution = await Group.aggregate([
-      { $match: { ...query, status: 'LIVE' } },
+      { $match: { ...aggBranchMatch, status: 'LIVE' } },
       { $group: { _id: '$collectionDay', count: { $sum: 1 }, totalMembers: { $sum: '$totalMembers' } } }
     ]);
 
@@ -311,7 +373,7 @@ router.get('/charts', async (req: Request, res: Response) => {
 
     // 3. Loan status breakdown
     const loanStatuses = await Loan.aggregate([
-      { $match: query },
+      { $match: aggBranchMatch },
       { $group: { _id: '$status', count: { $sum: 1 }, totalPrincipal: { $sum: '$principal' } } }
     ]);
 

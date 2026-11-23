@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
+import { useDebounce } from '../hooks/useDebounce';
 import { 
   HandCoins, 
   Plus, 
@@ -100,6 +101,7 @@ export const Loans: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [showClosed, setShowClosed] = useState(false);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(false);
 
   // Verification modal states (for Collection Staff or Manager)
@@ -198,34 +200,38 @@ export const Loans: React.FC = () => {
 
   // Queries
   const { data: loansData, isLoading } = useQuery({
-    queryKey: ['loans', selectedBranchId, statusFilter, search, user?.role, user?._id],
+    queryKey: ['loans', selectedBranchId, statusFilter, debouncedSearch, user?.role, user?._id],
     queryFn: () => api.getLoans({
       branchId: selectedBranchId,
       status: statusFilter !== 'ALL' ? statusFilter : undefined,
-      search: search || undefined,
+      search: debouncedSearch || undefined,
       limit: 1000
     })
   });
 
   const { data: customersData } = useQuery({
     queryKey: ['customersList', selectedBranchId],
-    queryFn: () => api.getCustomers({ branchId: selectedBranchId, limit: 1000 })
+    queryFn: () => api.getCustomers({ branchId: selectedBranchId, limit: 1000 }),
+    staleTime: 5 * 60 * 1000
   });
 
   const { data: groupsData } = useQuery({
     queryKey: ['groupsList', selectedBranchId],
-    queryFn: () => api.getGroups({ branchId: selectedBranchId })
+    queryFn: () => api.getGroups({ branchId: selectedBranchId }),
+    staleTime: 5 * 60 * 1000
   });
 
   const { data: staffUsersData } = useQuery({
     queryKey: ['staffUsersList', selectedBranchId],
     queryFn: () => api.getUsers({ role: 'COLLECTION_STAFF', branchId: selectedBranchId }),
-    enabled: isManagerOrAdmin
+    enabled: isManagerOrAdmin,
+    staleTime: 5 * 60 * 1000
   });
 
   const { data: presetsData } = useQuery({
     queryKey: ['loanPresets'],
-    queryFn: () => api.getLoanPresets()
+    queryFn: () => api.getLoanPresets(),
+    staleTime: 10 * 60 * 1000
   });
 
   const rawLoans = loansData?.loans || [];

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
+import { useDebounce } from '../hooks/useDebounce';
 import {
   Users,
   Search,
@@ -35,6 +36,7 @@ export const Customers: React.FC = () => {
 
   // Filters & Pagination State
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
   const [area, setArea] = useState('');
   const [sortBy, setSortBy] = useState('id_asc');
   const [page, setPage] = useState(1);
@@ -130,16 +132,17 @@ export const Customers: React.FC = () => {
   };
 
   const { data, isLoading } = useQuery({
-    queryKey: ['customers', selectedBranchId, search, area, page, pageSize, sortBy],
+    queryKey: ['customers', selectedBranchId, debouncedSearch, area, page, pageSize, sortBy],
     queryFn: () =>
       api.getCustomers({
         branchId: selectedBranchId,
-        search,
+        search: debouncedSearch,
         area,
         page,
         limit: pageSize === 'ALL' ? 'all' : pageSize,
         sortBy
-      })
+      }),
+    staleTime: 30 * 1000
   });
 
   const handlePageChange = (newPage: number) => {

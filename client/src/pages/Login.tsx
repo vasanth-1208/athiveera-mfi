@@ -11,14 +11,31 @@ export const Login: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const { login } = useAuth();
+  const { login, user, token, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const isPwaApp = isPwa();
+
+  useEffect(() => {
+    if (!authLoading && token && user) {
+      navigate(user.role === 'COLLECTION_STAFF' ? '/collections' : '/', { replace: true });
+    }
+  }, [authLoading, token, user, navigate]);
 
   useEffect(() => {
     // Silently pre-warm cloud backend container on login screen load
     api.pingHealth();
   }, []);
+
+  if (authLoading || (token && user)) {
+    return (
+      <div className="min-h-screen bg-[#120e0b] flex items-center justify-center p-4">
+        <div className="flex flex-col items-center gap-3 text-amber-200">
+          <Loader2 className="w-8 h-8 animate-spin text-amber-500" />
+          <p className="text-xs font-semibold tracking-wide">Checking active session...</p>
+        </div>
+      </div>
+    );
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

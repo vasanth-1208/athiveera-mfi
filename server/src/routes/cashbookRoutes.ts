@@ -226,6 +226,20 @@ const computeSingleDayTransactions = async (branchId: any, dateKey: string, bran
   return { credits, debits, totalCredits, totalDebits };
 };
 
+// In-memory cache for past historical daily closing balances
+const dailyClosingCache = new Map<string, number>();
+
+export const invalidateLedgerCache = (branchId?: any) => {
+  if (branchId) {
+    const prefix = `${String(branchId)}:`;
+    for (const key of dailyClosingCache.keys()) {
+      if (key.startsWith(prefix)) dailyClosingCache.delete(key);
+    }
+  } else {
+    dailyClosingCache.clear();
+  }
+};
+
 const computeSingleDayLedger = async (branchId: any, dateKey: string, openingBalance: number, branchCode?: string) => {
   const tx = await computeSingleDayTransactions(branchId, dateKey, branchCode);
   const closingBalance = openingBalance + tx.totalCredits - tx.totalDebits;
@@ -249,9 +263,20 @@ const computeClosingBalanceUpTo = async (branchId: any, upToDateKey: string): Pr
     return 84679;
   }
 
+  const todayDateKey = new Date().toISOString().split('T')[0];
+
   // Base 2026-10-29 closing balance (opening 84,679 + live 29th credits - debits)
-  const ledger29 = await computeSingleDayLedger(branchId, '2026-10-29', 84679, 'POLLACHI');
-  let currentClosing = ledger29.closingBalance;
+  const cacheKey29 = `${String(branchId)}:2026-10-29`;
+  let currentClosing: number;
+  if (dailyClosingCache.has(cacheKey29) && todayDateKey !== '2026-10-29') {
+    currentClosing = dailyClosingCache.get(cacheKey29)!;
+  } else {
+    const ledger29 = await computeSingleDayLedger(branchId, '2026-10-29', 84679, 'POLLACHI');
+    currentClosing = ledger29.closingBalance;
+    if (todayDateKey !== '2026-10-29') {
+      dailyClosingCache.set(cacheKey29, currentClosing);
+    }
+  }
 
   if (upToDateKey === '2026-10-29') {
     return currentClosing;
@@ -260,8 +285,16 @@ const computeClosingBalanceUpTo = async (branchId: any, upToDateKey: string): Pr
   // Chain day by day from 2026-10-30 up to upToDateKey: Opening(D) = Closing(D-1)
   let curDate = '2026-10-30';
   while (curDate <= upToDateKey) {
-    const dayLedger = await computeSingleDayLedger(branchId, curDate, currentClosing, 'POLLACHI');
-    currentClosing = dayLedger.closingBalance;
+    const cacheKey = `${String(branchId)}:${curDate}`;
+    if (dailyClosingCache.has(cacheKey) && curDate < todayDateKey) {
+      currentClosing = dailyClosingCache.get(cacheKey)!;
+    } else {
+      const dayLedger = await computeSingleDayLedger(branchId, curDate, currentClosing, 'POLLACHI');
+      currentClosing = dayLedger.closingBalance;
+      if (curDate < todayDateKey) {
+        dailyClosingCache.set(cacheKey, currentClosing);
+      }
+    }
     if (curDate === upToDateKey) break;
     curDate = getNextDateKey(curDate);
   }

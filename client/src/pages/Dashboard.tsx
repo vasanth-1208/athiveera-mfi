@@ -25,7 +25,8 @@ export const Dashboard: React.FC = () => {
   const { data: metricsData, isLoading: loadingMetrics } = useQuery({
     queryKey: ['dashboardMetrics', selectedBranchId],
     queryFn: () => api.getDashboardMetrics({ branchId: selectedBranchId }),
-    refetchInterval: 30000
+    staleTime: 60000,
+    refetchInterval: 60000
   });
 
   const metrics = metricsData?.metrics;

@@ -504,21 +504,21 @@ router.get('/monthly', async (req: Request, res: Response) => {
     const baseQuery: any = {};
     if (branchId) baseQuery.branchId = branchId;
 
-    const loansDisbursed = await Loan.find({
-      ...baseQuery,
-      disbursedDate: { $gte: startOfMonth, $lte: endOfMonth }
-    }).populate('customerId', 'name phone').populate('groupId', 'name');
-
-    const payments = await Payment.find({
-      ...baseQuery,
-      paymentDate: { $gte: startOfMonth, $lte: endOfMonth }
-    });
-
-    const expenses = await Expense.find({
-      ...baseQuery,
-      expenseDate: { $gte: startOfMonth, $lte: endOfMonth },
-      status: 'APPROVED'
-    });
+    const [loansDisbursed, payments, expenses] = await Promise.all([
+      Loan.find({
+        ...baseQuery,
+        disbursedDate: { $gte: startOfMonth, $lte: endOfMonth }
+      }).populate('customerId', 'name phone').populate('groupId', 'name').lean(),
+      Payment.find({
+        ...baseQuery,
+        paymentDate: { $gte: startOfMonth, $lte: endOfMonth }
+      }).lean(),
+      Expense.find({
+        ...baseQuery,
+        expenseDate: { $gte: startOfMonth, $lte: endOfMonth },
+        status: 'APPROVED'
+      }).lean()
+    ]);
 
     const totalPrincipalDisbursed = loansDisbursed.reduce((sum, l) => sum + (l.principal || 0), 0);
     const totalDocCharges = loansDisbursed.reduce((sum, l) => sum + (l.docCharges || 0), 0);

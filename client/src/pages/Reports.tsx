@@ -142,19 +142,22 @@ export const Reports: React.FC = () => {
     queryFn: () => isDateRangeMode
       ? api.getDailyReport({ branchId: selectedBranchId, startDate, endDate })
       : api.getDailyReport({ branchId: selectedBranchId, date: selectedDate }),
-    enabled: activeTab === 'DAILY'
+    enabled: activeTab === 'DAILY',
+    staleTime: 60 * 1000
   });
 
   const { data: weeklyData, isLoading: isWeeklyLoading } = useQuery({
     queryKey: ['reportWeekly', selectedBranchId],
     queryFn: () => api.getWeeklyReport({ branchId: selectedBranchId }),
-    enabled: activeTab === 'WEEKLY'
+    enabled: activeTab === 'WEEKLY',
+    staleTime: 60 * 1000
   });
 
   const { data: monthlyData, isLoading: isMonthlyLoading } = useQuery({
     queryKey: ['reportMonthly', selectedBranchId, selectedYear, selectedMonth],
     queryFn: () => api.getMonthlyReport({ branchId: selectedBranchId, year: selectedYear, month: selectedMonth }),
-    enabled: activeTab === 'MONTHLY'
+    enabled: activeTab === 'MONTHLY',
+    staleTime: 60 * 1000
   });
 
   const { data: pendingData, isLoading: isPendingLoading } = useQuery({
@@ -165,7 +168,8 @@ export const Reports: React.FC = () => {
       startDate: pendingIsRangeMode ? pendingStartDate : undefined,
       endDate: pendingIsRangeMode ? pendingEndDate : undefined
     }),
-    enabled: activeTab === 'PENDING_EMI'
+    enabled: activeTab === 'PENDING_EMI',
+    staleTime: 60 * 1000
   });
 
   const { data: plData, isLoading: isPlLoading } = useQuery({
@@ -175,7 +179,8 @@ export const Reports: React.FC = () => {
       startDate: plIsRangeMode ? plStartDate : undefined,
       endDate: plIsRangeMode ? plEndDate : undefined
     }),
-    enabled: activeTab === 'PROFIT_LOSS'
+    enabled: activeTab === 'PROFIT_LOSS',
+    staleTime: 60 * 1000
   });
 
   const months = [

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Clock, Phone, MessageSquare, CheckCircle, Search, Filter, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
+import { useDebounce } from '../hooks/useDebounce';
 
 const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
 
@@ -12,6 +13,7 @@ export const Pending: React.FC = () => {
   const [selectedDay, setSelectedDay] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'OVERDUE' | 'BAD_DEBT'>('ALL');
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
   const [selectedFollowUp, setSelectedFollowUp] = useState<any | null>(null);
   const [remarks, setRemarks] = useState('');
   const [nextDate, setNextDate] = useState('');
@@ -30,13 +32,14 @@ export const Pending: React.FC = () => {
   };
 
   const { data, isLoading } = useQuery({
-    queryKey: ['pendingFollowUps', selectedBranchId, selectedDay, statusFilter, search],
+    queryKey: ['pendingFollowUps', selectedBranchId, selectedDay, statusFilter, debouncedSearch],
     queryFn: () => api.getPending({
       branchId: selectedBranchId,
       weekday: selectedDay !== 'ALL' ? selectedDay : undefined,
       status: statusFilter,
-      search
-    })
+      search: debouncedSearch.trim() || undefined
+    }),
+    staleTime: 30 * 1000
   });
 
   const followUpMutation = useMutation({

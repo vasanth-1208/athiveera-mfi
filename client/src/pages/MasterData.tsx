@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useDebounce } from '../hooks/useDebounce';
 import {
   Database,
   Users,
@@ -409,6 +410,7 @@ export const MasterData: React.FC = () => {
 
   // ================= TAB 1: CUSTOMERS STATE =================
   const [custSearch, setCustSearch] = useState('');
+  const debouncedCustSearch = useDebounce(custSearch, 300);
   const [custArea, setCustArea] = useState('');
   const [custPage, setCustPage] = useState(1);
   const [editingCustomer, setEditingCustomer] = useState<any | null>(null);
@@ -418,8 +420,9 @@ export const MasterData: React.FC = () => {
   const [mergeTargetId, setMergeTargetId] = useState('');
 
   const { data: custData, isLoading: isCustLoading } = useQuery({
-    queryKey: ['masterCustomers', selectedBranchId, custSearch, custArea, custPage],
-    queryFn: () => api.getMasterCustomers({ branchId: selectedBranchId, search: custSearch, area: custArea, page: custPage, limit: 50 })
+    queryKey: ['masterCustomers', selectedBranchId, debouncedCustSearch, custArea, custPage],
+    queryFn: () => api.getMasterCustomers({ branchId: selectedBranchId, search: debouncedCustSearch, area: custArea, page: custPage, limit: 50 }),
+    enabled: activeTab === 'CUSTOMERS'
   });
   const customers = custData?.customers || [];
   const custPagination = custData?.pagination || { page: 1, limit: 50, total: 0, pages: 1 };
@@ -464,6 +467,7 @@ export const MasterData: React.FC = () => {
 
   // ================= TAB 2: LOANS STATE =================
   const [loanSearch, setLoanSearch] = useState('');
+  const debouncedLoanSearch = useDebounce(loanSearch, 300);
   const [loanStatus, setLoanStatus] = useState('ALL');
   const [loanRouteDay, setLoanRouteDay] = useState('ALL');
   const [loanPage, setLoanPage] = useState(1);
@@ -471,8 +475,9 @@ export const MasterData: React.FC = () => {
   const [loanForm, setLoanForm] = useState<any>({});
 
   const { data: loansData, isLoading: isLoansLoading } = useQuery({
-    queryKey: ['masterLoans', selectedBranchId, loanSearch, loanStatus, loanRouteDay, loanPage],
-    queryFn: () => api.getMasterLoans({ branchId: selectedBranchId, search: loanSearch, status: loanStatus, routeDay: loanRouteDay, page: loanPage, limit: 50 })
+    queryKey: ['masterLoans', selectedBranchId, debouncedLoanSearch, loanStatus, loanRouteDay, loanPage],
+    queryFn: () => api.getMasterLoans({ branchId: selectedBranchId, search: debouncedLoanSearch, status: loanStatus, routeDay: loanRouteDay, page: loanPage, limit: 50 }),
+    enabled: activeTab === 'LOANS'
   });
   const loans = loansData?.loans || [];
   const loanPagination = loansData?.pagination || { page: 1, limit: 50, total: 0, pages: 1 };
@@ -503,7 +508,8 @@ export const MasterData: React.FC = () => {
   // Query ALL loans across the database for full selector access (all loans)
   const { data: allLoansData, isLoading: isAllLoansLoading } = useQuery({
     queryKey: ['masterAllLoans', selectedBranchId],
-    queryFn: () => api.getMasterLoans({ branchId: selectedBranchId, limit: 'all' })
+    queryFn: () => api.getMasterLoans({ branchId: selectedBranchId, limit: 'all' }),
+    enabled: activeTab === 'INSTALLMENTS'
   });
   const allLoans: any[] = allLoansData?.loans || [];
 
@@ -560,6 +566,7 @@ export const MasterData: React.FC = () => {
 
   // ================= TAB 4: GROUPS STATE =================
   const [grpSearch, setGrpSearch] = useState('');
+  const debouncedGrpSearch = useDebounce(grpSearch, 300);
   const [grpDay, setGrpDay] = useState('ALL');
   const [grpSortBy, setGrpSortBy] = useState<
     'activeLoans_desc' | 'activeLoans_asc' | 'outstanding_desc' | 'outstanding_asc' | 'code_asc' | 'code_desc' | 'name_asc' | 'name_desc' | 'day_asc'
@@ -568,8 +575,9 @@ export const MasterData: React.FC = () => {
   const [grpForm, setGrpForm] = useState<any>({});
 
   const { data: grpData, isLoading: isGrpLoading } = useQuery({
-    queryKey: ['masterGroups', selectedBranchId, grpSearch, grpDay],
-    queryFn: () => api.getMasterGroups({ branchId: selectedBranchId, search: grpSearch, collectionDay: grpDay })
+    queryKey: ['masterGroups', selectedBranchId, debouncedGrpSearch, grpDay],
+    queryFn: () => api.getMasterGroups({ branchId: selectedBranchId, search: debouncedGrpSearch, collectionDay: grpDay }),
+    enabled: activeTab === 'GROUPS'
   });
   const groups: any[] = grpData?.groups || [];
 

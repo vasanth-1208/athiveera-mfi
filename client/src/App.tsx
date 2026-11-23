@@ -43,6 +43,24 @@ const queryClient = new QueryClient({
   }
 });
 
+const PublicOnlyRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { token, user, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-[#120e0b] text-amber-200 text-xs">
+        Loading Athiveera MFI system...
+      </div>
+    );
+  }
+
+  if (token && user) {
+    return <Navigate to={user.role === 'COLLECTION_STAFF' ? '/collections' : '/'} replace />;
+  }
+
+  return <>{children}</>;
+};
+
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { token, loading } = useAuth();
 
@@ -90,7 +108,7 @@ export const App: React.FC = () => {
               <SidebarProvider>
                 <BrowserRouter>
               <Routes>
-              <Route path="/login" element={<Login />} />
+              <Route path="/login" element={<PublicOnlyRoute><Login /></PublicOnlyRoute>} />
 
               <Route
                 path="/"

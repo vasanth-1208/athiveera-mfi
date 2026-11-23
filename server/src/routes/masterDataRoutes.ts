@@ -26,17 +26,27 @@ router.get('/stats', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Re
       query.branchId = branchId;
     }
 
-    const totalCustomers = await Customer.countDocuments(query);
-    const activeCustomers = await Customer.countDocuments({ ...query, status: 'ACTIVE' });
-
-    const totalLoans = await Loan.countDocuments(query);
-    const activeLoans = await Loan.countDocuments({ ...query, status: { $in: ['ACTIVE', 'OVERDUE'] } });
-    const closedLoans = await Loan.countDocuments({ ...query, status: 'CLOSED' });
-    const settledLoans = await Loan.countDocuments({ ...query, status: 'SETTLED' });
-
-    const totalGroups = await Group.countDocuments(query);
-    const totalInstallments = await Installment.countDocuments(query.branchId ? { branchId: query.branchId } : {});
-    const totalPayments = await Payment.countDocuments(query.branchId ? { branchId: query.branchId } : {});
+    const [
+      totalCustomers,
+      activeCustomers,
+      totalLoans,
+      activeLoans,
+      closedLoans,
+      settledLoans,
+      totalGroups,
+      totalInstallments,
+      totalPayments
+    ] = await Promise.all([
+      Customer.countDocuments(query),
+      Customer.countDocuments({ ...query, status: 'ACTIVE' }),
+      Loan.countDocuments(query),
+      Loan.countDocuments({ ...query, status: { $in: ['ACTIVE', 'OVERDUE'] } }),
+      Loan.countDocuments({ ...query, status: 'CLOSED' }),
+      Loan.countDocuments({ ...query, status: 'SETTLED' }),
+      Group.countDocuments(query),
+      Installment.countDocuments(query.branchId ? { branchId: query.branchId } : {}),
+      Payment.countDocuments(query.branchId ? { branchId: query.branchId } : {})
+    ]);
 
     // Financial totals across all loans
     const matchStage = query.branchId ? [{ $match: { branchId: new mongoose.Types.ObjectId(String(query.branchId)) } }] : [];

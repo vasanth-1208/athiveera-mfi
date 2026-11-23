@@ -71,5 +71,6 @@ const FollowUpSchema: Schema = new Schema(
 
 FollowUpSchema.index({ branchId: 1, collectionDay: 1, status: 1 });
 FollowUpSchema.index({ customerId: 1 });
+FollowUpSchema.index({ loanId: 1, status: 1 });
 
 export const FollowUp = mongoose.model<IFollowUp>('FollowUp', FollowUpSchema);

@@ -84,6 +84,7 @@ export const Cashbook: React.FC = () => {
   const { data: staffListData } = useQuery({
     queryKey: ['staffList', selectedBranchId],
     queryFn: () => api.getStaffList({ branchId: selectedBranchId }),
+    staleTime: 5 * 60 * 1000
   });
   const staffList = staffListData?.staff || [];
 
