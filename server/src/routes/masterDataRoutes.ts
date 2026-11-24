@@ -7,6 +7,7 @@ import { Group } from '../models/Group';
 import { Payment } from '../models/Payment';
 import { Branch } from '../models/Branch';
 import { FollowUp } from '../models/FollowUp';
+import { withTenant } from '../config/tenantContext';
 import { authenticate } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
 import { parseExcelDate } from '../services/importService';
@@ -27,64 +28,105 @@ router.get('/stats', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Re
       query.branchId = branchId;
     }
 
-    const [
-      totalCustomers,
-      activeCustomers,
-      totalLoans,
-      activeLoans,
-      closedLoans,
-      settledLoans,
-      totalGroups,
-      totalInstallments,
-      totalPayments
-    ] = await Promise.all([
-      Customer.countDocuments(query),
-      Customer.countDocuments({ ...query, status: 'ACTIVE' }),
-      Loan.countDocuments(query),
-      Loan.countDocuments({ ...query, status: { $in: ['ACTIVE', 'OVERDUE'] } }),
-      Loan.countDocuments({ ...query, status: 'CLOSED' }),
-      Loan.countDocuments({ ...query, status: 'SETTLED' }),
-      Group.countDocuments(query),
-      Installment.countDocuments(query.branchId ? { branchId: query.branchId } : {}),
-      Payment.countDocuments(query.branchId ? { branchId: query.branchId } : {})
-    ]);
+    const fetchBranchStats = async (bQuery: any) => {
+      const [
+        totalCustomers,
+        activeCustomers,
+        totalLoans,
+        activeLoans,
+        closedLoans,
+        settledLoans,
+        totalGroups,
+        totalInstallments,
+        totalPayments
+      ] = await Promise.all([
+        Customer.countDocuments(bQuery),
+        Customer.countDocuments({ ...bQuery, status: 'ACTIVE' }),
+        Loan.countDocuments(bQuery),
+        Loan.countDocuments({ ...bQuery, status: { $in: ['ACTIVE', 'OVERDUE'] } }),
+        Loan.countDocuments({ ...bQuery, status: 'CLOSED' }),
+        Loan.countDocuments({ ...bQuery, status: 'SETTLED' }),
+        Group.countDocuments(bQuery),
+        Installment.countDocuments(bQuery.branchId ? { branchId: bQuery.branchId } : {}),
+        Payment.countDocuments(bQuery.branchId ? { branchId: bQuery.branchId } : {})
+      ]);
 
-    // Financial totals across all loans
-    const matchStage = query.branchId ? [{ $match: { branchId: new mongoose.Types.ObjectId(String(query.branchId)) } }] : [];
-    const loanAgg = await Loan.aggregate([
-      ...matchStage,
-      {
-        $group: {
-          _id: null,
-          totalPrincipal: { $sum: '$principal' },
-          totalContractual: { $sum: '$totalPayable' },
-          totalPaid: { $sum: '$totalPaid' },
-          totalOutstanding: { $sum: '$outstandingTotal' }
+      const matchStage = bQuery.branchId ? [{ $match: { branchId: new mongoose.Types.ObjectId(String(bQuery.branchId)) } }] : [];
+      const loanAgg = await Loan.aggregate([
+        ...matchStage,
+        {
+          $group: {
+            _id: null,
+            totalPrincipal: { $sum: '$principal' },
+            totalContractual: { $sum: '$totalPayable' },
+            totalPaid: { $sum: '$totalPaid' },
+            totalOutstanding: { $sum: '$outstandingTotal' }
+          }
         }
-      }
-    ]);
+      ]);
 
-    const financials = loanAgg[0] || {
-      totalPrincipal: 0,
-      totalContractual: 0,
-      totalPaid: 0,
-      totalOutstanding: 0
+      const fin = loanAgg[0] || {
+        totalPrincipal: 0,
+        totalContractual: 0,
+        totalPaid: 0,
+        totalOutstanding: 0
+      };
+
+      return {
+        totalCustomers,
+        activeCustomers,
+        totalLoans,
+        activeLoans,
+        closedLoans,
+        settledLoans,
+        totalGroups,
+        totalInstallments,
+        totalPayments,
+        financials: fin
+      };
     };
+
+    let statsData: any;
+    if (query.branchId) {
+      statsData = await withTenant(String(query.branchId), () => fetchBranchStats(query));
+    } else {
+      const [plStats, mdStats] = await Promise.all([
+        withTenant('PL', () => fetchBranchStats({})),
+        withTenant('MD', () => fetchBranchStats({}))
+      ]);
+      statsData = {
+        totalCustomers: plStats.totalCustomers + mdStats.totalCustomers,
+        activeCustomers: plStats.activeCustomers + mdStats.activeCustomers,
+        totalLoans: plStats.totalLoans + mdStats.totalLoans,
+        activeLoans: plStats.activeLoans + mdStats.activeLoans,
+        closedLoans: plStats.closedLoans + mdStats.closedLoans,
+        settledLoans: plStats.settledLoans + mdStats.settledLoans,
+        totalGroups: plStats.totalGroups + mdStats.totalGroups,
+        totalInstallments: plStats.totalInstallments + mdStats.totalInstallments,
+        totalPayments: plStats.totalPayments + mdStats.totalPayments,
+        financials: {
+          totalPrincipal: plStats.financials.totalPrincipal + mdStats.financials.totalPrincipal,
+          totalContractual: plStats.financials.totalContractual + mdStats.financials.totalContractual,
+          totalPaid: plStats.financials.totalPaid + mdStats.financials.totalPaid,
+          totalOutstanding: plStats.financials.totalOutstanding + mdStats.financials.totalOutstanding
+        }
+      };
+    }
 
     res.json({
       success: true,
       stats: {
-        customers: { total: totalCustomers, active: activeCustomers },
+        customers: { total: statsData.totalCustomers, active: statsData.activeCustomers },
         loans: {
-          total: totalLoans,
-          active: activeLoans,
-          closed: closedLoans,
-          settled: settledLoans,
-          ...financials
+          total: statsData.totalLoans,
+          active: statsData.activeLoans,
+          closed: statsData.closedLoans,
+          settled: statsData.settledLoans,
+          ...statsData.financials
         },
-        groups: totalGroups,
-        installments: totalInstallments,
-        payments: totalPayments
+        groups: statsData.totalGroups,
+        installments: statsData.totalInstallments,
+        payments: statsData.totalPayments
       }
     });
   } catch (error: any) {

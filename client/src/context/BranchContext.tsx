@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Branch } from '../types';
 import { api } from '../services/api';
 import { useAuth } from './AuthContext';
@@ -27,6 +28,7 @@ function extractBranchId(val: any): string {
 }
 
 export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const queryClient = useQueryClient();
   const { user, isAdmin } = useAuth();
   const [branches, setBranches] = useState<Branch[]>([]);
   const [selectedBranchId, setSelectedBranchId] = useState<string>(() => {
@@ -94,6 +96,9 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       localStorage.setItem('athiveera_selected_branch', '');
     }
     localStorage.setItem('athiveera_branch_explicit', 'true');
+
+    // Instantly invalidate all TanStack query caches so every active page refetches real-time without a refresh
+    queryClient.invalidateQueries();
   };
 
   const selectedBranch = branches.find(b => b._id === selectedBranchId) || 

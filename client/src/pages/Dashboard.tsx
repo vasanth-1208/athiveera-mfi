@@ -68,7 +68,7 @@ export const Dashboard: React.FC = () => {
           <h2 className="text-2xl font-black text-stone-900 dark:text-white tracking-tight">Executive Financial Dashboard</h2>
           <p className="text-xs text-stone-500 dark:text-stone-300 font-medium">
             Real-time portfolio metrics, collections, vault balances, and risk monitoring for{' '}
-            <span className="font-bold text-amber-900 dark:text-amber-400">{selectedBranch?.name || 'Pollachi Branch'}</span>
+            <span className="font-bold text-amber-900 dark:text-amber-400">{selectedBranch?.name || 'All Branches (Consolidated)'}</span>
           </p>
         </div>
         <div className="flex items-center gap-2">

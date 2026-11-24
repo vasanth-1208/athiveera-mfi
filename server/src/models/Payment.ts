@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { createTenantModel } from '../config/tenantContext';
 
 export type PaymentMethod = 'CASH' | 'UPI' | 'BANK_TRANSFER' | 'DISCOUNT' | 'SETTLEMENT';
 
@@ -68,4 +69,4 @@ PaymentSchema.index({ loanId: 1, paymentDate: 1 });
 PaymentSchema.index({ groupId: 1, paymentDate: 1, isReversed: 1 });
 PaymentSchema.index({ branchId: 1, isReversed: 1, paymentDate: -1 });
 
-export const Payment = mongoose.model<IPayment>('Payment', PaymentSchema);
+export const Payment = createTenantModel('Payment', mongoose.model<IPayment>('Payment', PaymentSchema));

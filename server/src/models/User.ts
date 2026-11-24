@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { registerTenantSchema } from '../config/tenantContext';
 
 export type UserRole = 'MAIN_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF';
 
@@ -37,3 +38,4 @@ const UserSchema: Schema = new Schema(
 UserSchema.index({ branchId: 1, role: 1 });
 
 export const User = mongoose.model<IUser>('User', UserSchema);
+registerTenantSchema('User', UserSchema);

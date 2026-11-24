@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { createTenantModel } from '../config/tenantContext';
 
 export interface ICustomer extends Document {
   customerId: string;
@@ -53,4 +54,4 @@ CustomerSchema.index({ voterIdNumber: 1 });
 CustomerSchema.index({ smartCardNumber: 1 });
 CustomerSchema.index({ panNumber: 1 });
 
-export const Customer = mongoose.model<ICustomer>('Customer', CustomerSchema);
+export const Customer = createTenantModel('Customer', mongoose.model<ICustomer>('Customer', CustomerSchema));

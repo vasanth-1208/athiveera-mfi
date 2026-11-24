@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { createTenantModel } from '../config/tenantContext';
 
 export interface IStaffDenomination {
   staffName: string;
@@ -79,5 +80,5 @@ const DenominationSchema = new Schema<IDenomination>(
 
 DenominationSchema.index({ branchId: 1, date: 1 }, { unique: true });
 
-export const Denomination = mongoose.model<IDenomination>('Denomination', DenominationSchema);
+export const Denomination = createTenantModel('Denomination', mongoose.model<IDenomination>('Denomination', DenominationSchema));
 

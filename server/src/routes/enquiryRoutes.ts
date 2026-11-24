@@ -11,12 +11,14 @@ router.use(enforceBranchScope);
 // List enquiries
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { status, search, page = 1, limit = 50 } = req.query;
+    const { status, search, page = 1, limit = 50, branchId } = req.query;
     const query: any = {};
 
     // Branch scoping
     if (req.user?.role !== 'MAIN_ADMIN') {
       query.branchId = req.user?.branchId;
+    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
+      query.branchId = branchId;
     }
 
     // Role-specific view: Collection staff can see their own enquiries or branch enquiries
@@ -89,9 +91,13 @@ router.post('/', async (req: Request, res: Response) => {
     const staffId = req.user?.id || req.user?._id;
     const staffName = req.user?.name || req.user?.username || 'Field Staff';
 
+    const { Branch } = await import('../models/Branch');
+    const branch = await Branch.findById(branchId).lean();
+    const branchCode = branch?.code || 'PL';
+
     const count = (await Enquiry.countDocuments()) + 1;
     const dateStr = new Date().toISOString().slice(2, 7).replace('-', '');
-    const enquiryNo = `ENQ-${dateStr}-${String(count).padStart(4, '0')}`;
+    const enquiryNo = `ATH-${branchCode}-ENQ-${dateStr}-${String(count).padStart(4, '0')}`;
 
     const enquiry = await Enquiry.create({
       enquiryNo,

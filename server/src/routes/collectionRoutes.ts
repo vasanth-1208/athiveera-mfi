@@ -115,20 +115,33 @@ function buildRouteMemberRows(
     if (paidOnRouteDate > 0) {
       // Payments were recorded on this route date
       const duesUpToThisWeekRemaining = unpaidInsts.filter(i => new Date(i.dueDate).getTime() <= endOfDay.getTime());
-      if (duesUpToThisWeekRemaining.length === 0 || paidOnRouteDate >= regularWeeklyAmount || isLoanClosedOrSettled) {
+      if (isLoanClosedOrSettled || duesUpToThisWeekRemaining.length === 0) {
         isPaidToday = true;
         instStatus = 'PAID';
         const paidTodayInst = loanInsts.filter(i => i.paidDate && new Date(i.paidDate).getTime() >= startOfDay.getTime() && new Date(i.paidDate).getTime() <= endOfDay.getTime()).pop();
-        instToDisplay = paidTodayInst || scheduledThisWeek || nextUnpaidInst || loanInsts[loanInsts.length - 1];
+        instToDisplay = paidTodayInst || scheduledThisWeek || loanInsts[loanInsts.length - 1];
         expAmt = 0;
         remainingThisWeek = 0;
         overdueWeeks = 0;
       } else {
+        // Borrower paid partially or still has remaining overdue/scheduled weeks up to today
         isPaidToday = false;
-        instStatus = 'PARTIAL';
-        instToDisplay = nextUnpaidInst;
-        remainingThisWeek = Math.max(0, regularWeeklyAmount - paidOnRouteDate);
-        expAmt = remainingThisWeek;
+        instToDisplay = duesUpToThisWeekRemaining[0];
+
+        // Recalculate past due weeks among remaining unpaid installments
+        const pastDueRemaining = duesUpToThisWeekRemaining.filter(i => new Date(i.dueDate).getTime() < todayMidnight.getTime() || i.status === 'OVERDUE');
+        overdueWeeks = pastDueRemaining.length;
+
+        if (overdueWeeks > 0) {
+          instStatus = 'OVERDUE';
+        } else if (instToDisplay.status === 'PARTIAL') {
+          instStatus = 'PARTIAL';
+        } else {
+          instStatus = 'PENDING';
+        }
+
+        expAmt = instToDisplay.balanceAmount || regularWeeklyAmount;
+        remainingThisWeek = expAmt;
       }
     } else if (isLoanClosedOrSettled) {
       const lastPaidInst = loanInsts.length > 0 ? loanInsts[loanInsts.length - 1] : null;
@@ -291,7 +304,7 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
 
     if (req.user?.role !== 'MAIN_ADMIN') {
       query.branchId = req.user?.branchId;
-    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '') {
+    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
       query.branchId = branchId;
     }
 
@@ -491,7 +504,7 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
 
     if (req.user?.role !== 'MAIN_ADMIN') {
       baseQuery.branchId = req.user?.branchId;
-    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '') {
+    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
       baseQuery.branchId = branchId;
     }
 
@@ -712,7 +725,7 @@ router.get('/staff-summary', async (req: Request, res: Response) => {
 
     if (req.user?.role !== 'MAIN_ADMIN') {
       branchFilter.branchId = req.user?.branchId;
-    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '') {
+    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
       branchFilter.branchId = branchId;
     }
 
@@ -1105,10 +1118,10 @@ router.post('/record-group', async (req: Request, res: Response) => {
         continue;
       }
 
-      // Collect dues up to this route date (or at least the first unpaid)
-      const duesUpToTarget = unpaidInsts.filter(i => new Date(i.dueDate).getTime() <= endOfDay.getTime());
-      const instsToPay = duesUpToTarget.length > 0 ? duesUpToTarget : [unpaidInsts[0]];
-      const payAmt = Math.min(loan.outstandingTotal, instsToPay.reduce((sum, i) => sum + i.balanceAmount, 0));
+      // Collect dues for ONE weekly installment per member in strict FIFO sequence
+      const targetInst = unpaidInsts[0];
+      const instsToPay = [targetInst];
+      const payAmt = Math.min(loan.outstandingTotal, targetInst.balanceAmount);
 
       if (payAmt <= 0) continue;
 

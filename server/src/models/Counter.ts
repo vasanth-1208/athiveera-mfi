@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { createTenantModel } from '../config/tenantContext';
 
 export interface ICounter extends Document {
   _id: any;
@@ -13,4 +14,4 @@ const CounterSchema = new Schema(
   { timestamps: true }
 );
 
-export const Counter = mongoose.models.Counter || mongoose.model<ICounter>('Counter', CounterSchema);
+export const Counter = createTenantModel('Counter', mongoose.models.Counter || mongoose.model<ICounter>('Counter', CounterSchema));

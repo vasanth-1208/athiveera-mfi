@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { createTenantModel } from '../config/tenantContext';
 
 export interface IExpense extends Document {
   voucherNumber: string;
@@ -43,4 +44,4 @@ ExpenseSchema.index({ branchId: 1, expenseDate: 1 });
 ExpenseSchema.index({ category: 1 });
 ExpenseSchema.index({ voucherNumber: 1 });
 
-export const Expense = mongoose.model<IExpense>('Expense', ExpenseSchema);
+export const Expense = createTenantModel('Expense', mongoose.model<IExpense>('Expense', ExpenseSchema));

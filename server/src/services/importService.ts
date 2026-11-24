@@ -265,29 +265,35 @@ export class ImportEngine {
       warnings: []
     };
 
-    // 1. Ensure Branches exist
-    let pollachiBranch = await Branch.findOne({ code: 'POLLACHI' });
+    // 1. Ensure Branches exist with standardized codes PL and MD
+    let pollachiBranch = await Branch.findOne({ $or: [{ code: 'PL' }, { code: 'POLLACHI' }] });
     if (!pollachiBranch) {
       pollachiBranch = await Branch.create({
-        code: 'POLLACHI',
+        code: 'PL',
         name: 'Pollachi Branch',
         address: 'Main Road, Pollachi, Tamil Nadu',
         phone: '+91 9500485596',
         cashBalance: 0,
         bankBalance: 0
       });
+    } else if (pollachiBranch.code !== 'PL') {
+      pollachiBranch.code = 'PL';
+      await pollachiBranch.save();
     }
 
-    let mdkmBranch = await Branch.findOne({ code: 'MDKM' });
+    let mdkmBranch = await Branch.findOne({ $or: [{ code: 'MD' }, { code: 'MDKM' }] });
     if (!mdkmBranch) {
       mdkmBranch = await Branch.create({
-        code: 'MDKM',
+        code: 'MD',
         name: 'Madathukulam Branch',
         address: 'Madathukulam, Tamil Nadu',
         phone: '+91 9659117240',
         cashBalance: 0,
         bankBalance: 0
       });
+    } else if (mdkmBranch.code !== 'MD') {
+      mdkmBranch.code = 'MD';
+      await mdkmBranch.save();
     }
 
     const branchId = pollachiBranch._id;
@@ -554,7 +560,7 @@ export class ImportEngine {
           const amt = recAmt || paidAmt;
           if (amt > 0) {
             const isReceived = recAmt > 0;
-            const purposeStr = r[5] ? String(r[5]).trim() : (isReceived ? 'Cash received from MDKM Branch' : 'Cash transfer to MDKM Branch');
+            const purposeStr = r[5] ? String(r[5]).trim() : (isReceived ? 'Cash received from MD Branch' : 'Cash transfer to MD Branch');
             await BranchTransfer.create({
               transferNumber: `ATH-TRF-${String(sNo).padStart(5, '0')}`,
               sourceBranchId: isReceived ? mdkmBranch._id : pollachiBranch._id,

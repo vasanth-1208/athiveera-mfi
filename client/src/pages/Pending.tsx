@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, Clock, Phone, MessageSquare, CheckCircle, Search, Filter, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
 import { api } from '../services/api';
@@ -21,6 +21,12 @@ export const Pending: React.FC = () => {
   const [actionStatus, setActionStatus] = useState<'RESOLVED' | 'PARTIAL' | 'OVERDUE' | 'BAD_DEBT'>('OVERDUE');
   const [sortCol, setSortCol] = useState<string>('customerName');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedDay, statusFilter, debouncedSearch, pageSize, selectedBranchId]);
 
   const handleSort = (col: string) => {
     if (sortCol === col) {
@@ -99,45 +105,57 @@ export const Pending: React.FC = () => {
   const followUps = data?.followUps || [];
   const summary = data?.summary || {};
 
-  const sortedFollowUps = [...followUps].sort((a: any, b: any) => {
-    if (sortCol === 'customerName') {
-      const cmp = (a.customerName || '').localeCompare(b.customerName || '');
-      return sortDir === 'asc' ? cmp : -cmp;
-    }
-    if (sortCol === 'groupName') {
-      const cmp = (a.groupName || '').localeCompare(b.groupName || '');
-      return sortDir === 'asc' ? cmp : -cmp;
-    }
-    if (sortCol === 'status') {
-      const cmp = (a.status || '').localeCompare(b.status || '');
-      return sortDir === 'asc' ? cmp : -cmp;
-    }
-    if (sortCol === 'overdueWeeks') {
-      const numA = Number(a.overdueWeeks) || 0;
-      const numB = Number(b.overdueWeeks) || 0;
-      return sortDir === 'asc' ? numA - numB : numB - numA;
-    }
-    if (sortCol === 'actualPending') {
-      const numA = Number(a.actualPending) || 0;
-      const numB = Number(b.actualPending) || 0;
-      return sortDir === 'asc' ? numA - numB : numB - numA;
-    }
-    if (sortCol === 'totalSavings') {
-      const numA = Number(a.totalSavings) || 0;
-      const numB = Number(b.totalSavings) || 0;
-      return sortDir === 'asc' ? numA - numB : numB - numA;
-    }
-    if (sortCol === 'balancePending') {
-      const numA = Number(a.balancePending) || 0;
-      const numB = Number(b.balancePending) || 0;
-      return sortDir === 'asc' ? numA - numB : numB - numA;
-    }
-    if (sortCol === 'staffName') {
-      const cmp = (a.staffName || '').localeCompare(b.staffName || '');
-      return sortDir === 'asc' ? cmp : -cmp;
-    }
-    return 0;
-  });
+  const sortedFollowUps = useMemo(() => {
+    return [...followUps].sort((a: any, b: any) => {
+      if (sortCol === 'customerName') {
+        const cmp = (a.customerName || '').localeCompare(b.customerName || '');
+        return sortDir === 'asc' ? cmp : -cmp;
+      }
+      if (sortCol === 'groupName') {
+        const cmp = (a.groupName || '').localeCompare(b.groupName || '');
+        return sortDir === 'asc' ? cmp : -cmp;
+      }
+      if (sortCol === 'status') {
+        const cmp = (a.status || '').localeCompare(b.status || '');
+        return sortDir === 'asc' ? cmp : -cmp;
+      }
+      if (sortCol === 'overdueWeeks') {
+        const numA = Number(a.overdueWeeks) || 0;
+        const numB = Number(b.overdueWeeks) || 0;
+        return sortDir === 'asc' ? numA - numB : numB - numA;
+      }
+      if (sortCol === 'actualPending') {
+        const numA = Number(a.actualPending) || 0;
+        const numB = Number(b.actualPending) || 0;
+        return sortDir === 'asc' ? numA - numB : numB - numA;
+      }
+      if (sortCol === 'totalSavings') {
+        const numA = Number(a.totalSavings) || 0;
+        const numB = Number(b.totalSavings) || 0;
+        return sortDir === 'asc' ? numA - numB : numB - numA;
+      }
+      if (sortCol === 'balancePending') {
+        const numA = Number(a.balancePending) || 0;
+        const numB = Number(b.balancePending) || 0;
+        return sortDir === 'asc' ? numA - numB : numB - numA;
+      }
+      if (sortCol === 'staffName') {
+        const cmp = (a.staffName || '').localeCompare(b.staffName || '');
+        return sortDir === 'asc' ? cmp : -cmp;
+      }
+      return 0;
+    });
+  }, [followUps, sortCol, sortDir]);
+
+  const totalCount = sortedFollowUps.length;
+  const totalPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalCount / pageSize));
+  const startIndex = pageSize === 'ALL' ? 0 : (currentPage - 1) * pageSize;
+  const endIndex = pageSize === 'ALL' ? totalCount : Math.min(startIndex + pageSize, totalCount);
+
+  const pagedFollowUps = useMemo(() => {
+    if (pageSize === 'ALL') return sortedFollowUps;
+    return sortedFollowUps.slice(startIndex, endIndex);
+  }, [sortedFollowUps, startIndex, endIndex, pageSize]);
 
   return (
     <div className="space-y-6">
@@ -351,8 +369,8 @@ export const Pending: React.FC = () => {
                     Loading overdue & bad debt collection records...
                   </td>
                 </tr>
-              ) : sortedFollowUps.length > 0 ? (
-                sortedFollowUps.map((f: any) => (
+              ) : pagedFollowUps.length > 0 ? (
+                pagedFollowUps.map((f: any) => (
                   <tr key={f._id} className="hover:bg-slate-50/80 transition">
                     <td className="px-4 py-3 font-semibold text-slate-900">{f.customerName}</td>
                     <td className="px-4 py-3 text-slate-700 font-medium">
@@ -440,6 +458,73 @@ export const Pending: React.FC = () => {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Pagination Toolbar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#f6f0e4] border-t border-[#ded3be] text-xs">
+          {/* Per Page Selector */}
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-amber-950">Per Page:</span>
+            <div className="inline-flex items-center gap-1 bg-white p-1 rounded-xl border border-[#ded3be] shadow-2xs">
+              {[50, 100, 200].map((size) => (
+                <button
+                  key={size}
+                  type="button"
+                  onClick={() => { setPageSize(size); setCurrentPage(1); }}
+                  className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
+                    pageSize === size
+                      ? 'bg-[#251b14] text-amber-300 shadow-xs'
+                      : 'text-stone-600 hover:text-stone-900 hover:bg-[#faf6ee]'
+                  }`}
+                >
+                  {size}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => { setPageSize('ALL'); setCurrentPage(1); }}
+                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
+                  pageSize === 'ALL'
+                    ? 'bg-[#251b14] text-amber-300 shadow-xs'
+                    : 'text-stone-600 hover:text-stone-900 hover:bg-[#faf6ee]'
+                }`}
+              >
+                All ({totalCount})
+              </button>
+            </div>
+          </div>
+
+          {/* Showing X to Y of Z */}
+          <div className="text-stone-600 font-medium">
+            Showing <span className="font-bold text-stone-900">{totalCount > 0 ? startIndex + 1 : 0}</span> to{' '}
+            <span className="font-bold text-stone-900">{endIndex}</span> of{' '}
+            <span className="font-bold text-stone-900">{totalCount}</span> accounts
+          </div>
+
+          {/* Navigation Controls */}
+          {totalPages > 1 && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded-xl font-bold bg-white border border-[#ded3be] text-stone-700 hover:bg-[#faf6ee] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
+              >
+                Previous
+              </button>
+              <span className="px-2 font-bold text-stone-700">
+                Page {currentPage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages}
+                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                className="px-3 py-1.5 rounded-xl font-bold bg-white border border-[#ded3be] text-stone-700 hover:bg-[#faf6ee] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
+              >
+                Next
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

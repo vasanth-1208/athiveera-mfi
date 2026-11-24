@@ -15,6 +15,7 @@ import { getPendingOverdueRegister } from '../services/pendingService';
 import { getFullDailyLedger } from './cashbookRoutes';
 import { authenticate } from '../middleware/auth';
 import { enforceBranchScope, requireRole } from '../middleware/roles';
+import { withTenant } from '../config/tenantContext';
 
 const router = Router();
 
@@ -29,7 +30,7 @@ router.get('/metrics', async (req: Request, res: Response) => {
 
     if (req.user?.role !== 'MAIN_ADMIN') {
       query.branchId = req.user?.branchId;
-    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '') {
+    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
       query.branchId = branchId;
     }
 
@@ -158,28 +159,29 @@ router.get('/metrics', async (req: Request, res: Response) => {
     }).select('_id').lean();
     const routeGroupIds = routeGroups.map(g => g._id);
 
-    const activeRouteLoans = await Loan.find({
+    // Payments recorded today on the route
+    const todayRoutePayments = await Payment.find({
       groupId: { $in: routeGroupIds },
-      status: { $in: ['ACTIVE', 'OVERDUE'] }
-    }).select('_id').lean();
-    const activeRouteLoanIds = activeRouteLoans.map(l => l._id);
+      paymentDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
+      isReversed: false
+    }).select('loanId amount').lean();
 
-    // Batch query installments and payments for today's route with selective projections
-    const [targetInstallments, todayRoutePayments] = await Promise.all([
-      Installment.find({
-        loanId: { $in: activeRouteLoanIds },
-        $or: [
-          { dueDate: { $gte: todayRouteStart, $lte: todayRouteEnd } },
-          { paidDate: { $gte: todayRouteStart, $lte: todayRouteEnd } },
-          { status: { $in: ['PENDING', 'PARTIAL', 'OVERDUE'] } }
-        ]
-      }).select('loanId dueDate paidDate status expectedAmount balanceAmount installmentNumber').sort({ installmentNumber: 1 }).lean(),
-      Payment.find({
-        groupId: { $in: routeGroupIds },
-        paymentDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
-        isReversed: false
-      }).select('amount').lean()
-    ]);
+    const paidLoanIds = todayRoutePayments.map(p => p.loanId).filter(Boolean);
+
+    // Active route loans or loans with payments recorded on route date (matches collectionRoutes.ts daily-sheet)
+    const routeLoans = await Loan.find({
+      groupId: { $in: routeGroupIds },
+      $or: [
+        { status: { $in: ['ACTIVE', 'OVERDUE', 'BAD_DEBT'] } },
+        { _id: { $in: paidLoanIds } }
+      ]
+    }).select('_id status outstandingTotal disbursedDate').lean();
+
+    const routeLoanIds = routeLoans.map(l => l._id);
+
+    const targetInstallments = await Installment.find({
+      loanId: { $in: routeLoanIds }
+    }).select('loanId dueDate paidDate status expectedAmount balanceAmount installmentNumber').sort({ installmentNumber: 1 }).lean();
 
     const instMap = new Map<string, any[]>();
     for (const inst of targetInstallments) {
@@ -192,48 +194,54 @@ router.get('/metrics', async (req: Request, res: Response) => {
       arr.push(inst);
     }
 
+    const paymentsByLoan = new Map<string, number>();
+    let todayActual = 0;
+    todayRoutePayments.forEach(p => {
+      todayActual += p.amount;
+      const lid = String(p.loanId);
+      paymentsByLoan.set(lid, (paymentsByLoan.get(lid) || 0) + p.amount);
+    });
+
     const todayStartTs = todayRouteStart.getTime();
     const todayEndTs = todayRouteEnd.getTime();
     let todayExpected = 0;
 
-    for (const loanId of activeRouteLoanIds) {
-      const loanInsts = instMap.get(String(loanId)) || [];
-      let targetInst = loanInsts.find(i => {
+    for (const loan of routeLoans) {
+      const lid = String(loan._id);
+      const paidOnDate = paymentsByLoan.get(lid) || 0;
+
+      // If viewing date is strictly before disbursement date and no payments occurred, skip
+      const loanDisbursedTime = loan.disbursedDate ? new Date(loan.disbursedDate).getTime() : 0;
+      if (loanDisbursedTime > todayEndTs && paidOnDate <= 0) {
+        continue;
+      }
+
+      const loanInsts = instMap.get(lid) || [];
+      const scheduledThisWeek = loanInsts.find(i => {
         if (!i.dueDate) return false;
         const t = new Date(i.dueDate).getTime();
         return t >= todayStartTs && t <= todayEndTs;
       });
-      if (!targetInst) {
-        targetInst = loanInsts.find(i => {
-          if (!i.paidDate) return false;
-          const t = new Date(i.paidDate).getTime();
-          return t >= todayStartTs && t <= todayEndTs;
-        });
-      }
-      if (targetInst) {
-        todayExpected += targetInst.expectedAmount;
-      } else {
-        const nextPendingInst = loanInsts.find(i => ['PENDING', 'PARTIAL', 'OVERDUE'].includes(i.status));
-        if (nextPendingInst) {
-          todayExpected += nextPendingInst.balanceAmount;
+      const regularWeeklyAmount = scheduledThisWeek?.expectedAmount || loanInsts.find(i => (i.balanceAmount || 0) > 0)?.expectedAmount || loanInsts[0]?.expectedAmount || 0;
+      const isClosedOrSettled = (loan.status === 'CLOSED' || loan.status === 'SETTLED' || (loan.outstandingTotal || 0) <= 0);
+
+      if (isClosedOrSettled) {
+        if (paidOnDate > 0) {
+          todayExpected += paidOnDate;
         }
+      } else {
+        todayExpected += Math.max(regularWeeklyAmount, paidOnDate);
       }
     }
-
-    let todayActual = 0;
-    todayRoutePayments.forEach(p => {
-      todayActual += p.amount;
-    });
 
     const todayShortfall = Math.max(0, todayExpected - todayActual);
 
     // 6. Dynamic Overdue calculation from shared pendingService (matching Pending & Overdue tab to the exact rupee)
-    const pollachiBranch = await Branch.findOne({ code: 'POLLACHI' });
-    const targetBranchId = query.branchId ? query.branchId : pollachiBranch?._id;
+    const targetBranchId = query.branchId && query.branchId !== 'ALL' ? query.branchId : undefined;
 
     const [pendingData, pendingApprovals, trfIn, trfOut] = await Promise.all([
       getPendingOverdueRegister({
-        branchId: targetBranchId && targetBranchId !== 'ALL' ? targetBranchId : undefined
+        branchId: targetBranchId
       }),
       Loan.countDocuments({ ...query, status: 'SUBMITTED' }),
       targetBranchId ? BranchTransfer.aggregate([
@@ -334,7 +342,7 @@ router.get('/charts', async (req: Request, res: Response) => {
 
     if (req.user?.role !== 'MAIN_ADMIN') {
       query.branchId = req.user?.branchId;
-    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '') {
+    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
       query.branchId = branchId;
     }
 
@@ -350,10 +358,9 @@ router.get('/charts', async (req: Request, res: Response) => {
     ]);
 
     // 2. Overdue ageing buckets and priority follow-ups derived from shared pendingService
-    const pollachiBranch = await Branch.findOne({ code: 'POLLACHI' });
-    const targetBranchId = query.branchId ? query.branchId : pollachiBranch?._id;
+    const targetBranchId = query.branchId && query.branchId !== 'ALL' ? query.branchId : undefined;
     const pendingData = await getPendingOverdueRegister({
-      branchId: targetBranchId && targetBranchId !== 'ALL' ? targetBranchId : undefined
+      branchId: targetBranchId
     });
 
     const ageing = {
@@ -400,14 +407,16 @@ router.get('/charts', async (req: Request, res: Response) => {
     if (req.user?.role === 'MAIN_ADMIN') {
       const branches = await Branch.find();
       for (const b of branches) {
-        const bLoans = await Loan.countDocuments({ branchId: b._id, status: { $in: ['ACTIVE', 'OVERDUE'] } });
-        const bCust = await Customer.countDocuments({ branchId: b._id });
-        branchComparison.push({
-          branchName: b.name,
-          cashBalance: b.cashBalance,
-          bankBalance: b.bankBalance,
-          activeLoans: bLoans,
-          customers: bCust
+        await withTenant(String(b._id), async () => {
+          const bLoans = await Loan.countDocuments({ branchId: b._id, status: { $in: ['ACTIVE', 'OVERDUE'] } });
+          const bCust = await Customer.countDocuments({ branchId: b._id });
+          branchComparison.push({
+            branchName: b.name,
+            cashBalance: b.cashBalance,
+            bankBalance: b.bankBalance,
+            activeLoans: bLoans,
+            customers: bCust
+          });
         });
       }
     }

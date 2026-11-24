@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { createTenantModel } from '../config/tenantContext';
 
 export type Weekday = 'MONDAY' | 'TUESDAY' | 'WEDNESDAY' | 'THURSDAY' | 'FRIDAY' | 'SATURDAY' | 'SUNDAY';
 
@@ -47,4 +48,4 @@ GroupSchema.index({ branchId: 1, collectionDay: 1 });
 GroupSchema.index({ groupCode: 1, cycle: 1 });
 GroupSchema.index({ status: 1 });
 
-export const Group = mongoose.model<IGroup>('Group', GroupSchema);
+export const Group = createTenantModel('Group', mongoose.model<IGroup>('Group', GroupSchema));

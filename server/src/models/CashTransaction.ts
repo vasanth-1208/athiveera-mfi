@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { createTenantModel } from '../config/tenantContext';
 
 export type TransactionType = 'CREDIT' | 'DEBIT';
 export type AccountType = 'CASH' | 'BANK';
@@ -51,4 +52,4 @@ const CashTransactionSchema: Schema = new Schema(
 CashTransactionSchema.index({ branchId: 1, transactionDate: 1 });
 CashTransactionSchema.index({ branchId: 1, accountType: 1 });
 
-export const CashTransaction = mongoose.model<ICashTransaction>('CashTransaction', CashTransactionSchema);
+export const CashTransaction = createTenantModel('CashTransaction', mongoose.model<ICashTransaction>('CashTransaction', CashTransactionSchema));

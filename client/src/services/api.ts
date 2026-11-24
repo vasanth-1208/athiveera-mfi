@@ -16,6 +16,7 @@ export async function apiRequest<T = any>(
   options: RequestInit = {}
 ): Promise<T> {
   const token = authStorage.getToken();
+  const selectedBranchId = localStorage.getItem('athiveera_selected_branch') || '';
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -24,6 +25,10 @@ export async function apiRequest<T = any>(
 
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  if (selectedBranchId) {
+    headers['X-Branch-Id'] = selectedBranchId;
   }
 
   const res = await fetch(`${API_BASE}${endpoint}`, {

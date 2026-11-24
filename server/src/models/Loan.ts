@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { createTenantModel } from '../config/tenantContext';
 
 export type LoanStatus = 
   | 'DRAFT' 
@@ -186,4 +187,4 @@ LoanSchema.index({ customerId: 1, status: 1 });
 LoanSchema.index({ customerId: 1, cycle: 1 });
 LoanSchema.index({ groupId: 1 });
 
-export const Loan = mongoose.model<ILoan>('Loan', LoanSchema);
+export const Loan = createTenantModel('Loan', mongoose.model<ILoan>('Loan', LoanSchema));

@@ -1,8 +1,11 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ENV } from './env';
+import { setMadathukulamConnection } from './tenantContext';
+import '../models';
 
 let mongod: MongoMemoryServer | null = null;
+let madathukulamConn: mongoose.Connection | null = null;
 
 export async function connectDB(): Promise<void> {
   try {
@@ -15,13 +18,24 @@ export async function connectDB(): Promise<void> {
       console.log(`MongoMemoryServer running at: ${uri}`);
     } else {
       if (uri && uri.endsWith('/')) {
-      uri = `${uri}athiveera_mfi?retryWrites=true&w=majority`;
-    }
-    console.log(`Connecting to MongoDB at: ${uri.replace(/\/\/[^:]+:[^@]+@/, '//***:***@')}`);
+        uri = `${uri}athiveera_mfi?retryWrites=true&w=majority`;
+      }
+      console.log(`Connecting to Primary MongoDB at: ${uri.replace(/\/\/[^:]+:[^@]+@/, '//***:***@')}`);
     }
 
     await mongoose.connect(uri);
-    console.log('MongoDB connected successfully.');
+    console.log('Primary MongoDB (Pollachi) connected successfully.');
+
+    // Connect to Madathukulam cluster if configured
+    const mdUri = ENV.MONGODB_URI_MADATHUKULAM;
+    if (mdUri) {
+      console.log(`Connecting to Madathukulam MongoDB at: ${mdUri.replace(/\/\/[^:]+:[^@]+@/, '//***:***@')}`);
+      madathukulamConn = await mongoose.createConnection(mdUri).asPromise();
+      setMadathukulamConnection(madathukulamConn);
+      console.log('Madathukulam MongoDB connected successfully.');
+    } else {
+      console.log('Notice: MONGODB_URI_MADATHUKULAM not set; running in single-database mode.');
+    }
   } catch (error) {
     console.error('MongoDB connection error:', error);
     process.exit(1);
@@ -31,6 +45,10 @@ export async function connectDB(): Promise<void> {
 export async function disconnectDB(): Promise<void> {
   try {
     await mongoose.disconnect();
+    if (madathukulamConn) {
+      await madathukulamConn.close();
+      setMadathukulamConnection(null);
+    }
     if (mongod) {
       await mongod.stop();
     }

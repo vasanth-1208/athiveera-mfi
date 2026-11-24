@@ -1142,8 +1142,8 @@ export const Collections: React.FC = () => {
                           )}
                         </div>
                         <p className="text-xs text-stone-500 mt-1 font-medium">
-                          Area: <strong className="text-stone-800">{item.group?.area || 'Pollachi Rural'}</strong> &bull; Collector:{' '}
-                          <strong className="text-amber-900">{item.group?.staffName || 'Chandra Sekar'}</strong>
+                          Area: <strong className="text-stone-800">{item.group?.area || 'General Area'}</strong> &bull; Collector:{' '}
+                          <strong className="text-amber-900">{item.group?.staffName || 'Staff'}</strong>
                         </p>
                       </div>
 
@@ -1212,10 +1212,11 @@ export const Collections: React.FC = () => {
                               .map((m: any) => {
                               const opt = optimisticPaidLoans[m.loanId];
                               const isOptPaid = Boolean(opt);
-                              const isFullyPaid = isOptPaid || m.isPaidToday || m.installmentStatus === 'PAID' || !m.installmentNumber || m.expectedAmount <= 0;
+                              const hasMoreOverdueAfterOpt = isOptPaid && (m.overdueWeeks > 1);
+                              const isFullyPaid = (isOptPaid && !hasMoreOverdueAfterOpt) || m.isPaidToday || m.installmentStatus === 'PAID' || !m.installmentNumber || m.expectedAmount <= 0;
                               const isPartial = !isFullyPaid && (m.installmentStatus === 'PARTIAL' || (m.installmentPaid > 0 && m.expectedAmount > 0));
                               const isPayingThis = Boolean(payingLoanIds[m.loanId]);
-                              const displayExpected = isOptPaid ? 0 : (m.installmentExpected || m.expectedAmount || m.todayPaid || 0);
+                              const displayExpected = (isOptPaid && !hasMoreOverdueAfterOpt) ? 0 : (m.installmentExpected || m.expectedAmount || m.todayPaid || 0);
                               const displayTodayPaid = (m.todayPaid || 0) + (isOptPaid ? opt.amount : 0);
 
                               return (

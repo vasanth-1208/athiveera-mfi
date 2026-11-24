@@ -501,7 +501,7 @@ export const Cashbook: React.FC = () => {
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4 text-amber-800" />
                 <h3 className="text-sm font-black text-stone-900">
-                  Daily Cashbook Statement — {selectedDate} ({ledgerData?.branchName || selectedBranch?.name || 'Pollachi Branch'})
+                  Daily Cashbook Statement — {selectedDate} ({ledgerData?.branchName || selectedBranch?.name || 'All Branches'})
                 </h3>
               </div>
               <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black ${

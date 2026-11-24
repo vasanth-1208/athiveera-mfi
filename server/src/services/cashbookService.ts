@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Branch } from '../models/Branch';
 import { CashTransaction, TransactionType, AccountType } from '../models/CashTransaction';
+import { withTenant } from '../config/tenantContext';
 
 export interface RecordCashbookEntryInput {
   branchId: string | mongoose.Types.ObjectId;
@@ -57,24 +58,26 @@ export async function recordCashbookEntry(input: RecordCashbookEntryInput): Prom
   }
   await branch.save();
 
-  // Create transaction entry
-  const transaction = new CashTransaction({
-    branchId,
-    transactionDate,
-    type,
-    accountType,
-    category,
-    amount,
-    vNo,
-    relatedEntityType,
-    relatedEntityId,
-    description,
-    runningBalance: newBalance,
-    createdById
-  });
+  // Create transaction entry scoped to the target branch cluster
+  return withTenant(String(branchId), async () => {
+    const transaction = new CashTransaction({
+      branchId,
+      transactionDate,
+      type,
+      accountType,
+      category,
+      amount,
+      vNo,
+      relatedEntityType,
+      relatedEntityId,
+      description,
+      runningBalance: newBalance,
+      createdById
+    });
 
-  await transaction.save();
-  return transaction;
+    await transaction.save();
+    return transaction;
+  });
 }
 
 export async function recordBranchTransferTransactions(

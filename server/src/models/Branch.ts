@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { registerTenantSchema } from '../config/tenantContext';
 
 export interface IBranch extends Document {
   code: string;
@@ -26,3 +27,4 @@ const BranchSchema: Schema = new Schema(
 );
 
 export const Branch = mongoose.model<IBranch>('Branch', BranchSchema);
+registerTenantSchema('Branch', BranchSchema);

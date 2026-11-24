@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { createTenantModel } from '../config/tenantContext';
 
 export type FollowUpStatus = 'PENDING' | 'IN_PROGRESS' | 'RESOLVED' | 'ESCALATED' | 'PARTIAL' | 'OVERDUE' | 'BAD_DEBT';
 
@@ -73,4 +74,4 @@ FollowUpSchema.index({ branchId: 1, collectionDay: 1, status: 1 });
 FollowUpSchema.index({ customerId: 1 });
 FollowUpSchema.index({ loanId: 1, status: 1 });
 
-export const FollowUp = mongoose.model<IFollowUp>('FollowUp', FollowUpSchema);
+export const FollowUp = createTenantModel('FollowUp', mongoose.model<IFollowUp>('FollowUp', FollowUpSchema));

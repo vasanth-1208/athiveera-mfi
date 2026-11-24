@@ -8,7 +8,8 @@ import { Branch } from '../models/Branch';
 import { Payment } from '../models/Payment';
 import { recordCashbookEntry } from '../services/cashbookService';
 import { getNextReceiptNumber } from '../services/receiptService';
-import { getPendingOverdueRegister } from '../services/pendingService';
+import { getPendingOverdueRegister, PendingOverdueSummary } from '../services/pendingService';
+import { withTenant } from '../config/tenantContext';
 import { authenticate } from '../middleware/auth';
 import { enforceBranchScope } from '../middleware/roles';
 
@@ -26,12 +27,60 @@ router.get('/', async (req: Request, res: Response) => {
       ? req.user?.branchId
       : (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL' ? branchId : undefined);
 
-    const { followUps, summary } = await getPendingOverdueRegister({
-      branchId: targetBranchId,
-      weekday: weekday as string,
-      status: status as string,
-      search: search as string
-    });
+    let followUps: any[];
+    let summary: PendingOverdueSummary;
+
+    if (targetBranchId) {
+      const result = await withTenant(String(targetBranchId), () => getPendingOverdueRegister({
+        branchId: targetBranchId,
+        weekday: weekday as string,
+        status: status as string,
+        search: search as string
+      }));
+      followUps = result.followUps;
+      summary = result.summary;
+    } else {
+      // Consolidated across all operating clusters
+      const [plResult, mdResult] = await Promise.all([
+        withTenant('PL', () => getPendingOverdueRegister({
+          branchId: undefined,
+          weekday: weekday as string,
+          status: status as string,
+          search: search as string
+        })),
+        withTenant('MD', () => getPendingOverdueRegister({
+          branchId: undefined,
+          weekday: weekday as string,
+          status: status as string,
+          search: search as string
+        }))
+      ]);
+
+      followUps = [...plResult.followUps, ...mdResult.followUps];
+      summary = {
+        totalActualPending: (plResult.summary?.totalActualPending || 0) + (mdResult.summary?.totalActualPending || 0),
+        totalSavings: (plResult.summary?.totalSavings || 0) + (mdResult.summary?.totalSavings || 0),
+        totalBalancePending: (plResult.summary?.totalBalancePending || 0) + (mdResult.summary?.totalBalancePending || 0),
+        totalCustomerKnown: (plResult.summary?.totalCustomerKnown || 0) + (mdResult.summary?.totalCustomerKnown || 0),
+        totalRecords: (plResult.summary?.totalRecords || 0) + (mdResult.summary?.totalRecords || 0),
+        totalOverdueCount: (plResult.summary?.totalOverdueCount || 0) + (mdResult.summary?.totalOverdueCount || 0),
+        totalBadDebtsCount: (plResult.summary?.totalBadDebtsCount || 0) + (mdResult.summary?.totalBadDebtsCount || 0),
+        totalBadDebtsAmount: (plResult.summary?.totalBadDebtsAmount || 0) + (mdResult.summary?.totalBadDebtsAmount || 0),
+        summaryByDay: {}
+      };
+
+      const days = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+      for (const d of days) {
+        const plDay = plResult.summary?.summaryByDay?.[d] || { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 };
+        const mdDay = mdResult.summary?.summaryByDay?.[d] || { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 };
+        summary.summaryByDay[d] = {
+          actualTotal: (plDay.actualTotal || 0) + (mdDay.actualTotal || 0),
+          savingsTotal: (plDay.savingsTotal || 0) + (mdDay.savingsTotal || 0),
+          balanceTotal: (plDay.balanceTotal || 0) + (mdDay.balanceTotal || 0),
+          count: (plDay.count || 0) + (mdDay.count || 0)
+        };
+      }
+    }
 
     res.json({
       success: true,

@@ -41,7 +41,7 @@ const getTargetBranchId = async (req: Request, branchIdParam?: any) => {
   if (branchIdParam && branchIdParam !== 'undefined' && branchIdParam !== 'null' && branchIdParam !== '' && branchIdParam !== 'ALL') {
     return branchIdParam;
   }
-  const defaultBranch = await Branch.findOne({ code: 'POLLACHI' }) || await Branch.findOne({});
+  const defaultBranch = await Branch.findOne({ $or: [{ code: 'PL' }, { code: 'POLLACHI' }] }) || await Branch.findOne({});
   return defaultBranch?._id;
 };
 
@@ -89,7 +89,7 @@ const computeSingleDayTransactions = async (branchId: any, dateKey: string, bran
   const credits: any[] = [];
   const debits: any[] = [];
 
-  if (branchCode === 'POLLACHI' && dateKey === '2026-10-29') {
+  if ((branchCode === 'PL' || branchCode === 'POLLACHI') && dateKey === '2026-10-29') {
     // Base morning collections reconciled with Z LEDGER (48,700 from initial 56 collections)
     // PLUS any route collections recorded via Mark Paid or app today
     const baseCutoff = new Date('2026-10-29T06:00:00.000Z');
@@ -196,7 +196,7 @@ const computeSingleDayTransactions = async (branchId: any, dateKey: string, bran
   }
 
   // For 2026-10-29 Pollachi branch, ensure office expense of 200 (MOBILE BAKECASE CHANGE) is present
-  if (branchCode === 'POLLACHI' && dateKey === '2026-10-29') {
+  if ((branchCode === 'PL' || branchCode === 'POLLACHI') && dateKey === '2026-10-29') {
     const hasOfficeExp = debits.some(d => d.amount === 200 && (d.particulars?.includes('OFFICE') || d.details?.includes('BAKECASE') || d.details?.includes('BACKCASE')));
     if (!hasOfficeExp) {
       debits.push({
@@ -280,7 +280,7 @@ const computeClosingBalanceUpTo = async (branchId: any, upToDateKey: string): Pr
   if (dailyClosingCache.has(cacheKey29) && todayDateKey !== '2026-10-29') {
     currentClosing = dailyClosingCache.get(cacheKey29)!;
   } else {
-    const ledger29 = await computeSingleDayLedger(branchId, '2026-10-29', 84679, 'POLLACHI');
+    const ledger29 = await computeSingleDayLedger(branchId, '2026-10-29', 84679, 'PL');
     currentClosing = ledger29.closingBalance;
     if (todayDateKey !== '2026-10-29') {
       dailyClosingCache.set(cacheKey29, currentClosing);
@@ -298,7 +298,7 @@ const computeClosingBalanceUpTo = async (branchId: any, upToDateKey: string): Pr
     if (dailyClosingCache.has(cacheKey) && curDate < todayDateKey) {
       currentClosing = dailyClosingCache.get(cacheKey)!;
     } else {
-      const dayLedger = await computeSingleDayLedger(branchId, curDate, currentClosing, 'POLLACHI');
+      const dayLedger = await computeSingleDayLedger(branchId, curDate, currentClosing, 'PL');
       currentClosing = dayLedger.closingBalance;
       if (curDate < todayDateKey) {
         dailyClosingCache.set(cacheKey, currentClosing);
@@ -316,7 +316,7 @@ export const getFullDailyLedger = async (branchId: any, dateKey: string) => {
   const branch = await Branch.findById(branchId);
   const branchCode = branch?.code || '';
 
-  if (branchCode === 'POLLACHI') {
+  if (branchCode === 'PL' || branchCode === 'POLLACHI') {
     if (dateKey < '2026-10-29') {
       if (baselineMap[dateKey]) {
         const b = baselineMap[dateKey];
@@ -336,7 +336,7 @@ export const getFullDailyLedger = async (branchId: any, dateKey: string) => {
 
     const prevDateKey = getPreviousDateKey(dateKey);
     const openingBalance = await computeClosingBalanceUpTo(branchId, prevDateKey);
-    return await computeSingleDayLedger(branchId, dateKey, openingBalance, 'POLLACHI');
+    return await computeSingleDayLedger(branchId, dateKey, openingBalance, 'PL');
   }
 
   // For Madathukulam or ANY other branches created in future:
@@ -535,7 +535,7 @@ router.get('/', async (req: Request, res: Response) => {
 
     if (req.user?.role !== 'MAIN_ADMIN') {
       query.branchId = req.user?.branchId;
-    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '') {
+    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
       query.branchId = branchId;
     }
 

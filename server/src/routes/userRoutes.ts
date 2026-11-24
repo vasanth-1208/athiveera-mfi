@@ -13,7 +13,7 @@ router.get('/', async (req: Request, res: Response) => {
     const query: any = {};
     if (req.user?.role !== 'MAIN_ADMIN') {
       query.branchId = req.user?.branchId;
-    } else if (req.query.branchId && req.query.branchId !== 'undefined' && req.query.branchId !== 'null' && req.query.branchId !== '') {
+    } else if (req.query.branchId && req.query.branchId !== 'undefined' && req.query.branchId !== 'null' && req.query.branchId !== '' && req.query.branchId !== 'ALL') {
       query.branchId = req.query.branchId;
     }
 

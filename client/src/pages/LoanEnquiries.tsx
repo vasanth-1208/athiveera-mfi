@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
+import { useDebounce } from '../hooks/useDebounce';
 import { 
   ClipboardList, 
   Plus, 
@@ -38,9 +39,16 @@ export const LoanEnquiries: React.FC = () => {
   const queryClient = useQueryClient();
 
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebounce(searchTerm, 300);
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
+  const [currentPage, setCurrentPage] = useState<number>(1);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [reviewModalEnquiry, setReviewModalEnquiry] = useState<Enquiry | null>(null);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedBranchId, statusFilter, debouncedSearchTerm, pageSize]);
 
   // Multi-Member KYC modal state for the enquiry creator / staff
   const [kycModalEnquiry, setKycModalEnquiry] = useState<Enquiry | null>(null);
@@ -103,11 +111,20 @@ export const LoanEnquiries: React.FC = () => {
 
   // Fetch enquiries
   const { data, isLoading } = useQuery({
-    queryKey: ['enquiries', statusFilter, searchTerm],
-    queryFn: () => api.getEnquiries({ status: statusFilter, search: searchTerm })
+    queryKey: ['enquiries', selectedBranchId, statusFilter, debouncedSearchTerm],
+    queryFn: () => api.getEnquiries({ branchId: selectedBranchId, status: statusFilter, search: debouncedSearchTerm, limit: 1000 })
   });
 
   const enquiries: Enquiry[] = data?.enquiries || [];
+  const totalCount = enquiries.length;
+  const totalPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalCount / pageSize));
+  const startIndex = pageSize === 'ALL' ? 0 : (currentPage - 1) * pageSize;
+  const endIndex = pageSize === 'ALL' ? totalCount : Math.min(startIndex + pageSize, totalCount);
+
+  const pagedEnquiries = useMemo(() => {
+    if (pageSize === 'ALL') return enquiries;
+    return enquiries.slice(startIndex, endIndex);
+  }, [enquiries, startIndex, endIndex, pageSize]);
 
   // Create mutation
   const createMutation = useMutation({
@@ -526,7 +543,7 @@ export const LoanEnquiries: React.FC = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {enquiries.map((enquiry) => (
+          {pagedEnquiries.map((enquiry) => (
             <div
               key={enquiry._id}
               className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] p-5 shadow-xs flex flex-col justify-between hover:border-amber-600/50 hover:shadow-md transition group"
@@ -848,6 +865,75 @@ export const LoanEnquiries: React.FC = () => {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Pagination Toolbar */}
+      {!isLoading && enquiries.length > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#f6f0e4] border border-[#ded3be] rounded-2xl text-xs shadow-xs">
+          {/* Per Page Selector */}
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-amber-950">Per Page:</span>
+            <div className="inline-flex items-center gap-1 bg-white p-1 rounded-xl border border-[#ded3be] shadow-2xs">
+              {[50, 100, 200].map((size) => (
+                <button
+                  key={size}
+                  type="button"
+                  onClick={() => { setPageSize(size); setCurrentPage(1); }}
+                  className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
+                    pageSize === size
+                      ? 'bg-[#251b14] text-amber-300 shadow-xs'
+                      : 'text-stone-600 hover:text-stone-900 hover:bg-[#faf6ee]'
+                  }`}
+                >
+                  {size}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => { setPageSize('ALL'); setCurrentPage(1); }}
+                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
+                  pageSize === 'ALL'
+                    ? 'bg-[#251b14] text-amber-300 shadow-xs'
+                    : 'text-stone-600 hover:text-stone-900 hover:bg-[#faf6ee]'
+                }`}
+              >
+                All ({totalCount})
+              </button>
+            </div>
+          </div>
+
+          {/* Showing X to Y of Z */}
+          <div className="text-stone-600 font-medium">
+            Showing <span className="font-bold text-stone-900">{totalCount > 0 ? startIndex + 1 : 0}</span> to{' '}
+            <span className="font-bold text-stone-900">{endIndex}</span> of{' '}
+            <span className="font-bold text-stone-900">{totalCount}</span> enquiries
+          </div>
+
+          {/* Navigation Controls */}
+          {totalPages > 1 && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded-xl font-bold bg-white border border-[#ded3be] text-stone-700 hover:bg-[#faf6ee] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
+              >
+                Previous
+              </button>
+              <span className="px-2 font-bold text-stone-700">
+                Page {currentPage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages}
+                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                className="px-3 py-1.5 rounded-xl font-bold bg-white border border-[#ded3be] text-stone-700 hover:bg-[#faf6ee] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
+              >
+                Next
+              </button>
+            </div>
+          )}
         </div>
       )}
 

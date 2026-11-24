@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { createTenantModel } from '../config/tenantContext';
 
 export type EnquiryStatus = 'PENDING' | 'APPROVED' | 'KYC_SUBMITTED' | 'REJECTED';
 
@@ -102,4 +103,4 @@ const EnquirySchema: Schema = new Schema(
 EnquirySchema.index({ branchId: 1, status: 1 });
 EnquirySchema.index({ staffId: 1, createdAt: -1 });
 
-export const Enquiry = mongoose.model<IEnquiry>('Enquiry', EnquirySchema);
+export const Enquiry = createTenantModel('Enquiry', mongoose.model<IEnquiry>('Enquiry', EnquirySchema));

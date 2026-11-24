@@ -23,11 +23,13 @@ import settingsRoutes from './routes/settingsRoutes';
 import enquiryRoutes from './routes/enquiryRoutes';
 import loanTierRoutes from './routes/loanTierRoutes';
 import masterDataRoutes from './routes/masterDataRoutes';
+import { tenantMiddleware } from './config/tenantContext';
 
 export const app = express();
 
 app.use(cors({ origin: ENV.CORS_ORIGIN, credentials: true }));
 app.use(express.json());
+app.use(tenantMiddleware);
 
 // Health checks
 app.get(['/', '/health', '/api/health'], (req, res) => {

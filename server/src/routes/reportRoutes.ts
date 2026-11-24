@@ -7,6 +7,7 @@ import { FollowUp } from '../models/FollowUp';
 import { Group } from '../models/Group';
 import { Branch } from '../models/Branch';
 import { Installment } from '../models/Installment';
+import { withTenant } from '../config/tenantContext';
 import { authenticate } from '../middleware/auth';
 import { enforceBranchScope, requireRole } from '../middleware/roles';
 import { getRouteDateForWeekday } from './collectionRoutes';
@@ -750,36 +751,38 @@ router.get('/branch-wise', async (_req: Request, res: Response) => {
     const branchStats: any[] = [];
 
     for (const b of branches) {
-      const loans = await Loan.find({ branchId: b._id });
-      const payments = await Payment.find({ branchId: b._id });
-      const expenses = await Expense.find({ branchId: b._id, status: 'APPROVED' });
-      const groups = await Group.find({ branchId: b._id });
+      await withTenant(String(b._id), async () => {
+        const loans = await Loan.find({ branchId: b._id });
+        const payments = await Payment.find({ branchId: b._id });
+        const expenses = await Expense.find({ branchId: b._id, status: 'APPROVED' });
+        const groups = await Group.find({ branchId: b._id });
 
-      const activeLoans = loans.filter(l => l.status === 'ACTIVE' || l.status === 'OVERDUE');
-      const disbursed = loans.reduce((sum, l) => sum + (l.principal || 0), 0);
-      const collected = payments.reduce((sum, p) => sum + (p.amount || 0), 0);
-      const outstanding = activeLoans.reduce((sum, l) => sum + (l.outstandingTotal || 0), 0);
-      const overdueLoans = activeLoans.filter(l => l.status === 'OVERDUE');
-      const overdueAmt = overdueLoans.reduce((sum, l) => sum + (l.outstandingTotal || 0), 0);
-      const totalExp = expenses.reduce((sum, e) => sum + (e.amount || 0), 0);
+        const activeLoans = loans.filter(l => l.status === 'ACTIVE' || l.status === 'OVERDUE');
+        const disbursed = loans.reduce((sum, l) => sum + (l.principal || 0), 0);
+        const collected = payments.reduce((sum, p) => sum + (p.amount || 0), 0);
+        const outstanding = activeLoans.reduce((sum, l) => sum + (l.outstandingTotal || 0), 0);
+        const overdueLoans = activeLoans.filter(l => l.status === 'OVERDUE');
+        const overdueAmt = overdueLoans.reduce((sum, l) => sum + (l.outstandingTotal || 0), 0);
+        const totalExp = expenses.reduce((sum, e) => sum + (e.amount || 0), 0);
 
-      branchStats.push({
-        branchId: b._id,
-        code: b.code,
-        name: b.name,
-        address: b.address,
-        phone: b.phone,
-        cashBalance: b.cashBalance || 0,
-        bankBalance: b.bankBalance || 0,
-        groupsCount: groups.length,
-        borrowersCount: activeLoans.length,
-        disbursedAmount: disbursed,
-        collectedAmount: collected,
-        outstandingAmount: outstanding,
-        overdueAmount: overdueAmt,
-        overduePercent: outstanding > 0 ? Math.round((overdueAmt / outstanding) * 100) : 0,
-        expensesAmount: totalExp,
-        netBalance: collected - (disbursed + totalExp)
+        branchStats.push({
+          branchId: b._id,
+          code: b.code,
+          name: b.name,
+          address: b.address,
+          phone: b.phone,
+          cashBalance: b.cashBalance || 0,
+          bankBalance: b.bankBalance || 0,
+          groupsCount: groups.length,
+          borrowersCount: activeLoans.length,
+          disbursedAmount: disbursed,
+          collectedAmount: collected,
+          outstandingAmount: outstanding,
+          overdueAmount: overdueAmt,
+          overduePercent: outstanding > 0 ? Math.round((overdueAmt / outstanding) * 100) : 0,
+          expensesAmount: totalExp,
+          netBalance: collected - (disbursed + totalExp)
+        });
       });
     }
 

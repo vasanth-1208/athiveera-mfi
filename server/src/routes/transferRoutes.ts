@@ -20,7 +20,7 @@ router.get('/', async (req: Request, res: Response) => {
         { sourceBranchId: req.user?.branchId },
         { destinationBranchId: req.user?.branchId }
       ];
-    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '') {
+    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
       query.$or = [
         { sourceBranchId: branchId },
         { destinationBranchId: branchId }

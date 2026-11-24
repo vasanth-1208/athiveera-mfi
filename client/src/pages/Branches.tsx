@@ -219,7 +219,7 @@ export const Branches: React.FC = () => {
                     required
                     value={formData.code}
                     onChange={(e) => setFormData({ ...formData, code: e.target.value.toUpperCase() })}
-                    placeholder="e.g. POLLACHI, MDKM"
+                    placeholder="e.g. PL, MD"
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono font-bold focus:outline-none focus:border-brand-500 uppercase"
                   />
                 </div>

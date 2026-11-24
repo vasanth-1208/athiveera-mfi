@@ -158,6 +158,14 @@ export const Loans: React.FC = () => {
   const [selectedDayFilter, setSelectedDayFilter] = useState('ALL');
   const [sortBy, setSortBy] = useState('newest');
 
+  // Pagination States
+  const [pageSize, setPageSize] = useState<number | 'ALL'>(100);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedBranchId, selectedDayFilter, statusFilter, debouncedSearch, dateFilter, showClosed, pageSize]);
+
   // Multi-select & Bulk Transfer States
   const [selectedLoanIds, setSelectedLoanIds] = useState<string[]>([]);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
@@ -240,7 +248,7 @@ export const Loans: React.FC = () => {
       branchId: selectedBranchId,
       status: statusFilter !== 'ALL' ? statusFilter : undefined,
       search: debouncedSearch || undefined,
-      limit: 1000
+      limit: 10000
     })
   });
 
@@ -340,13 +348,33 @@ export const Loans: React.FC = () => {
           return new Date(b.loanDate || b.createdAt).getTime() - new Date(a.loanDate || a.createdAt).getTime();
       }
     });
-  }, [rawLoans, selectedDayFilter, sortBy]);
+  }, [rawLoans, selectedDayFilter, sortBy, showClosed, statusFilter, dateFilter]);
 
   const handleToggleSort = (ascKey: string, descKey: string) => {
     setSortBy(prev => prev === ascKey ? descKey : ascKey);
   };
 
   const loans = visibleLoans;
+
+  // Pagination calculations for Customer-Wise Table
+  const totalLoansCount = loans.length;
+  const totalLoanPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalLoansCount / pageSize));
+  const startLoanIndex = pageSize === 'ALL' ? 0 : (currentPage - 1) * pageSize;
+  const endLoanIndex = pageSize === 'ALL' ? totalLoansCount : Math.min(startLoanIndex + pageSize, totalLoansCount);
+
+  const pagedLoans = React.useMemo(() => {
+    if (pageSize === 'ALL') return loans;
+    return loans.slice(startLoanIndex, endLoanIndex);
+  }, [loans, startLoanIndex, endLoanIndex, pageSize]);
+
+  // Overall financial totals across all matching loans (100% mathematically correct portfolio values)
+  const totalPortfolioPrincipal = React.useMemo(() => {
+    return loans.reduce((acc: number, l: any) => acc + (Number(l.principal) || 0), 0);
+  }, [loans]);
+
+  const totalPortfolioOutstanding = React.useMemo(() => {
+    return loans.reduce((acc: number, l: any) => acc + (Number(l.outstandingTotal) || 0), 0);
+  }, [loans]);
 
   // Grouped loans representation for Group-Wise Selection & Bulk Transfer
   const groupedLoans = React.useMemo(() => {
@@ -1279,7 +1307,7 @@ export const Loans: React.FC = () => {
                       title="Select All Visible Loans"
                     />
                   </th>
-                )}Working
+                )}
                 
                 <th className="px-4 py-3 cursor-pointer select-none border-b border-[#ded3be] dark:border-[#442a1b]" onClick={() => handleToggleSort('loanNumber_asc', 'loanNumber_desc')}>
                   <div className="flex items-center gap-1">
@@ -1295,7 +1323,7 @@ export const Loans: React.FC = () => {
                 </th>
                 <th className="px-4 py-3 cursor-pointer select-none border-b border-[#ded3be] dark:border-[#442a1b]" onClick={() => handleToggleSort('name_asc', 'name_desc')}>
                   <div className="flex items-center gap-1">
-                    <span>Borrower / Group</span>
+                    <span>Borrower</span>
                     {sortBy === 'name_asc' ? (
                       <ArrowUp className="w-3 h-3 text-amber-700" />
                     ) : sortBy === 'name_desc' ? (
@@ -1304,6 +1332,9 @@ export const Loans: React.FC = () => {
                       <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
                     )}
                   </div>
+                </th>
+                <th className="px-4 py-3 border-b border-[#ded3be] dark:border-[#442a1b]">
+                  <span>Group / Route</span>
                 </th>
                 <th className="px-4 py-3 cursor-pointer select-none border-b border-[#ded3be] dark:border-[#442a1b]" onClick={() => handleToggleSort('amount_asc', 'amount_desc')}>
                   <div className="flex items-center gap-1">
@@ -1354,12 +1385,12 @@ export const Loans: React.FC = () => {
             <tbody>
               {isLoading ? (
                 <tr>
-                  <td colSpan={(isManagerOrAdmin ? 8 : 7) + (hasExtraColumn ? 1 : 0)} className="text-center py-12 text-stone-400 font-medium">
+                  <td colSpan={(isManagerOrAdmin ? 9 : 8) + (hasExtraColumn ? 1 : 0)} className="text-center py-12 text-stone-400 font-medium">
                     Loading loan applications and assigned records...
                   </td>
                 </tr>
-              ) : loans.length > 0 ? (
-                loans.map((l: any) => {
+              ) : pagedLoans.length > 0 ? (
+                pagedLoans.map((l: any) => {
                   return (
                     <tr key={l._id} className="hover:bg-[#fbf7f0] transition">
                       {/* Row Checkbox (Manager & Admin) */}
@@ -1386,7 +1417,7 @@ export const Loans: React.FC = () => {
                         <span className="text-[10px] text-stone-500 font-semibold uppercase">{formatProductTierName(l.productType, l.principal, l.tenureWeeks)}</span>
                       </td>
 
-                      {/* Borrower & Group */}
+                      {/* Borrower */}
                       <td className="px-4 py-3.5">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-stone-900">{l.customerId?.name || l.customerName}</span>
@@ -1402,19 +1433,28 @@ export const Loans: React.FC = () => {
                           )}
                         </div>
                         {l.customerId?.phone && l.customerId.phone !== '-' && (
-                          <a
-                            href={`tel:${l.customerId.phone.replace(/[^0-9+]/g, '')}`}
-                            className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-800 hover:text-emerald-950 font-bold hover:underline cursor-pointer"
-                            title={`Click to call ${l.customerId.name} (${l.customerId.phone})`}
-                          >
-                            <Phone className="w-2.5 h-2.5 text-emerald-600" />
-                            <span>{l.customerId.phone}</span>
-                          </a>
+                          <div className="mt-1">
+                            <a
+                              href={`tel:${l.customerId.phone.replace(/[^0-9+]/g, '')}`}
+                              className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-800 hover:text-emerald-950 font-bold hover:underline cursor-pointer"
+                              title={`Click to call ${l.customerId.name} (${l.customerId.phone})`}
+                            >
+                              <Phone className="w-2.5 h-2.5 text-emerald-600" />
+                              <span>{l.customerId.phone}</span>
+                            </a>
+                          </div>
                         )}
-                        <div className="flex items-center gap-1.5 text-[11px] text-stone-500 mt-0.5 font-medium">
-                          <span className="text-amber-800 font-semibold">{l.groupId?.name}</span>
-                          <span>•</span>
-                          <span className="uppercase text-amber-700 font-bold">{l.groupId?.collectionDay}</span>
+                      </td>
+
+                      {/* Group / Route */}
+                      <td className="px-4 py-3.5">
+                        <div className="text-xs font-bold text-amber-950 truncate max-w-[200px]" title={l.groupId?.name || l.groupName || 'Unassigned Group'}>
+                          {l.groupId?.name || l.groupName || 'Unassigned Group'}
+                        </div>
+                        <div className="mt-1">
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-extrabold uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                            {l.groupId?.collectionDay || l.collectionDay || 'NO ROUTE'}
+                          </span>
                         </div>
                       </td>
 
@@ -1556,7 +1596,7 @@ export const Loans: React.FC = () => {
                 })
               ) : (
                 <tr>
-                  <td colSpan={(isManagerOrAdmin ? 8 : 7) + (hasExtraColumn ? 1 : 0)} className="text-center py-12 text-stone-400 font-medium">
+                  <td colSpan={(isManagerOrAdmin ? 9 : 8) + (hasExtraColumn ? 1 : 0)} className="text-center py-12 text-stone-400 font-medium">
                     {isStaff
                       ? 'No field loan verifications currently assigned to you.'
                       : 'No loan applications found matching this filter.'}
@@ -1565,6 +1605,83 @@ export const Loans: React.FC = () => {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Pagination Toolbar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#f6f0e4] border-t border-[#ded3be] text-xs">
+          {/* Per Page Selector */}
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-amber-950">Per Page:</span>
+            <div className="inline-flex items-center gap-1 bg-white p-1 rounded-xl border border-[#ded3be] shadow-2xs">
+              {[50, 100, 200].map((size) => (
+                <button
+                  key={size}
+                  type="button"
+                  onClick={() => { setPageSize(size); setCurrentPage(1); }}
+                  className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
+                    pageSize === size
+                      ? 'bg-[#251b14] text-amber-300 shadow-xs'
+                      : 'text-stone-600 hover:text-stone-900 hover:bg-[#faf6ee]'
+                  }`}
+                >
+                  {size}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => { setPageSize('ALL'); setCurrentPage(1); }}
+                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
+                  pageSize === 'ALL'
+                    ? 'bg-[#251b14] text-amber-300 shadow-xs'
+                    : 'text-stone-600 hover:text-stone-900 hover:bg-[#faf6ee]'
+                }`}
+              >
+                All ({totalLoansCount})
+              </button>
+            </div>
+          </div>
+
+          {/* Showing X to Y of Z & Portfolio Totals */}
+          <div className="flex flex-wrap items-center gap-3 text-stone-600 font-medium">
+            <span>
+              Showing <span className="font-bold text-stone-900">{totalLoansCount > 0 ? startLoanIndex + 1 : 0}</span> to{' '}
+              <span className="font-bold text-stone-900">{endLoanIndex}</span> of{' '}
+              <span className="font-bold text-stone-900">{totalLoansCount}</span> loans
+            </span>
+            <span className="text-stone-300">|</span>
+            <span className="text-[11px]">
+              Portfolio: <span className="font-bold text-emerald-800">₹{totalPortfolioPrincipal.toLocaleString('en-IN')}</span>
+            </span>
+            <span className="text-stone-300">•</span>
+            <span className="text-[11px]">
+              Outstanding: <span className="font-bold text-rose-700">₹{totalPortfolioOutstanding.toLocaleString('en-IN')}</span>
+            </span>
+          </div>
+
+          {/* Navigation Controls */}
+          {totalLoanPages > 1 && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded-xl font-bold bg-white border border-[#ded3be] text-stone-700 hover:bg-[#faf6ee] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
+              >
+                Previous
+              </button>
+              <span className="px-2 font-bold text-stone-700">
+                Page {currentPage} of {totalLoanPages}
+              </span>
+              <button
+                type="button"
+                disabled={currentPage >= totalLoanPages}
+                onClick={() => setCurrentPage(p => Math.min(totalLoanPages, p + 1))}
+                className="px-3 py-1.5 rounded-xl font-bold bg-white border border-[#ded3be] text-stone-700 hover:bg-[#faf6ee] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
+              >
+                Next
+              </button>
+            </div>
+          )}
         </div>
       </div>
       )}
@@ -1857,6 +1974,23 @@ export const Loans: React.FC = () => {
                 )}
               </tbody>
             </table>
+          </div>
+
+          {/* Group-Wise Summary Footer */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#f6f0e4] border-t border-[#ded3be] text-xs">
+            <div className="text-stone-600 font-medium">
+              Showing <span className="font-bold text-stone-900">{sortedGroupedLoans.length}</span> active groups across{' '}
+              <span className="font-bold text-stone-900">{totalLoansCount}</span> loans
+            </div>
+            <div className="flex items-center gap-3 text-stone-600 font-medium">
+              <span className="text-[11px]">
+                Total Portfolio: <span className="font-bold text-emerald-800">₹{totalPortfolioPrincipal.toLocaleString('en-IN')}</span>
+              </span>
+              <span className="text-stone-300">•</span>
+              <span className="text-[11px]">
+                Total Outstanding: <span className="font-bold text-rose-700">₹{totalPortfolioOutstanding.toLocaleString('en-IN')}</span>
+              </span>
+            </div>
           </div>
         </div>
       )}
