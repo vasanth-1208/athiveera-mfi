@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSidebar } from '../context/SidebarContext';
+import { hasPageAccess } from '../utils/permissions';
 
 export const Sidebar: React.FC = () => {
   const { user, isAdmin, isManager, logout } = useAuth();
@@ -106,150 +107,163 @@ export const Sidebar: React.FC = () => {
 
         {/* Navigation Links */}
         <div className="flex-1 overflow-y-auto px-2 py-4 space-y-6">
-          {user?.role === 'COLLECTION_STAFF' ? (
-            <div>
-              {!isCollapsed ? (
-                <p className="px-3 text-[10px] font-bold text-amber-500/70 uppercase tracking-wider mb-2">Field Staff Portal</p>
-              ) : (
-                <div className="h-px bg-amber-950/70 my-2 mx-1" />
+          {/* Operations Section */}
+          <div>
+            {!isCollapsed ? (
+              <p className="px-3 text-[10px] font-bold text-amber-500/70 uppercase tracking-wider mb-2">Operations</p>
+            ) : (
+              <div className="h-px bg-amber-950/70 my-2 mx-1" />
+            )}
+            <nav className="space-y-1">
+              {hasPageAccess(user, 'dashboard') && (
+                <NavLink to="/" onClick={handleNavClick} className={navItemClass} title="Dashboard">
+                  <LayoutDashboard className="w-4 h-4 shrink-0" />
+                  {!isCollapsed && <span>Dashboard</span>}
+                </NavLink>
               )}
-              <nav className="space-y-1">
+              {hasPageAccess(user, 'customers') && (
+                <NavLink to="/customers" onClick={handleNavClick} className={navItemClass} title="Customers">
+                  <Users className="w-4 h-4 shrink-0" />
+                  {!isCollapsed && <span>Customers</span>}
+                </NavLink>
+              )}
+              {hasPageAccess(user, 'groups') && (
                 <NavLink to="/groups" onClick={handleNavClick} className={navItemClass} title="Groups & Routes">
                   <FolderTree className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>Groups & Routes</span>}
                 </NavLink>
+              )}
+              {hasPageAccess(user, 'enquiries') && (
                 <NavLink to="/enquiries" onClick={handleNavClick} className={navItemClass} title="Loan Enquiry">
                   <ClipboardList className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>Loan Enquiry</span>}
                 </NavLink>
-                <NavLink to="/collections" onClick={handleNavClick} className={navItemClass} title="Daily Collections">
-                  <Coins className="w-4 h-4 shrink-0" />
-                  {!isCollapsed && <span>Daily Collections</span>}
+              )}
+              {hasPageAccess(user, 'loans') && (
+                <NavLink to="/loans" onClick={handleNavClick} className={navItemClass} title="Loans & Applications">
+                  <HandCoins className="w-4 h-4 shrink-0" />
+                  {!isCollapsed && <span>Loans & Applications</span>}
                 </NavLink>
-              </nav>
-            </div>
-          ) : (
-            <>
-              <div>
-                {!isCollapsed ? (
-                  <p className="px-3 text-[10px] font-bold text-amber-500/70 uppercase tracking-wider mb-2">Operations</p>
-                ) : (
-                  <div className="h-px bg-amber-950/70 my-2 mx-1" />
-                )}
-                <nav className="space-y-1">
-                  <NavLink to="/" onClick={handleNavClick} className={navItemClass} title="Dashboard">
-                    <LayoutDashboard className="w-4 h-4 shrink-0" />
-                    {!isCollapsed && <span>Dashboard</span>}
-                  </NavLink>
-                  <NavLink to="/customers" onClick={handleNavClick} className={navItemClass} title="Customers">
-                    <Users className="w-4 h-4 shrink-0" />
-                    {!isCollapsed && <span>Customers</span>}
-                  </NavLink>
-                  <NavLink to="/groups" onClick={handleNavClick} className={navItemClass} title="Groups & Routes">
-                    <FolderTree className="w-4 h-4 shrink-0" />
-                    {!isCollapsed && <span>Groups & Routes</span>}
-                  </NavLink>
-                  <NavLink to="/enquiries" onClick={handleNavClick} className={navItemClass} title="Loan Enquiry">
-                    <ClipboardList className="w-4 h-4 shrink-0" />
-                    {!isCollapsed && <span>Loan Enquiry</span>}
-                  </NavLink>
-                  <NavLink to="/loans" onClick={handleNavClick} className={navItemClass} title="Loans & Applications">
-                    <HandCoins className="w-4 h-4 shrink-0" />
-                    {!isCollapsed && <span>Loans & Applications</span>}
-                  </NavLink>
-                  <NavLink to="/loan-tiers" onClick={handleNavClick} className={navItemClass} title="Loan Tiers & Slabs">
-                    <Sliders className="w-4 h-4 shrink-0" />
-                    {!isCollapsed && <span>Loan Tiers & Slabs</span>}
-                  </NavLink>
-                  <NavLink to="/collections" onClick={handleNavClick} className={navItemClass} title="Collections">
-                    <Coins className="w-4 h-4 shrink-0" />
-                    {!isCollapsed && <span>Collections</span>}
-                  </NavLink>
-                  <NavLink to="/pending" onClick={handleNavClick} className={navItemClass} title="Overdue & Bad Debts">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    {!isCollapsed && <span>Overdue & Bad Debts</span>}
-                  </NavLink>
-                </nav>
-              </div>
+              )}
+              {hasPageAccess(user, 'loan-tiers') && (
+                <NavLink to="/loan-tiers" onClick={handleNavClick} className={navItemClass} title="Loan Tiers & Slabs">
+                  <Sliders className="w-4 h-4 shrink-0" />
+                  {!isCollapsed && <span>Loan Tiers & Slabs</span>}
+                </NavLink>
+              )}
+              {hasPageAccess(user, 'collections') && (
+                <NavLink to="/collections" onClick={handleNavClick} className={navItemClass} title="Collections">
+                  <Coins className="w-4 h-4 shrink-0" />
+                  {!isCollapsed && <span>Collections</span>}
+                </NavLink>
+              )}
+              {hasPageAccess(user, 'pending') && (
+                <NavLink to="/pending" onClick={handleNavClick} className={navItemClass} title="Overdue & Bad Debts">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  {!isCollapsed && <span>Overdue & Bad Debts</span>}
+                </NavLink>
+              )}
+            </nav>
+          </div>
 
-              <div>
-                {!isCollapsed ? (
-                  <button
-                    type="button"
-                    onClick={() => setIsFinanceOpen(!isFinanceOpen)}
-                    className="w-full flex items-center justify-between px-3 py-1.5 text-[10px] font-bold text-amber-500/70 hover:text-amber-300 uppercase tracking-wider mb-1 cursor-pointer transition rounded-lg hover:bg-[#221812]"
-                  >
-                    <span>Finance & Ledger</span>
-                    {isFinanceOpen ? (
-                      <ChevronDown className="w-3.5 h-3.5 text-amber-400" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5 text-stone-500" />
-                    )}
-                  </button>
-                ) : (
-                  <div className="h-px bg-amber-950/70 my-2 mx-1" />
-                )}
-                {(!isCollapsed ? isFinanceOpen : true) && (
-                  <nav className="space-y-1">
+          {/* Finance Section */}
+          {(hasPageAccess(user, 'cashbook') || hasPageAccess(user, 'expenses') || hasPageAccess(user, 'transfers') || hasPageAccess(user, 'reports')) && (
+            <div>
+              {!isCollapsed ? (
+                <button
+                  type="button"
+                  onClick={() => setIsFinanceOpen(!isFinanceOpen)}
+                  className="w-full flex items-center justify-between px-3 py-1.5 text-[10px] font-bold text-amber-500/70 hover:text-amber-300 uppercase tracking-wider mb-1 cursor-pointer transition rounded-lg hover:bg-[#221812]"
+                >
+                  <span>Finance & Ledger</span>
+                  {isFinanceOpen ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-amber-400" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-stone-500" />
+                  )}
+                </button>
+              ) : (
+                <div className="h-px bg-amber-950/70 my-2 mx-1" />
+              )}
+              {(!isCollapsed ? isFinanceOpen : true) && (
+                <nav className="space-y-1">
+                  {hasPageAccess(user, 'cashbook') && (
                     <NavLink to="/cashbook" onClick={handleNavClick} className={navItemClass} title="Cashbook Ledger">
                       <BookOpen className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>Cashbook Ledger</span>}
                     </NavLink>
+                  )}
+                  {hasPageAccess(user, 'expenses') && (
                     <NavLink to="/expenses" onClick={handleNavClick} className={navItemClass} title="Expenses">
                       <TrendingDown className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>Expenses</span>}
                     </NavLink>
+                  )}
+                  {hasPageAccess(user, 'transfers') && (
                     <NavLink to="/transfers" onClick={handleNavClick} className={navItemClass} title="Branch Transfers">
                       <ArrowLeftRight className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>Branch Transfers</span>}
                     </NavLink>
+                  )}
+                  {hasPageAccess(user, 'reports') && (
                     <NavLink to="/reports" onClick={handleNavClick} className={navItemClass} title="Reports & Exports">
                       <FileSpreadsheet className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>Reports & Exports</span>}
                     </NavLink>
-                  </nav>
-                )}
-              </div>
+                  )}
+                </nav>
+              )}
+            </div>
+          )}
 
-              <div>
-                {!isCollapsed ? (
-                  <button
-                    type="button"
-                    onClick={() => setIsAdminOpen(!isAdminOpen)}
-                    className="w-full flex items-center justify-between px-3 py-1.5 text-[10px] font-bold text-amber-500/70 uppercase tracking-wider mb-1 cursor-pointer transition rounded-lg hover:bg-[#221812] hover:text-amber-300"
-                  >
-                    <span>Administration</span>
-                    {isAdminOpen ? (
-                      <ChevronDown className="w-3.5 h-3.5 text-amber-400" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5 text-stone-500" />
-                    )}
-                  </button>
-                ) : (
-                  <div className="h-px bg-amber-950/70 my-2 mx-1" />
-                )}
-                {(!isCollapsed ? isAdminOpen : true) && (
-                  <nav className="space-y-1">
-                    {(isAdmin || isManager) && (
-                      <NavLink to="/master-data" onClick={handleNavClick} className={navItemClass} title="Master DB & Ledger">
-                        <Database className="w-4 h-4 shrink-0 text-amber-400" />
-                        {!isCollapsed && <span>Master DB & Ledger</span>}
-                      </NavLink>
-                    )}
-                    {isAdmin && (
-                      <NavLink to="/branches" onClick={handleNavClick} className={navItemClass} title="Branches">
-                        <Building2 className="w-4 h-4 shrink-0" />
-                        {!isCollapsed && <span>Branches</span>}
-                      </NavLink>
-                    )}
+          {/* Administration Section */}
+          {(hasPageAccess(user, 'master-data') || hasPageAccess(user, 'branches') || hasPageAccess(user, 'staff') || hasPageAccess(user, 'import')) && (
+            <div>
+              {!isCollapsed ? (
+                <button
+                  type="button"
+                  onClick={() => setIsAdminOpen(!isAdminOpen)}
+                  className="w-full flex items-center justify-between px-3 py-1.5 text-[10px] font-bold text-amber-500/70 uppercase tracking-wider mb-1 cursor-pointer transition rounded-lg hover:bg-[#221812] hover:text-amber-300"
+                >
+                  <span>Administration</span>
+                  {isAdminOpen ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-amber-400" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-stone-500" />
+                  )}
+                </button>
+              ) : (
+                <div className="h-px bg-amber-950/70 my-2 mx-1" />
+              )}
+              {(!isCollapsed ? isAdminOpen : true) && (
+                <nav className="space-y-1">
+                  {hasPageAccess(user, 'master-data') && (
+                    <NavLink to="/master-data" onClick={handleNavClick} className={navItemClass} title="Master DB & Ledger">
+                      <Database className="w-4 h-4 shrink-0 text-amber-400" />
+                      {!isCollapsed && <span>Master DB & Ledger</span>}
+                    </NavLink>
+                  )}
+                  {hasPageAccess(user, 'branches') && (
+                    <NavLink to="/branches" onClick={handleNavClick} className={navItemClass} title="Branches">
+                      <Building2 className="w-4 h-4 shrink-0" />
+                      {!isCollapsed && <span>Branches</span>}
+                    </NavLink>
+                  )}
+                  {hasPageAccess(user, 'staff') && (
                     <NavLink to="/users" onClick={handleNavClick} className={navItemClass} title="User Management">
                       <UserCheck className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>User Management</span>}
                     </NavLink>
-                  </nav>
-                )}
-              </div>
-            </>
+                  )}
+                  {hasPageAccess(user, 'import') && (
+                    <NavLink to="/import" onClick={handleNavClick} className={navItemClass} title="Import Migration">
+                      <UploadCloud className="w-4 h-4 shrink-0" />
+                      {!isCollapsed && <span>Import Migration</span>}
+                    </NavLink>
+                  )}
+                </nav>
+              )}
+            </div>
           )}
         </div>
 

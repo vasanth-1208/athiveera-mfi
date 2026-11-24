@@ -32,6 +32,11 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         root.classList.remove('dark');
         root.classList.add('light');
       }
+      const targetColor = theme === 'dark' ? '#18120e' : '#251b14';
+      const metaThemes = document.querySelectorAll('meta[name="theme-color"]');
+      metaThemes.forEach((meta) => {
+        meta.setAttribute('content', targetColor);
+      });
       localStorage.setItem('athiveera_theme', theme);
     } catch {
       // ignore

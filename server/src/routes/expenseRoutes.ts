@@ -1,8 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { Expense } from '../models/Expense';
+import { Branch } from '../models/Branch';
 import { Settings } from '../models/Settings';
 import { User } from '../models/User';
 import { recordCashbookEntry } from '../services/cashbookService';
+import { getNextVoucherNumber } from '../services/expenseService';
 import { authenticate } from '../middleware/auth';
 import { enforceBranchScope, requireRole } from '../middleware/roles';
 
@@ -94,7 +96,13 @@ router.post('/', async (req: Request, res: Response) => {
       assignedStaffName = customStaffName;
     }
 
+    // Auto-generate branch-scoped sequential voucher number e.g. ATH-PL-VCH-0209 or ATH-MD-VCH-0001
+    const branch = await Branch.findById(branchId).lean();
+    const bCode = (branch?.code || 'PL').trim().toUpperCase();
+    const voucherNumber = await getNextVoucherNumber(bCode);
+
     const expense = await Expense.create({
+      voucherNumber,
       branchId,
       expenseDate: expenseDate ? new Date(expenseDate) : new Date(),
       category: category.trim(),

@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeftRight,
@@ -10,14 +11,28 @@ import {
   ArrowUpRight,
   X,
   FileSpreadsheet,
-  Coins
+  Coins,
+  Calendar,
+  Edit3,
+  Trash2
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
+import { useAuth } from '../context/AuthContext';
 
 export const Transfers: React.FC = () => {
   const { selectedBranchId, selectedBranch, branches } = useBranch();
+  const { isAdmin, isManager } = useAuth();
+  const isManagerOrAdmin = isAdmin || isManager;
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlDate = searchParams.get('date');
+  const [dateFilter, setDateFilter] = useState<string>(urlDate || '');
+
+  useEffect(() => {
+    if (urlDate) setDateFilter(urlDate);
+  }, [urlDate]);
+
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [directionFilter, setDirectionFilter] = useState<'ALL' | 'RECEIVED' | 'PAID'>('ALL');
@@ -31,6 +46,19 @@ export const Transfers: React.FC = () => {
     transferDate: new Date().toISOString().split('T')[0]
   });
 
+  // Edit Transfer State (Manager & Admin)
+  const [editingTransfer, setEditingTransfer] = useState<any | null>(null);
+  const [editTransferForm, setEditTransferForm] = useState({
+    sourceBranchId: '',
+    destinationBranchId: '',
+    amount: '',
+    accountType: 'CASH' as 'CASH' | 'BANK',
+    purpose: '',
+    transferDate: new Date().toISOString().split('T')[0],
+    status: 'COMPLETED' as 'COMPLETED' | 'PENDING' | 'CANCELLED'
+  });
+  const [editTransferError, setEditTransferError] = useState('');
+
   const { data, isLoading } = useQuery({
     queryKey: ['transfers', selectedBranchId],
     queryFn: () => api.getTransfers({ branchId: selectedBranchId })
@@ -40,6 +68,8 @@ export const Transfers: React.FC = () => {
     mutationFn: (newTrf: any) => api.createTransfer(newTrf),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['transfers'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['branches'] });
       setIsModalOpen(false);
       setFormData({
         sourceBranchId: '',
@@ -51,6 +81,85 @@ export const Transfers: React.FC = () => {
       });
     }
   });
+
+  const updateTransferMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => api.updateTransfer(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['transfers'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['branches'] });
+      setEditingTransfer(null);
+      setEditTransferError('');
+    },
+    onError: (err: any) => {
+      setEditTransferError(err.message || 'Failed to update branch transfer');
+    }
+  });
+
+  const deleteTransferMutation = useMutation({
+    mutationFn: (id: string) => api.deleteTransfer(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['transfers'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['branches'] });
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to delete branch transfer');
+    }
+  });
+
+  const handleOpenEditTransfer = (t: any) => {
+    setEditingTransfer(t);
+    setEditTransferForm({
+      sourceBranchId: t.sourceBranchId?._id || t.sourceBranchId || '',
+      destinationBranchId: t.destinationBranchId?._id || t.destinationBranchId || '',
+      amount: String(t.amount || 0),
+      accountType: t.accountType || 'CASH',
+      purpose: t.purpose || '',
+      transferDate: t.transferDate ? t.transferDate.split('T')[0] : new Date().toISOString().split('T')[0],
+      status: t.status || 'COMPLETED'
+    });
+    setEditTransferError('');
+  };
+
+  const handleEditTransferSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = parseFloat(editTransferForm.amount);
+    if (!amt || amt <= 0) {
+      setEditTransferError('Transfer amount must be greater than zero');
+      return;
+    }
+    if (!editTransferForm.sourceBranchId || !editTransferForm.destinationBranchId) {
+      setEditTransferError('Both sending and receiving branches are required');
+      return;
+    }
+    if (editTransferForm.sourceBranchId === editTransferForm.destinationBranchId) {
+      setEditTransferError('Sending and receiving branches must be different');
+      return;
+    }
+    updateTransferMutation.mutate({
+      id: editingTransfer._id,
+      data: {
+        sourceBranchId: editTransferForm.sourceBranchId,
+        destinationBranchId: editTransferForm.destinationBranchId,
+        amount: amt,
+        accountType: editTransferForm.accountType,
+        purpose: editTransferForm.purpose,
+        transferDate: editTransferForm.transferDate,
+        status: editTransferForm.status
+      }
+    });
+  };
+
+  const handleDeleteTransfer = (t: any) => {
+    if (
+      window.confirm(
+        `Are you sure you want to permanently delete branch transfer ${t.transferNumber} of ₹${t.amount?.toLocaleString('en-IN')}? This will automatically reverse the linked cashbook ledger entries and adjust vault balances.`
+      )
+    ) {
+      deleteTransferMutation.mutate(t._id);
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,6 +203,11 @@ export const Transfers: React.FC = () => {
       t.destinationBranchId?.code === targetCode;
     if (directionFilter === 'RECEIVED' && !isReceived) return false;
     if (directionFilter === 'PAID' && isReceived) return false;
+
+    if (dateFilter) {
+      const d = (t.transferDate || t.createdAt || '').split('T')[0];
+      if (d !== dateFilter) return false;
+    }
 
     if (!search.trim()) return true;
     const s = search.toLowerCase();
@@ -200,7 +314,7 @@ export const Transfers: React.FC = () => {
             {search && (
               <button
                 onClick={() => setSearch('')}
-                className="absolute right-2.5 top-2.5 text-stone-400 hover:text-stone-700"
+                className="absolute right-2.5 top-2.5 text-stone-400 hover:text-stone-700 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -246,6 +360,33 @@ export const Transfers: React.FC = () => {
         </div>
       </div>
 
+      {/* Date Filter Indicator */}
+      {dateFilter && (
+        <div className="flex items-center justify-between p-3 rounded-2xl bg-amber-50/80 dark:bg-[#2c1c12] border border-amber-200 dark:border-amber-800/60 text-xs">
+          <div className="flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-amber-600" />
+            <span className="font-bold text-amber-950 dark:text-amber-200">
+              Filtering Transfers for Date: {dateFilter}
+            </span>
+            <span className="text-amber-700 dark:text-stone-300 font-medium">
+              ({filteredTransfers.length} transfer{filteredTransfers.length === 1 ? '' : 's'})
+            </span>
+          </div>
+          <button
+            onClick={() => {
+              setDateFilter('');
+              const newParams = new URLSearchParams(searchParams);
+              newParams.delete('date');
+              setSearchParams(newParams);
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#1e140d] border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:text-stone-950 font-semibold cursor-pointer transition text-[11px]"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Show All Dates</span>
+          </button>
+        </div>
+      )}
+
       {/* Transfers Table */}
       <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
@@ -255,18 +396,21 @@ export const Transfers: React.FC = () => {
                 <th className="px-4 py-3">Transfer Ref #</th>
                 <th className="px-4 py-3">Transfer Date</th>
                 <th className="px-4 py-3">Direction</th>
+                <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3">Sending Branch</th>
                 <th className="px-4 py-3">Receiving Branch</th>
                 <th className="px-4 py-3">Account</th>
                 <th className="px-4 py-3">Transfer Amount</th>
                 <th className="px-4 py-3">Purpose & Ledger Remarks</th>
-                <th className="px-4 py-3 text-right">Status</th>
+                {isManagerOrAdmin && (
+                  <th className="px-4 py-3 text-right">Actions</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
               {isLoading ? (
                 <tr>
-                  <td colSpan={9} className="text-center py-12 text-stone-400 font-medium">
+                  <td colSpan={isManagerOrAdmin ? 10 : 9} className="text-center py-12 text-stone-400 font-medium">
                     Loading branch transfers...
                   </td>
                 </tr>
@@ -293,6 +437,18 @@ export const Transfers: React.FC = () => {
                           </span>
                         )}
                       </td>
+                      <td className="px-4 py-3.5">
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          t.status === 'COMPLETED'
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                            : t.status === 'PENDING'
+                            ? 'bg-amber-100 text-amber-800 border-amber-300'
+                            : 'bg-stone-100 text-stone-700 border-stone-300'
+                        }`}>
+                          <CheckCircle2 className="w-2.5 h-2.5 text-emerald-700" />
+                          <span>{t.status}</span>
+                        </span>
+                      </td>
                       <td className="px-4 py-3.5 font-bold text-stone-800">
                         {t.sourceBranchId?.name}
                       </td>
@@ -303,23 +459,42 @@ export const Transfers: React.FC = () => {
                       <td className="px-4 py-3.5 font-mono font-black text-sm text-stone-900">
                         ₹{t.amount?.toLocaleString('en-IN')}
                       </td>
-                      <td className="px-4 py-3.5 text-stone-700 font-medium max-w-sm">
-                        <span className="bg-[#fcf9f2] px-2 py-0.5 rounded border border-[#ded3be] text-[11px] block truncate" title={t.purpose}>
+                      <td className="px-4 py-3.5 text-stone-700 font-medium">
+                        <span className="bg-[#fcf9f2] dark:bg-[#281b13] px-2 py-1 rounded border border-[#ded3be] dark:border-[#442a1b] text-[10px] leading-tight block whitespace-normal break-words">
                           {t.purpose || '-'}
                         </span>
                       </td>
-                      <td className="px-4 py-3.5 text-right">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                          <CheckCircle2 className="w-2.5 h-2.5 text-emerald-700" />
-                          <span>{t.status}</span>
-                        </span>
-                      </td>
+                      {isManagerOrAdmin && (
+                        <td className="px-4 py-3.5 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => handleOpenEditTransfer(t)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-[11px] border border-amber-300 transition cursor-pointer"
+                              title="Edit Transfer Details"
+                            >
+                              <Edit3 className="w-3 h-3 text-amber-700" />
+                              <span>Edit</span>
+                            </button>
+
+                            {isAdmin && (
+                              <button
+                                onClick={() => handleDeleteTransfer(t)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[11px] border border-rose-300 transition cursor-pointer"
+                                title="Delete Transfer (Admin Only)"
+                              >
+                                <Trash2 className="w-3 h-3 text-rose-600" />
+                                <span>Delete</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })
               ) : (
                 <tr>
-                  <td colSpan={9} className="text-center py-12 text-stone-400 font-medium">
+                  <td colSpan={isManagerOrAdmin ? 10 : 9} className="text-center py-12 text-stone-400 font-medium">
                     No branch transfers found matching filter.
                   </td>
                 </tr>
@@ -329,7 +504,7 @@ export const Transfers: React.FC = () => {
         </div>
       </div>
 
-      {/* Transfer Modal */}
+      {/* Record Transfer Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
           <div className="bg-[#fffdfa] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-amber-900/30 text-xs">
@@ -338,7 +513,7 @@ export const Transfers: React.FC = () => {
                 <ArrowLeftRight className="w-5 h-5 text-amber-700" />
                 <span>Record Branch-to-Branch Transfer</span>
               </h3>
-              <button onClick={() => setIsModalOpen(false)} className="p-1 text-stone-400 hover:text-stone-700">
+              <button onClick={() => setIsModalOpen(false)} className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -400,6 +575,20 @@ export const Transfers: React.FC = () => {
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Account Type *</label>
+                  <select
+                    value={formData.accountType}
+                    onChange={(e) => setFormData({ ...formData, accountType: e.target.value as any })}
+                    className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-amber-600"
+                  >
+                    <option value="CASH">CASH (Vault)</option>
+                    <option value="BANK">BANK (Current Account)</option>
+                  </select>
+                </div>
+              </div>
+
               <div>
                 <label className="block font-bold text-stone-800 mb-1">Purpose / Specific Ledger Note *</label>
                 <input
@@ -416,16 +605,166 @@ export const Transfers: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 border border-[#ded3be] rounded-xl font-bold text-stone-700 hover:bg-[#faf6ee]"
+                  className="px-4 py-2 border border-[#ded3be] rounded-xl font-bold text-stone-700 hover:bg-[#faf6ee] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={transferMutation.isPending}
-                  className="px-5 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl font-bold shadow-md shadow-amber-900/20 disabled:opacity-50"
+                  className="px-5 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl font-bold shadow-md shadow-amber-900/20 disabled:opacity-50 cursor-pointer"
                 >
                   {transferMutation.isPending ? 'Processing...' : 'Complete Transfer'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Transfer Modal (Manager & Admin - All Fields) */}
+      {editingTransfer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+          <div className="bg-[#fffdfa] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-amber-900/30 text-xs">
+            <div className="flex items-center justify-between border-b border-[#ded3be] pb-3">
+              <div>
+                <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                  <Edit3 className="w-5 h-5 text-amber-700" />
+                  <span>Edit Branch Transfer</span>
+                </h3>
+                <div className="flex items-center gap-2 mt-1">
+                  <span className="font-mono text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold border border-amber-300">
+                    Ref: {editingTransfer.transferNumber}
+                  </span>
+                  <p className="text-xs text-stone-500 font-medium">
+                    Modify branch transfer details & ledger entries.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingTransfer(null)}
+                className="p-1 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {editTransferError && (
+              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-2.5 rounded-xl font-medium">
+                {editTransferError}
+              </p>
+            )}
+
+            <form onSubmit={handleEditTransferSubmit} className="space-y-3.5">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Sending Branch *</label>
+                  <select
+                    value={editTransferForm.sourceBranchId}
+                    onChange={(e) => setEditTransferForm({ ...editTransferForm, sourceBranchId: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-amber-600"
+                    required
+                  >
+                    <option value="">-- Sending Branch --</option>
+                    {branches.map((b: any) => (
+                      <option key={b._id} value={b._id}>{b.name} ({b.code})</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Receiving Branch *</label>
+                  <select
+                    value={editTransferForm.destinationBranchId}
+                    onChange={(e) => setEditTransferForm({ ...editTransferForm, destinationBranchId: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-amber-600"
+                    required
+                  >
+                    <option value="">-- Receiving Branch --</option>
+                    {branches.map((b: any) => (
+                      <option key={b._id} value={b._id}>{b.name} ({b.code})</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Transfer Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={editTransferForm.transferDate}
+                    onChange={(e) => setEditTransferForm({ ...editTransferForm, transferDate: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-amber-600"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Transfer Amount (₹) *</label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    value={editTransferForm.amount}
+                    onChange={(e) => setEditTransferForm({ ...editTransferForm, amount: e.target.value })}
+                    placeholder="e.g. 25000"
+                    className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-amber-600"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Account Type *</label>
+                  <select
+                    value={editTransferForm.accountType}
+                    onChange={(e) => setEditTransferForm({ ...editTransferForm, accountType: e.target.value as any })}
+                    className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-amber-600"
+                  >
+                    <option value="CASH">CASH (Vault)</option>
+                    <option value="BANK">BANK (Current Account)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Status *</label>
+                  <select
+                    value={editTransferForm.status}
+                    onChange={(e) => setEditTransferForm({ ...editTransferForm, status: e.target.value as any })}
+                    className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-amber-600"
+                  >
+                    <option value="COMPLETED">COMPLETED</option>
+                    <option value="PENDING">PENDING</option>
+                    <option value="CANCELLED">CANCELLED</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Purpose / Specific Ledger Note *</label>
+                <input
+                  type="text"
+                  required
+                  value={editTransferForm.purpose}
+                  onChange={(e) => setEditTransferForm({ ...editTransferForm, purpose: e.target.value })}
+                  placeholder="e.g. VIGNESH SALARY, OFFICE RENT, LOAN ISSUE PURPOSE"
+                  className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-amber-600"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be]">
+                <button
+                  type="button"
+                  onClick={() => setEditingTransfer(null)}
+                  className="px-4 py-2 border border-[#ded3be] rounded-xl font-bold text-stone-700 hover:bg-[#faf6ee] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateTransferMutation.isPending}
+                  className="px-5 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl font-bold shadow-md shadow-amber-900/20 disabled:opacity-50 cursor-pointer"
+                >
+                  {updateTransferMutation.isPending ? 'Saving Changes...' : 'Save Changes'}
                 </button>
               </div>
             </form>
@@ -435,4 +774,3 @@ export const Transfers: React.FC = () => {
     </div>
   );
 };
-

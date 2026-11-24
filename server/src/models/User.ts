@@ -10,6 +10,7 @@ export interface IUser extends Document {
   branchId: mongoose.Types.ObjectId | null;
   phone: string;
   active: boolean;
+  allowedPages?: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -27,7 +28,8 @@ const UserSchema: Schema = new Schema(
     },
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', default: null },
     phone: { type: String, default: '' },
-    active: { type: Boolean, default: true }
+    active: { type: Boolean, default: true },
+    allowedPages: { type: [String], default: [] }
   },
   { timestamps: true }
 );

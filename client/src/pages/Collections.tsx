@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { 
   Calendar, 
@@ -26,7 +27,11 @@ import {
   Wallet, 
   Save, 
   X,
-  Edit3
+  Edit3,
+  SlidersHorizontal,
+  RotateCcw,
+  FastForward,
+  Undo2
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
@@ -58,10 +63,37 @@ export const Collections: React.FC = () => {
   const queryClient = useQueryClient();
 
   const todayWeekday = getTodayWeekday();
-  const [selectedDay, setSelectedDay] = useState<string>(todayWeekday);
-  const [selectedDate, setSelectedDate] = useState<string>(getTodayDateString());
+  const [searchParams] = useSearchParams();
+  const urlDate = searchParams.get('date');
+
+  const getDayNameFromDate = (dateStr: string): string => {
+    const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+    const parts = dateStr.split('-');
+    if (parts.length === 3) {
+      const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+      return dayNames[d.getDay()] || 'MONDAY';
+    }
+    return 'MONDAY';
+  };
+
+  const initialRouteDate = urlDate && /^\d{4}-\d{2}-\d{2}$/.test(urlDate) ? urlDate : getTodayDateString();
+  const initialDay = urlDate && /^\d{4}-\d{2}-\d{2}$/.test(urlDate) ? getDayNameFromDate(urlDate) : todayWeekday;
+
+  // selectedDate & selectedDay control which weekday and route is currently viewed
+  const [selectedDay, setSelectedDay] = useState<string>(initialDay);
+  const [selectedDate, setSelectedDate] = useState<string>(initialRouteDate);
+
+  // entryCollectionDate & modalCollectionDate control recording of collections - ALWAYS default to today
   const [entryCollectionDate, setEntryCollectionDate] = useState<string>(getTodayDateString());
   const [modalCollectionDate, setModalCollectionDate] = useState<string>(getTodayDateString());
+
+  useEffect(() => {
+    if (urlDate && /^\d{4}-\d{2}-\d{2}$/.test(urlDate)) {
+      setSelectedDate(urlDate);
+      setSelectedDay(getDayNameFromDate(urlDate));
+      // Route date updated for viewing; collection recording date remains today
+    }
+  }, [urlDate]);
 
   // Helper to synchronize date when day of the week is changed
   const getDateForDayInSameWeek = (currentDateStr: string, targetDayName: string): string => {
@@ -111,10 +143,12 @@ export const Collections: React.FC = () => {
   // Optimistic tracking for instant zero-latency updates without waiting for server refetch
   const [optimisticPaidLoans, setOptimisticPaidLoans] = useState<Record<string, { amount: number; time: number }>>({});
 
-  // Partial Collection Modal State
-  const [isPartialModalOpen, setIsPartialModalOpen] = useState(false);
-  const [partialMember, setPartialMember] = useState<any | null>(null);
-  const [partialAmount, setPartialAmount] = useState('');
+  // Action Modal State (Current Collection, Advance Due, Payment Reversal)
+  const [isActionModalOpen, setIsActionModalOpen] = useState(false);
+  const [actionMember, setActionMember] = useState<any | null>(null);
+  const [actionTab, setActionTab] = useState<'COLLECT' | 'ADVANCE' | 'REVERSE'>('COLLECT');
+  const [actionAmount, setActionAmount] = useState('');
+  const [reversalReason, setReversalReason] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'UPI' | 'BANK_TRANSFER'>('CASH');
   const [remarks, setRemarks] = useState('');
 
@@ -392,10 +426,11 @@ export const Collections: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
       queryClient.invalidateQueries({ queryKey: ['cashbook'] });
       queryClient.invalidateQueries({ queryKey: ['denominations'] });
-      setIsPartialModalOpen(false);
-      setPartialMember(null);
-      setPartialAmount('');
+      setIsActionModalOpen(false);
+      setActionMember(null);
+      setActionAmount('');
       setRemarks('');
+      setReversalReason('');
     },
     onError: (err: any, variables: any) => {
       if (variables?.loanId) {
@@ -472,31 +507,164 @@ export const Collections: React.FC = () => {
     }
   };
 
-  // Open Partial Payment Modal
-  const handleOpenPartialModal = (member: any) => {
-    setPartialMember(member);
-    setPartialAmount(String(member.expectedAmount || ''));
+  // Reversal Mutation
+  const reverseMutation = useMutation({
+    mutationFn: ({ paymentId, reason }: { paymentId: string; reason: string }) =>
+      api.reversePayment(paymentId, reason),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['staffCollections'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardCharts'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['denominations'] });
+      setIsActionModalOpen(false);
+      setActionMember(null);
+      setReversalReason('');
+      alert('Collection reversed successfully. The installment is restored to unpaid.');
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to reverse payment');
+    }
+  });
+
+  // Open Unified Action Modal (Collect / Advance / Reverse)
+  const handleOpenActionModal = (member: any, defaultTab?: 'COLLECT' | 'ADVANCE' | 'REVERSE') => {
+    setActionMember(member);
+    const isPaid = member.isPaidToday || member.installmentStatus === 'PAID';
+    const initialTab = defaultTab || (isPaid ? 'ADVANCE' : 'COLLECT');
+    setActionTab(initialTab);
+
+    if (initialTab === 'ADVANCE') {
+      const nextInst = member.upcomingInstallments?.[0];
+      setActionAmount(String(nextInst?.expectedAmount || member.installmentExpected || '800'));
+    } else {
+      setActionAmount(String(member.expectedAmount || member.installmentExpected || ''));
+    }
+
     setPaymentMethod('CASH');
     setRemarks('');
+    setReversalReason('');
     setModalCollectionDate(entryCollectionDate);
-    setIsPartialModalOpen(true);
+    setIsActionModalOpen(true);
   };
 
-  const handlePartialSubmit = (e: React.FormEvent) => {
+  const handleActionSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const parsedAmt = parseFloat(partialAmount);
-    if (!partialMember || isNaN(parsedAmt) || parsedAmt <= 0) return;
+
+    if (actionTab === 'REVERSE') {
+      if (!actionMember?.lastPaymentId) {
+        alert('No payment recorded on this route date to reverse.');
+        return;
+      }
+      if (!reversalReason.trim()) {
+        alert('Please enter a reversal reason.');
+        return;
+      }
+      if (!window.confirm(`Are you sure you want to reverse collection receipt ${actionMember.lastReceiptNumber || ''} (₹${(actionMember.lastPaymentAmount || 0).toLocaleString('en-IN')})?\n\nThis will restore the installment to UNPAID and adjust cashbook records.`)) {
+        return;
+      }
+      reverseMutation.mutate({
+        paymentId: actionMember.lastPaymentId,
+        reason: reversalReason.trim()
+      });
+      return;
+    }
+
+    const parsedAmt = parseFloat(actionAmount);
+    if (!actionMember || isNaN(parsedAmt) || parsedAmt <= 0) return;
+
+    const isAdvance = actionTab === 'ADVANCE';
+    const targetInstId = isAdvance
+      ? (actionMember.upcomingInstallments?.[0]?._id || actionMember.installmentId)
+      : actionMember.installmentId;
+
+    const defaultRemark = isAdvance
+      ? `Advance collection (${actionMember.upcomingInstallments?.[0]?.installmentNumber ? `Week ${actionMember.upcomingInstallments[0].installmentNumber}` : 'future'})`
+      : (parsedAmt < actionMember.expectedAmount ? 'Partial payment received' : 'Full payment received');
 
     recordMutation.mutate({
-      loanId: partialMember.loanId,
+      loanId: actionMember.loanId,
       amount: parsedAmt,
       paymentMethod,
-      remarks: remarks || (parsedAmt < partialMember.expectedAmount ? 'Partial payment received' : 'Full payment received'),
-      weekday: selectedDay === 'WEEKLY' ? (partialMember.collectionDay || todayWeekday) : selectedDay,
-      installmentId: partialMember.installmentId,
+      remarks: remarks || defaultRemark,
+      weekday: selectedDay === 'WEEKLY' ? (actionMember.collectionDay || todayWeekday) : selectedDay,
+      installmentId: targetInstId,
       collectionDate: modalCollectionDate || entryCollectionDate
     });
   };
+
+  // Live Waterfall Allocation Preview (Principal -> Interest -> Savings)
+  const liveWaterfallBreakdown = useMemo(() => {
+    if (!actionMember || !actionAmount) return null;
+    const amt = parseFloat(actionAmount);
+    if (isNaN(amt) || amt <= 0) return null;
+
+    let targetInsts: any[] = [];
+    if (actionTab === 'ADVANCE') {
+      targetInsts = actionMember.upcomingInstallments || [];
+    } else {
+      targetInsts = actionMember.upcomingInstallments?.length > 0
+        ? actionMember.upcomingInstallments
+        : [{
+            installmentNumber: actionMember.installmentNumber,
+            expectedAmount: actionMember.expectedAmount || actionMember.installmentExpected || 800,
+            balanceAmount: actionMember.expectedAmount || actionMember.installmentExpected || 800,
+            allocatedPrincipal: actionMember.allocatedPrincipal || Math.round((actionMember.expectedAmount || 800) * 0.75),
+            allocatedInterest: actionMember.allocatedInterest || Math.round((actionMember.expectedAmount || 800) * 0.20),
+            allocatedSavings: actionMember.allocatedSavings || Math.round((actionMember.expectedAmount || 800) * 0.05)
+          }];
+    }
+
+    let remaining = amt;
+    let totalP = 0;
+    let totalI = 0;
+    let totalS = 0;
+    const weeksSummary: { week: number; amount: number; isFull: boolean }[] = [];
+
+    for (const inst of targetInsts) {
+      if (remaining <= 0) break;
+      const due = inst.balanceAmount || inst.expectedAmount || 800;
+      const alloc = Math.min(remaining, due);
+
+      const capP = inst.allocatedPrincipal || 0;
+      const capI = inst.allocatedInterest || 0;
+      const capS = inst.allocatedSavings || 0;
+
+      let p = Math.min(alloc, capP);
+      let rem = alloc - p;
+      let i = Math.min(rem, capI);
+      rem -= i;
+      let s = Math.min(rem, capS);
+      rem -= s;
+      if (rem > 0) p += rem;
+
+      totalP += p;
+      totalI += i;
+      totalS += s;
+      remaining -= alloc;
+
+      weeksSummary.push({
+        week: inst.installmentNumber,
+        amount: alloc,
+        isFull: alloc >= due
+      });
+    }
+
+    if (remaining > 0) {
+      totalP += remaining;
+    }
+
+    return {
+      totalP,
+      totalI,
+      totalS,
+      weeksSummary
+    };
+  }, [actionMember, actionAmount, actionTab]);
 
   const handlePromptEditCollectedDate = async (member: any) => {
     const currentIso = member.paidDate ? new Date(member.paidDate).toISOString().split('T')[0] : getTodayDateString();
@@ -1052,11 +1220,13 @@ export const Collections: React.FC = () => {
 
                               return (
                                 <tr key={m.loanId} className="hover:bg-[#fbf7f0] transition">
-                                  {/* Borrower */}
-                                  <td className="px-4 py-3.5">
-                                    <span className="font-bold text-stone-900 block text-xs">{m.customer?.name}</span>
+                                  {/* Borrower: Name, Contact & Nominee Contact */}
+                                  <td className="px-4 py-3.5 space-y-0.5">
+                                    <span className="font-bold text-stone-900 dark:text-stone-100 block text-xs">{m.customer?.name}</span>
+                                    
+                                    {/* Primary Contact */}
                                     {m.customer?.phone && m.customer.phone !== '-' && m.customer.phone.toLowerCase() !== 'no phone' ? (
-                                      <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                                      <div className="flex flex-wrap items-center gap-1">
                                         {m.customer.phone.split(/[/,]/).map((num: string, idx: number) => {
                                           const cleanNum = num.trim();
                                           if (!cleanNum) return null;
@@ -1064,8 +1234,8 @@ export const Collections: React.FC = () => {
                                             <a
                                               key={idx}
                                               href={`tel:${cleanNum.replace(/[^0-9+]/g, '')}`}
-                                              className="inline-flex items-center gap-1 text-[11px] font-mono text-stone-600 hover:text-emerald-700 font-bold transition cursor-pointer"
-                                              title={`Click to call ${m.customer.name} (${cleanNum})`}
+                                              className="inline-flex items-center gap-1 text-[11px] font-mono text-stone-600 dark:text-stone-300 hover:text-emerald-700 dark:hover:text-emerald-400 font-bold transition cursor-pointer"
+                                              title={`Click to call borrower ${m.customer.name} (${cleanNum})`}
                                             >
                                               <Phone className="w-2.5 h-2.5 text-emerald-600" />
                                               <span>{cleanNum}</span>
@@ -1074,7 +1244,28 @@ export const Collections: React.FC = () => {
                                         })}
                                       </div>
                                     ) : (
-                                      <span className="font-mono text-[11px] text-stone-400">-</span>
+                                      <span className="font-mono text-[11px] text-stone-400 block">-</span>
+                                    )}
+
+                                    {/* Nominee Contact */}
+                                    {(m.nomineePhone || m.customer?.nomineePhone) && (m.nomineePhone || m.customer?.nomineePhone) !== '-' && (m.nomineePhone || m.customer?.nomineePhone).toLowerCase() !== 'no phone' && (
+                                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                        {(m.nomineePhone || m.customer?.nomineePhone).split(/[/,]/).map((num: string, idx: number) => {
+                                          const cleanNomNum = num.trim();
+                                          if (!cleanNomNum) return null;
+                                          return (
+                                            <a
+                                              key={idx}
+                                              href={`tel:${cleanNomNum.replace(/[^0-9+]/g, '')}`}
+                                              className="inline-flex items-center gap-1 text-[10px] font-mono text-amber-800 dark:text-amber-400 hover:text-amber-600 dark:hover:text-amber-300 font-semibold transition cursor-pointer"
+                                              title={`Click to call nominee ${m.nomineeName || m.customer?.nomineeName || ''} (${cleanNomNum})`}
+                                            >
+                                              <Phone className="w-2.5 h-2.5 text-amber-600 dark:text-amber-400" />
+                                              <span>Nominee: {cleanNomNum}</span>
+                                            </a>
+                                          );
+                                        })}
+                                      </div>
                                     )}
                                   </td>
 
@@ -1223,12 +1414,13 @@ export const Collections: React.FC = () => {
                                             <span>{isPayingThis ? 'Recording...' : `Recover (₹${(m.expectedAmount || m.installmentExpected || 0).toLocaleString('en-IN')})`}</span>
                                           </button>
                                           <button
-                                            onClick={() => handleOpenPartialModal(m)}
+                                            onClick={() => handleOpenActionModal(m)}
                                             disabled={isPayingThis}
-                                            className="px-2.5 py-1.5 bg-[#f6f0e4] hover:bg-[#ede3d0] text-amber-950 font-bold rounded-xl text-xs border border-[#ded3be] transition cursor-pointer disabled:opacity-50"
-                                            title="Record recovery payment for this bad debt"
+                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#f6f0e4] dark:bg-[#251b14] hover:bg-[#ede3d0] dark:hover:bg-[#342419] text-amber-950 dark:text-amber-200 font-bold rounded-xl text-xs border border-[#ded3be] dark:border-[#442a1b] transition cursor-pointer disabled:opacity-50"
+                                            title="Record recovery payment or account actions"
                                           >
-                                            Partial
+                                            <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                                            <span>Action</span>
                                           </button>
                                         </div>
                                       ) : (
@@ -1244,22 +1436,33 @@ export const Collections: React.FC = () => {
                                             <span>{isPayingThis ? 'Recording...' : `Mark Paid (₹${m.expectedAmount?.toLocaleString('en-IN')})`}</span>
                                           </button>
 
-                                          {/* Mark Partial Button */}
+                                          {/* Action Button */}
                                           <button
-                                            onClick={() => handleOpenPartialModal(m)}
+                                            onClick={() => handleOpenActionModal(m)}
                                             disabled={isPayingThis}
-                                            className="px-3 py-1.5 bg-[#f6f0e4] hover:bg-[#ede3d0] text-amber-950 font-bold rounded-xl text-xs border border-[#ded3be] transition cursor-pointer disabled:opacity-50"
-                                            title="Record a custom or partial repayment amount"
+                                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#f6f0e4] dark:bg-[#251b14] hover:bg-[#ede3d0] dark:hover:bg-[#342419] text-amber-950 dark:text-amber-200 font-bold rounded-xl text-xs border border-[#ded3be] dark:border-[#442a1b] shadow-2xs transition cursor-pointer disabled:opacity-50"
+                                            title="Record partial repayment, mark advance due, or manage account"
                                           >
-                                            Partial
+                                            <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                                            <span>Action</span>
                                           </button>
                                         </div>
                                       )
                                     ) : (
-                                      <span className="inline-flex items-center gap-1.5 text-emerald-700 font-bold text-xs bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
-                                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                                        <span>Payment Recorded</span>
-                                      </span>
+                                      <div className="flex items-center justify-end gap-2">
+                                        <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-bold text-xs bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800">
+                                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                                          <span>Payment Recorded</span>
+                                        </span>
+                                        <button
+                                          onClick={() => handleOpenActionModal(m)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-white dark:bg-[#1a120b] hover:bg-[#faf6ee] dark:hover:bg-[#2c1d12] text-stone-700 dark:text-stone-300 font-bold rounded-lg text-xs border border-[#ded3be] dark:border-[#442a1b] shadow-2xs transition cursor-pointer"
+                                          title="Record advance due or reverse recorded payment"
+                                        >
+                                          <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                                          <span>Action</span>
+                                        </button>
+                                      </div>
                                     )}
                                   </td>
                                 </tr>
@@ -1313,156 +1516,571 @@ export const Collections: React.FC = () => {
             )}
           </div>
 
-      {/* Record Partial / Custom Collection Modal */}
-      {isPartialModalOpen && partialMember && (
+      {/* Unified Collection & Account Action Modal */}
+      {isActionModalOpen && actionMember && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
-          <div className="bg-[#fffdfa] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-amber-900/30">
-            <div className="border-b border-[#ded3be] pb-3">
-              <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
-                <Coins className="w-5 h-5 text-amber-700" />
-                <span>Mark Collection / Partial Repayment</span>
-              </h3>
-              <p className="text-xs text-stone-500 font-medium mt-0.5">
-                Record the amount actually received from the borrower.
-              </p>
-            </div>
-
-            {/* Member Snapshot */}
-            <div className="bg-[#f6f0e4] border border-[#ded3be] rounded-xl p-3 text-xs space-y-1.5 font-medium">
-              <div className="flex justify-between">
-                <span className="text-stone-600">Borrower:</span>
-                <span className="font-bold text-stone-900">{partialMember.customer?.name}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-stone-600">Loan Account:</span>
-                <span className="font-mono text-stone-800 font-bold">{partialMember.loanNumber}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-stone-600">Installment:</span>
-                <span className="font-bold text-amber-950">Week {partialMember.installmentNumber}</span>
-              </div>
-              <div className="flex justify-between border-t border-[#ded3be] pt-1.5">
-                <span className="text-stone-700 font-bold">Total Dues Up To Today:</span>
-                <span className="font-black text-amber-950 text-sm">₹{partialMember.expectedAmount?.toLocaleString('en-IN')}</span>
-              </div>
-            </div>
-
-            <form onSubmit={handlePartialSubmit} className="space-y-4 text-xs">
-              {/* Amount Input */}
+          <div className="bg-[#fffdfa] dark:bg-[#1f1610] rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-amber-900/30 dark:border-amber-700/30 max-h-[92vh] overflow-y-auto">
+            
+            {/* Header */}
+            <div className="border-b border-[#ded3be] dark:border-[#442a1b] pb-3 flex items-start justify-between">
               <div>
-                <label className="block font-bold text-stone-800 mb-1">
-                  Amount Received (₹) *
-                </label>
-                <input
-                  type="number"
-                  required
-                  min="1"
-                  step="1"
-                  value={partialAmount}
-                  onChange={(e) => setPartialAmount(e.target.value)}
-                  placeholder="Enter received amount..."
-                  className="w-full px-3 py-2.5 bg-white border border-[#ded3be] rounded-xl text-lg font-black text-stone-900 focus:outline-none focus:border-amber-600 shadow-xs"
-                />
+                <h3 className="text-base font-black text-stone-900 dark:text-amber-100 flex items-center gap-2">
+                  <SlidersHorizontal className="w-5 h-5 text-amber-700 dark:text-amber-400" />
+                  <span>Account Action Center</span>
+                </h3>
+                <p className="text-xs text-stone-500 dark:text-stone-400 font-medium mt-0.5">
+                  Collection, advance realization waterfall, and payment reversal.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsActionModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-stone-100 dark:hover:bg-[#2c1d12] text-stone-400 hover:text-stone-700 dark:hover:text-amber-200 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
-                {/* Quick Presets */}
-                <div className="flex items-center gap-1.5 mt-2 flex-wrap">
-                  {[partialMember.expectedAmount, partialMember.totalOverdueDue, 500].filter(Boolean).filter((val, i, arr) => arr.indexOf(val) === i).map((amt, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setPartialAmount(String(amt))}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
-                        String(partialAmount) === String(amt)
-                          ? 'bg-[#251b14] text-amber-300 border-amber-800'
-                          : 'bg-white border-[#ded3be] text-stone-700 hover:bg-[#faf6ee]'
-                      }`}
-                    >
-                      {amt === partialMember.totalOverdueDue && partialMember.overdueWeeks > 1 
-                        ? `Full Overdue (${partialMember.overdueWeeks} Wks): ₹${amt}` 
-                        : amt === partialMember.expectedAmount 
-                          ? `This Week: ₹${amt}` 
-                          : `₹${amt}`}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Live Balance Calculation */}
-                {partialAmount && (
-                  <div className="mt-2.5 p-2 bg-[#fbf7f0] rounded-lg border border-[#ece3d4] text-[11px]">
-                    {parseFloat(partialAmount) >= partialMember.expectedAmount ? (
-                      <span className="text-emerald-800 font-bold flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                        Full installment marked as Paid!
-                      </span>
-                    ) : (
-                      <span className="text-amber-900 font-semibold flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5 text-amber-600" />
-                        Partial payment. Remaining Week Balance: <strong className="text-rose-700 font-bold">₹{Math.max(0, partialMember.expectedAmount - parseFloat(partialAmount))}</strong>
-                      </span>
-                    )}
-                  </div>
+            {/* Borrower & Loan Snapshot Card */}
+            <div className="bg-[#f6f0e4] dark:bg-[#281b13] border border-[#ded3be] dark:border-[#442a1b] rounded-xl p-3 text-xs space-y-1.5 font-medium">
+              <div className="flex justify-between items-center">
+                <span className="text-stone-600 dark:text-stone-400">Borrower:</span>
+                <span className="font-bold text-stone-900 dark:text-stone-100">{actionMember.customer?.name}</span>
+              </div>
+              <div className="flex justify-between items-center">
+                <span className="text-stone-600 dark:text-stone-400">Loan Account:</span>
+                <span className="font-mono text-stone-800 dark:text-amber-200 font-bold">{actionMember.loanNumber}</span>
+              </div>
+              <div className="flex justify-between items-center">
+                <span className="text-stone-600 dark:text-stone-400">Current Week Status:</span>
+                {actionMember.isPaidToday ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-800 dark:text-emerald-300 font-bold bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md text-[11px]">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    Week {actionMember.installmentNumber} Paid (₹{actionMember.todayPaid} Collected)
+                  </span>
+                ) : (
+                  <span className="font-bold text-amber-950 dark:text-amber-300">
+                    Week {actionMember.installmentNumber} • ₹{(actionMember.expectedAmount || actionMember.installmentExpected || 0).toLocaleString('en-IN')} Due
+                  </span>
                 )}
               </div>
-
-              {/* Collection Entry Date */}
-              <div>
-                <label className="block font-bold text-stone-800 mb-1 flex items-center justify-between">
-                  <span>Collection Date *</span>
-                  <span className="text-[10px] text-stone-500 font-medium">Recorded in DB & ledger</span>
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={modalCollectionDate}
-                  onChange={(e) => setModalCollectionDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-amber-600 shadow-xs cursor-pointer"
-                />
+              <div className="flex justify-between items-center border-t border-[#ded3be] dark:border-[#442a1b] pt-1.5">
+                <span className="text-stone-700 dark:text-stone-300 font-bold">Remaining Loan Balance:</span>
+                <span className="font-black text-amber-950 dark:text-amber-200 text-sm">
+                  ₹{(actionMember.outstandingTotal || 0).toLocaleString('en-IN')}
+                </span>
               </div>
+            </div>
 
-              {/* Payment Method */}
-              <div>
-                <label className="block font-bold text-stone-800 mb-1">Payment Method</label>
-                <select
-                  value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value as any)}
-                  className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-800 focus:outline-none focus:border-amber-600"
-                >
-                  <option value="CASH">CASH (Field / Hand Collection)</option>
-                  <option value="UPI">UPI (Google Pay / PhonePe)</option>
-                  <option value="BANK_TRANSFER">BANK TRANSFER (Direct Account)</option>
-                </select>
-              </div>
+            {/* Segmented Mode Tabs */}
+            <div className="flex items-center gap-1 bg-[#ede4d3] dark:bg-[#281b13] p-1 rounded-xl border border-[#ded3be] dark:border-[#442a1b]">
+              <button
+                type="button"
+                onClick={() => {
+                  setActionTab('COLLECT');
+                  setActionAmount(String(actionMember.expectedAmount || actionMember.installmentExpected || ''));
+                }}
+                className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                  actionTab === 'COLLECT'
+                    ? 'bg-[#251b14] dark:bg-amber-600 text-amber-200 dark:text-stone-950 shadow-xs'
+                    : 'text-stone-700 dark:text-stone-300 hover:text-stone-950'
+                }`}
+              >
+                <Coins className="w-3.5 h-3.5" />
+                <span>Collection / Partial</span>
+              </button>
 
-              {/* Optional Notes */}
-              <div>
-                <label className="block font-bold text-stone-800 mb-1">Collection Notes (Optional)</label>
-                <input
-                  type="text"
-                  value={remarks}
-                  onChange={(e) => setRemarks(e.target.value)}
-                  placeholder="e.g. Paid in morning / will clear balance tomorrow"
-                  className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-medium text-stone-800 focus:outline-none focus:border-amber-600"
-                />
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActionTab('ADVANCE');
+                  const nextInst = actionMember.upcomingInstallments?.[0];
+                  setActionAmount(String(nextInst?.expectedAmount || actionMember.installmentExpected || '800'));
+                }}
+                className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                  actionTab === 'ADVANCE'
+                    ? 'bg-[#251b14] dark:bg-amber-600 text-amber-200 dark:text-stone-950 shadow-xs'
+                    : 'text-stone-700 dark:text-stone-300 hover:text-stone-950'
+                }`}
+              >
+                <FastForward className="w-3.5 h-3.5" />
+                <span>Mark Advance Due</span>
+              </button>
 
-              {/* Action Buttons */}
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be]">
-                <button
-                  type="button"
-                  onClick={() => setIsPartialModalOpen(false)}
-                  className="px-4 py-2 border border-[#ded3be] rounded-xl font-bold text-stone-700 hover:bg-[#faf6ee] transition cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={recordMutation.isPending}
-                  className="px-4 py-2 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl font-bold shadow-md shadow-amber-900/20 transition cursor-pointer disabled:opacity-50"
-                >
-                  {recordMutation.isPending ? 'Saving...' : 'Save Payment'}
-                </button>
-              </div>
-            </form>
+              <button
+                type="button"
+                onClick={() => setActionTab('REVERSE')}
+                className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                  actionTab === 'REVERSE'
+                    ? 'bg-rose-900 dark:bg-rose-700 text-rose-100 shadow-xs'
+                    : actionMember.lastPaymentId
+                      ? 'text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30'
+                      : 'text-stone-400 dark:text-stone-500 hover:text-stone-600'
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reverse</span>
+                {actionMember.lastPaymentId && (
+                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
+                )}
+              </button>
+            </div>
+
+            {/* TAB 1: Collection / Partial Form */}
+            {actionTab === 'COLLECT' && (
+              <form onSubmit={handleActionSubmit} className="space-y-4 text-xs">
+                {actionMember.isPaidToday && (
+                  <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 rounded-xl border border-emerald-200 dark:border-emerald-800 space-y-2">
+                    <p className="text-emerald-900 dark:text-emerald-200 font-bold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                      <span>Today's installment is already paid (₹{actionMember.todayPaid} received).</span>
+                    </p>
+                    <p className="text-stone-600 dark:text-stone-300 text-[11px]">
+                      If the borrower is paying for next week or future installments right now, switch to the <strong>Mark Advance Due</strong> tab.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionTab('ADVANCE');
+                        const nextInst = actionMember.upcomingInstallments?.[0];
+                        setActionAmount(String(nextInst?.expectedAmount || actionMember.installmentExpected || '800'));
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1 bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold rounded-lg text-xs transition cursor-pointer"
+                    >
+                      <span>Switch to Mark Advance Due</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Amount Input */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">
+                    Amount Received (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="1"
+                    step="1"
+                    value={actionAmount}
+                    onChange={(e) => setActionAmount(e.target.value)}
+                    placeholder="Enter received amount..."
+                    className="w-full px-3 py-2.5 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-lg font-black text-stone-900 dark:text-amber-200 focus:outline-none focus:border-amber-600 shadow-xs"
+                  />
+
+                  {/* Quick Presets */}
+                  <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+                    {[actionMember.expectedAmount, actionMember.totalOverdueDue, 500].filter(Boolean).filter((val, i, arr) => arr.indexOf(val) === i).map((amt, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setActionAmount(String(amt))}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                          String(actionAmount) === String(amt)
+                            ? 'bg-[#251b14] dark:bg-amber-600 text-amber-300 dark:text-stone-950 border-amber-800 dark:border-amber-600'
+                            : 'bg-white dark:bg-[#1a120b] border-[#ded3be] dark:border-[#442a1b] text-stone-700 dark:text-stone-300 hover:bg-[#faf6ee] dark:hover:bg-[#2c1d12]'
+                        }`}
+                      >
+                        {amt === actionMember.totalOverdueDue && actionMember.overdueWeeks > 1 
+                          ? `Full Overdue (${actionMember.overdueWeeks} Wks): ₹${amt}` 
+                          : amt === actionMember.expectedAmount 
+                            ? `This Week: ₹${amt}` 
+                            : `₹${amt}`}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Live Waterfall Realization Breakdown Card */}
+                  {liveWaterfallBreakdown && (
+                    <div className="mt-3 p-3 bg-[#faf6ee] dark:bg-[#281b13] rounded-xl border border-[#ece3d4] dark:border-[#442a1b] space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-amber-950 dark:text-amber-200 border-b border-[#ece3d4] dark:border-[#442a1b] pb-1.5">
+                        <span className="flex items-center gap-1">
+                          <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                          Realization Waterfall (Exact Allocation)
+                        </span>
+                        <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">Principal ➔ Interest ➔ Savings</span>
+                      </div>
+                      
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="p-1.5 bg-white dark:bg-[#1f1610] rounded-lg border border-[#e8dfcf] dark:border-[#382316]">
+                          <span className="text-[10px] text-stone-500 dark:text-stone-400 block font-medium">Principal</span>
+                          <span className="font-bold text-stone-900 dark:text-stone-100 text-xs">
+                            ₹{liveWaterfallBreakdown.totalP.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="p-1.5 bg-white dark:bg-[#1f1610] rounded-lg border border-[#e8dfcf] dark:border-[#382316]">
+                          <span className="text-[10px] text-stone-500 dark:text-stone-400 block font-medium">Interest</span>
+                          <span className="font-bold text-amber-900 dark:text-amber-300 text-xs">
+                            ₹{liveWaterfallBreakdown.totalI.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="p-1.5 bg-white dark:bg-[#1f1610] rounded-lg border border-[#e8dfcf] dark:border-[#382316]">
+                          <span className="text-[10px] text-stone-500 dark:text-stone-400 block font-medium">Savings</span>
+                          <span className="font-bold text-emerald-800 dark:text-emerald-300 text-xs">
+                            ₹{liveWaterfallBreakdown.totalS.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Status indicator */}
+                      <div className="text-[11px] pt-1">
+                        {parseFloat(actionAmount) >= (actionMember.expectedAmount || 0) ? (
+                          <span className="text-emerald-800 dark:text-emerald-300 font-bold flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            Full installment will be marked as Paid!
+                          </span>
+                        ) : (
+                          <span className="text-amber-900 dark:text-amber-300 font-semibold flex items-center gap-1">
+                            <Clock className="w-3.5 h-3.5 text-amber-600" />
+                            Partial payment. Remaining Week Due: <strong className="text-rose-700 dark:text-rose-300 font-bold ml-1">₹{Math.max(0, (actionMember.expectedAmount || 0) - parseFloat(actionAmount))}</strong>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Collection Entry Date */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1 flex items-center justify-between">
+                    <span>Collection Date *</span>
+                    <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">Recorded in DB & ledger</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={modalCollectionDate}
+                    onChange={(e) => setModalCollectionDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-600 shadow-xs cursor-pointer"
+                  />
+                </div>
+
+                {/* Payment Method */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">Payment Method</label>
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value as any)}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-bold text-stone-800 dark:text-stone-200 focus:outline-none focus:border-amber-600"
+                  >
+                    <option value="CASH">CASH (Field / Hand Collection)</option>
+                    <option value="UPI">UPI (Google Pay / PhonePe)</option>
+                    <option value="BANK_TRANSFER">BANK TRANSFER (Direct Account)</option>
+                  </select>
+                </div>
+
+                {/* Optional Notes */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">Collection Notes (Optional)</label>
+                  <input
+                    type="text"
+                    value={remarks}
+                    onChange={(e) => setRemarks(e.target.value)}
+                    placeholder="e.g. Paid in morning / will clear balance tomorrow"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-amber-600"
+                  />
+                </div>
+
+                {/* Action Buttons */}
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be] dark:border-[#442a1b]">
+                  <button
+                    type="button"
+                    onClick={() => setIsActionModalOpen(false)}
+                    className="px-4 py-2 border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-bold text-stone-700 dark:text-stone-300 hover:bg-[#faf6ee] dark:hover:bg-[#281b13] transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={recordMutation.isPending}
+                    className="px-4 py-2 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl font-bold shadow-md shadow-amber-900/20 transition cursor-pointer disabled:opacity-50"
+                  >
+                    {recordMutation.isPending ? 'Saving...' : 'Save Payment'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* TAB 2: Mark Advance Due Form */}
+            {actionTab === 'ADVANCE' && (
+              <form onSubmit={handleActionSubmit} className="space-y-4 text-xs">
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/40 rounded-xl border border-amber-200 dark:border-amber-800 text-[11px] text-amber-950 dark:text-amber-200 leading-relaxed">
+                  <strong>Mark Advance Collection:</strong> Collect upcoming future installments in advance before their scheduled route date. Money is distributed strictly by waterfall (Principal ➔ Interest ➔ Savings) across future installments.
+                </div>
+
+                {/* Upcoming Installments List Preview */}
+                {actionMember.upcomingInstallments && actionMember.upcomingInstallments.length > 0 && (
+                  <div className="space-y-1.5">
+                    <label className="block font-bold text-stone-700 dark:text-stone-300 text-[11px]">
+                      Upcoming Future Installments:
+                    </label>
+                    <div className="space-y-1 max-h-36 overflow-y-auto pr-1">
+                      {actionMember.upcomingInstallments.slice(0, 4).map((inst: any, idx: number) => {
+                        const dueStr = inst.dueDate ? new Date(inst.dueDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : 'Future';
+                        return (
+                          <div
+                            key={idx}
+                            className="flex items-center justify-between p-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-lg text-xs"
+                          >
+                            <span className="font-bold text-stone-900 dark:text-stone-100 flex items-center gap-1.5">
+                              <FastForward className="w-3.5 h-3.5 text-amber-600" />
+                              <span>Week {inst.installmentNumber}</span>
+                              <span className="text-[10px] text-stone-500 font-normal">({dueStr})</span>
+                            </span>
+                            <span className="font-black text-amber-950 dark:text-amber-200">
+                              ₹{(inst.balanceAmount || inst.expectedAmount || 0).toLocaleString('en-IN')}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Amount Input */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">
+                    Advance Amount Received (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="1"
+                    step="1"
+                    value={actionAmount}
+                    onChange={(e) => setActionAmount(e.target.value)}
+                    placeholder="Enter advance amount..."
+                    className="w-full px-3 py-2.5 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-lg font-black text-stone-900 dark:text-amber-200 focus:outline-none focus:border-amber-600 shadow-xs"
+                  />
+
+                  {/* Quick Advance Week Presets */}
+                  {actionMember.upcomingInstallments && actionMember.upcomingInstallments.length > 0 && (
+                    <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+                      {[1, 2, 3].map((numWks) => {
+                        const sumWks = actionMember.upcomingInstallments
+                          .slice(0, numWks)
+                          .reduce((s: number, i: any) => s + (i.balanceAmount || i.expectedAmount || 800), 0);
+                        if (sumWks <= 0) return null;
+                        return (
+                          <button
+                            key={numWks}
+                            type="button"
+                            onClick={() => setActionAmount(String(sumWks))}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                              String(actionAmount) === String(sumWks)
+                                ? 'bg-[#251b14] dark:bg-amber-600 text-amber-300 dark:text-stone-950 border-amber-800 dark:border-amber-600'
+                                : 'bg-white dark:bg-[#1a120b] border-[#ded3be] dark:border-[#442a1b] text-stone-700 dark:text-stone-300 hover:bg-[#faf6ee] dark:hover:bg-[#2c1d12]'
+                            }`}
+                          >
+                            +{numWks} {numWks === 1 ? 'Week' : 'Weeks'} Advance (₹{sumWks.toLocaleString('en-IN')})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Live Waterfall Advance Breakdown */}
+                  {liveWaterfallBreakdown && (
+                    <div className="mt-3 p-3 bg-[#faf6ee] dark:bg-[#281b13] rounded-xl border border-[#ece3d4] dark:border-[#442a1b] space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-amber-950 dark:text-amber-200 border-b border-[#ece3d4] dark:border-[#442a1b] pb-1.5">
+                        <span className="flex items-center gap-1">
+                          <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                          Advance Realization Breakdown
+                        </span>
+                        <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">Waterfall Priority</span>
+                      </div>
+                      
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="p-1.5 bg-white dark:bg-[#1f1610] rounded-lg border border-[#e8dfcf] dark:border-[#382316]">
+                          <span className="text-[10px] text-stone-500 dark:text-stone-400 block font-medium">Principal</span>
+                          <span className="font-bold text-stone-900 dark:text-stone-100 text-xs">
+                            ₹{liveWaterfallBreakdown.totalP.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="p-1.5 bg-white dark:bg-[#1f1610] rounded-lg border border-[#e8dfcf] dark:border-[#382316]">
+                          <span className="text-[10px] text-stone-500 dark:text-stone-400 block font-medium">Interest</span>
+                          <span className="font-bold text-amber-900 dark:text-amber-300 text-xs">
+                            ₹{liveWaterfallBreakdown.totalI.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="p-1.5 bg-white dark:bg-[#1f1610] rounded-lg border border-[#e8dfcf] dark:border-[#382316]">
+                          <span className="text-[10px] text-stone-500 dark:text-stone-400 block font-medium">Savings</span>
+                          <span className="font-bold text-emerald-800 dark:text-emerald-300 text-xs">
+                            ₹{liveWaterfallBreakdown.totalS.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Advance Weeks Covered Indicator */}
+                      {liveWaterfallBreakdown.weeksSummary && liveWaterfallBreakdown.weeksSummary.length > 0 && (
+                        <div className="text-[11px] pt-1 space-y-1">
+                          <span className="text-stone-600 dark:text-stone-400 font-medium block">
+                            Installments Covered by this Advance:
+                          </span>
+                          <div className="flex flex-wrap gap-1">
+                            {liveWaterfallBreakdown.weeksSummary.map((w: any, idx: number) => (
+                              <span
+                                key={idx}
+                                className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
+                                  w.isFull
+                                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                                    : 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
+                                }`}
+                              >
+                                Week {w.week}: ₹{w.amount} ({w.isFull ? 'Full Paid ✓' : 'Partial'})
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Collection Entry Date */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1 flex items-center justify-between">
+                    <span>Payment Date *</span>
+                    <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">Physical cash realization date</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={modalCollectionDate}
+                    onChange={(e) => setModalCollectionDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-600 shadow-xs cursor-pointer"
+                  />
+                </div>
+
+                {/* Payment Method */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">Payment Method</label>
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value as any)}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-bold text-stone-800 dark:text-stone-200 focus:outline-none focus:border-amber-600"
+                  >
+                    <option value="CASH">CASH (Field / Hand Collection)</option>
+                    <option value="UPI">UPI (Google Pay / PhonePe)</option>
+                    <option value="BANK_TRANSFER">BANK TRANSFER (Direct Account)</option>
+                  </select>
+                </div>
+
+                {/* Optional Notes */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">Advance Notes (Optional)</label>
+                  <input
+                    type="text"
+                    value={remarks}
+                    onChange={(e) => setRemarks(e.target.value)}
+                    placeholder="e.g. Borrower traveling next week / paid in advance"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-amber-600"
+                  />
+                </div>
+
+                {/* Action Buttons */}
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be] dark:border-[#442a1b]">
+                  <button
+                    type="button"
+                    onClick={() => setIsActionModalOpen(false)}
+                    className="px-4 py-2 border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-bold text-stone-700 dark:text-stone-300 hover:bg-[#faf6ee] dark:hover:bg-[#281b13] transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={recordMutation.isPending}
+                    className="px-4 py-2 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl font-bold shadow-md shadow-amber-900/20 transition cursor-pointer disabled:opacity-50"
+                  >
+                    {recordMutation.isPending ? 'Recording Advance...' : 'Record Advance Collection'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* TAB 3: Payment Reversal Form */}
+            {actionTab === 'REVERSE' && (
+              <form onSubmit={handleActionSubmit} className="space-y-4 text-xs">
+                {!actionMember.lastPaymentId ? (
+                  <div className="p-4 bg-stone-100 dark:bg-[#281b13] rounded-xl border border-stone-200 dark:border-[#442a1b] text-center space-y-2">
+                    <p className="font-bold text-stone-800 dark:text-stone-200">
+                      No Payment Recorded on Current Route Date
+                    </p>
+                    <p className="text-stone-500 dark:text-stone-400 text-[11px]">
+                      Payment reversal is available only when a collection was recorded on the viewed date for this loan.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Recorded Payment Details Card */}
+                    <div className="p-3.5 bg-rose-50 dark:bg-rose-950/40 rounded-xl border border-rose-200 dark:border-rose-900/60 space-y-2">
+                      <div className="flex items-center justify-between text-rose-950 dark:text-rose-200 font-bold border-b border-rose-200 dark:border-rose-900/60 pb-1.5">
+                        <span className="flex items-center gap-1.5">
+                          <RotateCcw className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                          <span>Active Collection Receipt to Revert</span>
+                        </span>
+                        <span className="font-mono text-xs">{actionMember.lastReceiptNumber || 'RECEIPT'}</span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 text-xs pt-1">
+                        <div>
+                          <span className="text-stone-500 dark:text-stone-400 block text-[10px]">Collected Amount</span>
+                          <span className="font-black text-rose-900 dark:text-rose-200 text-base">
+                            ₹{(actionMember.lastPaymentAmount || 0).toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-stone-500 dark:text-stone-400 block text-[10px]">Payment Method</span>
+                          <span className="font-bold text-stone-800 dark:text-stone-200">
+                            {actionMember.lastPaymentMethod || 'CASH'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <p className="text-[11px] text-rose-800 dark:text-rose-300 leading-relaxed pt-1">
+                        Reversing this payment will restore the installment to <strong>UNPAID</strong>, re-increment the loan's outstanding balance, and generate a compensating debit entry in the branch cashbook.
+                      </p>
+                    </div>
+
+                    {/* Reversal Reason Input */}
+                    <div>
+                      <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">
+                        Reason for Reversal *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={reversalReason}
+                        onChange={(e) => setReversalReason(e.target.value)}
+                        placeholder="e.g. Accidental click on wrong member / Borrower cancelled payment"
+                        className="w-full px-3 py-2.5 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-rose-600 shadow-xs"
+                      />
+                    </div>
+
+                    {/* Actions */}
+                    <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be] dark:border-[#442a1b]">
+                      <button
+                        type="button"
+                        onClick={() => setIsActionModalOpen(false)}
+                        className="px-4 py-2 border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-bold text-stone-700 dark:text-stone-300 hover:bg-[#faf6ee] dark:hover:bg-[#281b13] transition cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={reverseMutation.isPending}
+                        className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl font-bold shadow-md shadow-rose-900/20 transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        <span>{reverseMutation.isPending ? 'Reversing...' : 'Confirm Reversal & Restore Unpaid'}</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </form>
+            )}
+
           </div>
         </div>
       )}

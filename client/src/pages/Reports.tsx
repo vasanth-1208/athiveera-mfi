@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { 
   FileSpreadsheet, 
@@ -35,10 +36,26 @@ type ReportTab = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'PENDING_EMI' | 'PROFIT_LOSS';
 
 export const Reports: React.FC = () => {
   const { selectedBranchId, selectedBranch } = useBranch();
-  const [activeTab, setActiveTab] = useState<ReportTab>('DAILY');
+  const [searchParams] = useSearchParams();
+  const urlDate = searchParams.get('date');
+  const urlTab = searchParams.get('tab');
+
+  const validTabs: ReportTab[] = ['DAILY', 'WEEKLY', 'MONTHLY', 'PENDING_EMI', 'PROFIT_LOSS'];
+  const initialTab: ReportTab = (urlTab && validTabs.includes(urlTab as ReportTab)) ? (urlTab as ReportTab) : 'DAILY';
+
+  const [activeTab, setActiveTab] = useState<ReportTab>(initialTab);
 
   // Filters
-  const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState<string>(urlDate || new Date().toISOString().split('T')[0]);
+
+  useEffect(() => {
+    if (urlDate) {
+      setSelectedDate(urlDate);
+    }
+    if (urlTab && validTabs.includes(urlTab as ReportTab)) {
+      setActiveTab(urlTab as ReportTab);
+    }
+  }, [urlDate, urlTab]);
   const [isDateRangeMode, setIsDateRangeMode] = useState<boolean>(false);
   const [startDate, setStartDate] = useState<string>(() => {
     const d = new Date();
@@ -431,12 +448,12 @@ export const Reports: React.FC = () => {
               </div>
 
               <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Interest Given</p>
+                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Contractual Interest</p>
                 <p className="text-xl font-black text-amber-900 mt-1">
                   ₹{(dailyData?.summary?.interestGiven || 0).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
-                  Contractual interest on loans given
+                  Contractual interest to collect on loans given
                 </span>
               </div>
 
@@ -679,12 +696,12 @@ export const Reports: React.FC = () => {
               </div>
 
               <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Interest Given</p>
+                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Contractual Interest</p>
                 <p className="text-xl font-black text-amber-900 mt-1">
                   ₹{(weeklyData?.summary?.interestGiven || 0).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
-                  Contractual interest on loans given
+                  Contractual interest to collect on loans given
                 </span>
               </div>
 
@@ -875,12 +892,12 @@ export const Reports: React.FC = () => {
               </div>
 
               <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Interest Given</p>
+                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Contractual Interest</p>
                 <p className="text-xl font-black text-amber-900 mt-1">
                   ₹{(monthlyData?.summary?.interestGiven || 0).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
-                  Contractual interest on loans given
+                  Contractual interest to collect on loans given
                 </span>
               </div>
 

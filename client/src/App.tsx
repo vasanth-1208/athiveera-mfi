@@ -7,6 +7,7 @@ import { SidebarProvider } from './context/SidebarContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { PwaProvider } from './context/PwaContext';
 import { Layout } from './components/Layout';
+import { hasPageAccess } from './utils/permissions';
 
 import { Login } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
@@ -15,7 +16,6 @@ import { CustomerDetail } from './pages/CustomerDetail';
 import { Groups } from './pages/Groups';
 import { GroupDetail } from './pages/GroupDetail';
 import { Loans } from './pages/Loans';
-import { LoanApprovals } from './pages/LoanApprovals';
 import { LoanDetail } from './pages/LoanDetail';
 import { LoanEnquiries } from './pages/LoanEnquiries';
 import { LoanTiers } from './pages/LoanTiers';
@@ -29,8 +29,6 @@ import { Reports } from './pages/Reports';
 import { Branches } from './pages/Branches';
 import { Staff } from './pages/Staff';
 import { ImportMigration } from './pages/ImportMigration';
-import { AuditLogs } from './pages/AuditLogs';
-import { SettingsPage } from './pages/SettingsPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -79,6 +77,22 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
   return <>{children}</>;
 };
 
+const PermissionRoute: React.FC<{
+  pageKey: string;
+  children: React.ReactNode;
+}> = ({ pageKey, children }) => {
+  const { user } = useAuth();
+  if (!hasPageAccess(user, pageKey)) {
+    const fallback = hasPageAccess(user, 'collections')
+      ? '/collections'
+      : hasPageAccess(user, 'groups')
+      ? '/groups'
+      : '/';
+    return <Navigate to={fallback} replace />;
+  }
+  return <>{children}</>;
+};
+
 const RoleRoute: React.FC<{
   allowedRoles: Array<'MAIN_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF'>;
   children: React.ReactNode;
@@ -92,8 +106,13 @@ const RoleRoute: React.FC<{
 
 const HomeOrRedirect: React.FC = () => {
   const { user } = useAuth();
-  if (user?.role === 'COLLECTION_STAFF') {
-    return <Navigate to="/collections" replace />;
+  if (!hasPageAccess(user, 'dashboard')) {
+    const fallback = hasPageAccess(user, 'collections')
+      ? '/collections'
+      : hasPageAccess(user, 'groups')
+      ? '/groups'
+      : '/login';
+    return <Navigate to={fallback} replace />;
   }
   return <Dashboard />;
 };
@@ -119,26 +138,26 @@ export const App: React.FC = () => {
                 }
               >
                 <Route index element={<HomeOrRedirect />} />
-                <Route path="customers" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><Customers /></RoleRoute>} />
-                <Route path="customers/:id" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><CustomerDetail /></RoleRoute>} />
-                <Route path="groups" element={<Groups />} />
-                <Route path="groups/:id" element={<GroupDetail />} />
-                <Route path="enquiries" element={<LoanEnquiries />} />
-                <Route path="loans" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><Loans /></RoleRoute>} />
-                <Route path="loans/:id" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><LoanDetail /></RoleRoute>} />
-                <Route path="loan-tiers" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><LoanTiers /></RoleRoute>} />
-                <Route path="master-data" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><MasterData /></RoleRoute>} />
+                <Route path="customers" element={<PermissionRoute pageKey="customers"><Customers /></PermissionRoute>} />
+                <Route path="customers/:id" element={<PermissionRoute pageKey="customers"><CustomerDetail /></PermissionRoute>} />
+                <Route path="groups" element={<PermissionRoute pageKey="groups"><Groups /></PermissionRoute>} />
+                <Route path="groups/:id" element={<PermissionRoute pageKey="groups"><GroupDetail /></PermissionRoute>} />
+                <Route path="enquiries" element={<PermissionRoute pageKey="enquiries"><LoanEnquiries /></PermissionRoute>} />
+                <Route path="loans" element={<PermissionRoute pageKey="loans"><Loans /></PermissionRoute>} />
+                <Route path="loans/:id" element={<PermissionRoute pageKey="loans"><LoanDetail /></PermissionRoute>} />
+                <Route path="loan-tiers" element={<PermissionRoute pageKey="loan-tiers"><LoanTiers /></PermissionRoute>} />
+                <Route path="master-data" element={<PermissionRoute pageKey="master-data"><MasterData /></PermissionRoute>} />
                 <Route path="approvals" element={<Navigate to="/loans" replace />} />
-                <Route path="collections" element={<Collections />} />
-                <Route path="pending" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><Pending /></RoleRoute>} />
-                <Route path="cashbook" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><Cashbook /></RoleRoute>} />
-                <Route path="expenses" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><Expenses /></RoleRoute>} />
-                <Route path="transfers" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><Transfers /></RoleRoute>} />
-                <Route path="reports" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><Reports /></RoleRoute>} />
-                <Route path="branches" element={<RoleRoute allowedRoles={['MAIN_ADMIN']}><Branches /></RoleRoute>} />
-                <Route path="staff" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><Staff /></RoleRoute>} />
-                <Route path="users" element={<RoleRoute allowedRoles={['MAIN_ADMIN', 'BRANCH_MANAGER']}><Staff /></RoleRoute>} />
-                <Route path="import" element={<RoleRoute allowedRoles={['MAIN_ADMIN']}><ImportMigration /></RoleRoute>} />
+                <Route path="collections" element={<PermissionRoute pageKey="collections"><Collections /></PermissionRoute>} />
+                <Route path="pending" element={<PermissionRoute pageKey="pending"><Pending /></PermissionRoute>} />
+                <Route path="cashbook" element={<PermissionRoute pageKey="cashbook"><Cashbook /></PermissionRoute>} />
+                <Route path="expenses" element={<PermissionRoute pageKey="expenses"><Expenses /></PermissionRoute>} />
+                <Route path="transfers" element={<PermissionRoute pageKey="transfers"><Transfers /></PermissionRoute>} />
+                <Route path="reports" element={<PermissionRoute pageKey="reports"><Reports /></PermissionRoute>} />
+                <Route path="branches" element={<PermissionRoute pageKey="branches"><Branches /></PermissionRoute>} />
+                <Route path="staff" element={<PermissionRoute pageKey="staff"><Staff /></PermissionRoute>} />
+                <Route path="users" element={<PermissionRoute pageKey="staff"><Staff /></PermissionRoute>} />
+                <Route path="import" element={<PermissionRoute pageKey="import"><ImportMigration /></PermissionRoute>} />
                 <Route path="audit" element={<Navigate to="/" replace />} />
                 <Route path="settings" element={<Navigate to="/" replace />} />
                 <Route path="*" element={<Navigate to="/" replace />} />

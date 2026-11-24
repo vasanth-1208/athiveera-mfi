@@ -98,6 +98,7 @@ export const api = {
   getUsers: (params?: any) => apiRequest(`/users${cleanQuery(params)}`),
   createUser: (data: any) => apiRequest('/users', { method: 'POST', body: JSON.stringify(data) }),
   updateUser: (id: string, data: any) => apiRequest(`/users/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  updateRolePermissions: (data: any) => apiRequest('/users/role-permissions', { method: 'PUT', body: JSON.stringify(data) }),
   deleteUser: (id: string) => apiRequest(`/users/${id}`, { method: 'DELETE' }),
 
   // Customers
@@ -184,6 +185,8 @@ export const api = {
   // Transfers
   getTransfers: (params?: any) => apiRequest(`/transfers${cleanQuery(params)}`),
   createTransfer: (data: any) => apiRequest('/transfers', { method: 'POST', body: JSON.stringify(data) }),
+  updateTransfer: (id: string, data: any) => apiRequest(`/transfers/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteTransfer: (id: string) => apiRequest(`/transfers/${id}`, { method: 'DELETE' }),
 
   // Reports
   getDailyReport: (params?: any) => apiRequest(`/reports/daily${cleanQuery(params)}`),

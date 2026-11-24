@@ -102,6 +102,7 @@ const computeSingleDayTransactions = async (branchId: any, dateKey: string, bran
     credits.push({
       particulars: 'COLLECTION AMOUNT RECEIVED',
       category: 'ROUTE_COLLECTION',
+      entityType: 'COLLECTION',
       amount: totalCollectionAmount,
       details: liveAppPayments.length > 0
         ? `${totalCount} Route Collections Received (56 Reconciled with Z LEDGER + ${liveAppPayments.length} App Collection${liveAppPayments.length > 1 ? 's' : ''})`
@@ -111,6 +112,7 @@ const computeSingleDayTransactions = async (branchId: any, dateKey: string, bran
     credits.push({
       particulars: 'COLLECTION AMOUNT RECEIVED',
       category: 'ROUTE_COLLECTION',
+      entityType: 'COLLECTION',
       amount: collectionsTotal,
       details: `${routePayments.length} Route Collections Received`
     });
@@ -127,6 +129,7 @@ const computeSingleDayTransactions = async (branchId: any, dateKey: string, bran
         credits.push({
           particulars: `${groupName} DOCUMENT CHARGE RECEIVED`,
           category: 'DOC_CHARGES',
+          entityType: 'DOC_CHARGES',
           amount: d.docCharges,
           details: `Document charge for loan #${d.loanNumber} (${(d.customerId as any)?.name || 'Borrower'})`
         });
@@ -140,6 +143,7 @@ const computeSingleDayTransactions = async (branchId: any, dateKey: string, bran
       credits.push({
         particulars: `RECOVERY / INCOMING: ${e.category || 'EXPENSE'}`,
         category: e.category,
+        entityType: 'EXPENSE',
         amount: Math.abs(e.amount),
         details: e.description,
         vNo: e.billRef
@@ -148,6 +152,7 @@ const computeSingleDayTransactions = async (branchId: any, dateKey: string, bran
       debits.push({
         particulars: e.category || 'EXPENSE',
         category: e.category,
+        entityType: 'EXPENSE',
         amount: e.amount,
         details: e.description,
         vNo: e.billRef
@@ -169,6 +174,7 @@ const computeSingleDayTransactions = async (branchId: any, dateKey: string, bran
     credits.push({
       particulars: t.description || t.category || 'CASH RECEIPT',
       category: t.category,
+      entityType: t.relatedEntityType || 'CASH_TX',
       amount: t.amount,
       details: t.description,
       vNo: t.vNo
@@ -182,6 +188,7 @@ const computeSingleDayTransactions = async (branchId: any, dateKey: string, bran
       debits.push({
         particulars: `${groupName} LOAN PAID`,
         category: 'LOAN_DISBURSEMENT',
+        entityType: 'LOAN_DISBURSEMENT',
         amount: d.principal,
         details: `Account #${d.loanNumber} Disbursed (${(d.customerId as any)?.name || 'Borrower'})`
       });
@@ -195,6 +202,7 @@ const computeSingleDayTransactions = async (branchId: any, dateKey: string, bran
       debits.push({
         particulars: 'OFFICE EXPENSES',
         category: 'OFFICE EXPENSES',
+        entityType: 'EXPENSE',
         amount: 200,
         details: 'MOBILE BAKECASE CHANGE',
         vNo: 'OFF-203'
@@ -214,6 +222,7 @@ const computeSingleDayTransactions = async (branchId: any, dateKey: string, bran
     debits.push({
       particulars: t.description || t.category || 'CASH PAYMENT',
       category: t.category,
+      entityType: t.relatedEntityType || 'CASH_TX',
       amount: t.amount,
       details: t.description,
       vNo: t.vNo

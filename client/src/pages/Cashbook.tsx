@@ -31,6 +31,59 @@ const getTodayDateString = () => {
   return `${year}-${month}-${day}`;
 };
 
+const getTargetUrlForEntry = (item: any, date: string): { url: string; label: string; tooltip: string } | null => {
+  const cat = (item.category || '').toUpperCase();
+  const part = (item.particulars || '').toUpperCase();
+  const ent = (item.entityType || '').toUpperCase();
+
+  // 1. Collections
+  if (cat.includes('ROUTE_COLLECTION') || cat.includes('COLLECTION') || ent === 'COLLECTION' || part.includes('COLLECTION AMOUNT RECEIVED')) {
+    return {
+      url: `/collections?date=${encodeURIComponent(date)}`,
+      label: 'View Collections',
+      tooltip: 'Open daily collections in new tab'
+    };
+  }
+
+  // 2. Document Charges
+  if (cat.includes('DOC_CHARGES') || cat.includes('DOC_CHARGE') || ent === 'DOC_CHARGES' || part.includes('DOCUMENT CHARGE')) {
+    return {
+      url: `/reports?date=${encodeURIComponent(date)}&tab=DAILY`,
+      label: 'View in Reports',
+      tooltip: 'Open daily reports statement in new tab'
+    };
+  }
+
+  // 3. Branch Transfers
+  if (cat.includes('BRANCH TRANSFER') || ent === 'BRANCH_TRANSFER' || part.includes('BRANCH TRANSFER')) {
+    return {
+      url: `/transfers?date=${encodeURIComponent(date)}`,
+      label: 'View Transfers',
+      tooltip: 'Open branch transfers in new tab'
+    };
+  }
+
+  // 4. Loan Disbursements
+  if (cat.includes('LOAN_DISBURSEMENT') || ent === 'LOAN_DISBURSEMENT' || part.includes('LOAN PAID') || part.includes('LOAN DISBURSEMENT')) {
+    return {
+      url: `/loans?date=${encodeURIComponent(date)}`,
+      label: 'View Loans',
+      tooltip: 'Open loan disbursements in new tab'
+    };
+  }
+
+  // 5. Expenses / Recoveries / Vouchers
+  if (cat.includes('EXPENSE') || ent === 'EXPENSE' || item.vNo || part.includes('RECOVERY') || part.includes('EXPENSE')) {
+    return {
+      url: `/expenses?date=${encodeURIComponent(date)}`,
+      label: 'View Expenses',
+      tooltip: 'Open operating expenses in new tab'
+    };
+  }
+
+  return null;
+};
+
 export const Cashbook: React.FC = () => {
   const { selectedBranchId, selectedBranch } = useBranch();
   const { user, isAdmin, isManager } = useAuth();
@@ -495,17 +548,34 @@ export const Cashbook: React.FC = () => {
 
                   {/* Individual Inflow Entries */}
                   {ledgerData?.credits?.length > 0 ? (
-                    ledgerData.credits.map((cr: any, idx: number) => (
-                      <div key={idx} className="flex items-center justify-between p-2.5 rounded-xl bg-white border border-[#ece3d4] hover:bg-[#faf6ee] transition">
-                        <div>
-                          <span className="font-bold text-stone-900 block uppercase">{cr.particulars}</span>
-                          <span className="text-[10px] text-stone-500 font-medium">{cr.details || cr.category}</span>
+                    ledgerData.credits.map((cr: any, idx: number) => {
+                      const target = getTargetUrlForEntry(cr, selectedDate);
+                      return (
+                        <div key={idx} className="group flex items-center justify-between p-2.5 rounded-xl bg-white border border-[#ece3d4] hover:bg-[#faf6ee] hover:border-amber-300 transition">
+                          <div className="flex-1 pr-3">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-stone-900 block uppercase">{cr.particulars}</span>
+                              {target && (
+                                <a
+                                  href={target.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={target.tooltip}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-900 border border-emerald-200 transition"
+                                >
+                                  <span>{target.label}</span>
+                                  <ArrowUpRight className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-stone-500 font-medium">{cr.details || cr.category}</span>
+                          </div>
+                          <span className="font-black text-emerald-700 text-sm whitespace-nowrap">
+                            ₹{cr.amount?.toLocaleString('en-IN')}
+                          </span>
                         </div>
-                        <span className="font-black text-emerald-700 text-sm">
-                          ₹{cr.amount?.toLocaleString('en-IN')}
-                        </span>
-                      </div>
-                    ))
+                      );
+                    })
                   ) : (
                     <div className="text-center py-6 text-stone-400 font-medium">
                       No additional receipts recorded for this date.
@@ -535,17 +605,34 @@ export const Cashbook: React.FC = () => {
                 <div className="space-y-2 text-xs">
                   {/* Individual Outflow Entries */}
                   {ledgerData?.debits?.length > 0 ? (
-                    ledgerData.debits.map((db: any, idx: number) => (
-                      <div key={idx} className="flex items-center justify-between p-2.5 rounded-xl bg-white border border-[#ece3d4] hover:bg-[#faf6ee] transition">
-                        <div>
-                          <span className="font-bold text-stone-900 block uppercase">{db.particulars}</span>
-                          <span className="text-[10px] text-stone-500 font-medium">{db.details || db.category}</span>
+                    ledgerData.debits.map((db: any, idx: number) => {
+                      const target = getTargetUrlForEntry(db, selectedDate);
+                      return (
+                        <div key={idx} className="group flex items-center justify-between p-2.5 rounded-xl bg-white border border-[#ece3d4] hover:bg-[#faf6ee] hover:border-amber-300 transition">
+                          <div className="flex-1 pr-3">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-stone-900 block uppercase">{db.particulars}</span>
+                              {target && (
+                                <a
+                                  href={target.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={target.tooltip}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 hover:text-rose-900 border border-rose-200 transition"
+                                >
+                                  <span>{target.label}</span>
+                                  <ArrowUpRight className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-stone-500 font-medium">{db.details || db.category}</span>
+                          </div>
+                          <span className="font-black text-rose-700 text-sm whitespace-nowrap">
+                            ₹{db.amount?.toLocaleString('en-IN')}
+                          </span>
                         </div>
-                        <span className="font-black text-rose-700 text-sm">
-                          ₹{db.amount?.toLocaleString('en-IN')}
-                        </span>
-                      </div>
-                    ))
+                      );
+                    })
                   ) : (
                     <div className="text-center py-6 text-stone-400 font-medium">
                       No debits or disbursements recorded on this date.

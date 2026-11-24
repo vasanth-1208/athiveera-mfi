@@ -79,34 +79,34 @@ export async function calculatePaymentBreakdown(payments: any[]) {
           allocatedI += a.interestPortion;
           allocatedS += a.savingsPortion || 0;
           continue;
-        } else if (portSum > 0) {
-          const pPortion = Math.round(aAmt * ((a.principalPortion || 0) / portSum));
-          const sPortion = Math.round(aAmt * ((a.savingsPortion || 0) / portSum));
-          const iPortion = aAmt - pPortion - sPortion;
-          allocatedP += pPortion;
-          allocatedI += iPortion;
-          allocatedS += sPortion;
-          continue;
         }
 
         const inst = a.installmentId ? instMap.get(String(a.installmentId)) : null;
-        if (inst && inst.expectedAmount > 0) {
-          const pPortion = Math.round(aAmt * ((inst.allocatedPrincipal || 0) / inst.expectedAmount));
-          const sPortion = Math.round(aAmt * ((inst.allocatedSavings || 0) / inst.expectedAmount));
-          const iPortion = aAmt - pPortion - sPortion;
-          allocatedP += pPortion;
-          allocatedI += iPortion;
-          allocatedS += sPortion;
-        } else {
+        let capP = inst ? (inst.allocatedPrincipal || 0) : 0;
+        let capI = inst ? (inst.allocatedInterest || 0) : 0;
+        let capS = inst ? (inst.allocatedSavings || 0) : 0;
+
+        if (!inst) {
           const l = p.loanId ? loanMap.get(String(p.loanId)) : null;
-          const totPay = l?.totalPayable || 1;
-          const pPortion = Math.round(aAmt * ((l?.principal || 0) / totPay));
-          const sPortion = Math.round(aAmt * ((l?.savingsAmount || 0) / totPay));
-          const iPortion = aAmt - pPortion - sPortion;
-          allocatedP += pPortion;
-          allocatedI += iPortion;
-          allocatedS += sPortion;
+          capP = l ? (l.principal || 0) : 0;
+          capI = l ? (l.interestAmount || 0) : 0;
+          capS = l ? (l.savingsAmount || 0) : 0;
         }
+
+        // Waterfall allocation without rounding: first fill principal, then interest, then savings
+        let pPortion = Math.min(aAmt, capP);
+        let rem = aAmt - pPortion;
+        let iPortion = Math.min(rem, capI);
+        rem -= iPortion;
+        let sPortion = Math.min(rem, capS);
+        rem -= sPortion;
+        if (rem > 0) {
+          pPortion += rem;
+        }
+
+        allocatedP += pPortion;
+        allocatedI += iPortion;
+        allocatedS += sPortion;
       }
 
       collectedPrincipal += allocatedP;
@@ -114,10 +114,21 @@ export async function calculatePaymentBreakdown(payments: any[]) {
       collectedSavings += allocatedS;
     } else {
       const l = p.loanId ? loanMap.get(String(p.loanId)) : null;
-      const totPay = l?.totalPayable || 1;
-      const pPortion = Math.round(payAmt * ((l?.principal || 0) / totPay));
-      const sPortion = Math.round(payAmt * ((l?.savingsAmount || 0) / totPay));
-      const iPortion = payAmt - pPortion - sPortion;
+      const capP = l ? (l.principal || 0) : 0;
+      const capI = l ? (l.interestAmount || 0) : 0;
+      const capS = l ? (l.savingsAmount || 0) : 0;
+
+      // Waterfall allocation without rounding: first fill principal, then interest, then savings
+      let pPortion = Math.min(payAmt, capP);
+      let rem = payAmt - pPortion;
+      let iPortion = Math.min(rem, capI);
+      rem -= iPortion;
+      let sPortion = Math.min(rem, capS);
+      rem -= sPortion;
+      if (rem > 0) {
+        pPortion += rem;
+      }
+
       collectedPrincipal += pPortion;
       collectedInterest += iPortion;
       collectedSavings += sPortion;
@@ -280,7 +291,7 @@ export class ReportService {
       { 'Metric': 'Route Shortfall', 'Amount / Count': shortfall },
       { 'Metric': 'Total Loan Given (Principal)', 'Amount / Count': totalPrincipalDisbursed },
       { 'Metric': 'Total Loans Given Count', 'Amount / Count': disbursements.length },
-      { 'Metric': 'Interest Given', 'Amount / Count': totalInterestGiven },
+      { 'Metric': 'Contractual Interest', 'Amount / Count': totalInterestGiven },
       { 'Metric': 'Collected Principal', 'Amount / Count': collectedPrincipal },
       { 'Metric': 'Collected Interest', 'Amount / Count': collectedInterest },
       { 'Metric': 'Collected Savings', 'Amount / Count': collectedSavings },
@@ -517,7 +528,7 @@ export class ReportService {
       { 'Metric': 'Shortfall', 'Amount / Count': totalShortfall },
       { 'Metric': 'Total Loan Given (Principal)', 'Amount / Count': weeklyLoanGiven },
       { 'Metric': 'Total Loans Given Count', 'Amount / Count': weeklyDisbursements.length },
-      { 'Metric': 'Interest Given', 'Amount / Count': weeklyInterestGiven },
+      { 'Metric': 'Contractual Interest', 'Amount / Count': weeklyInterestGiven },
       { 'Metric': 'Collected Principal', 'Amount / Count': collectedPrincipal },
       { 'Metric': 'Collected Interest', 'Amount / Count': collectedInterest },
       { 'Metric': 'Collected Savings', 'Amount / Count': collectedSavings },
@@ -582,7 +593,7 @@ export class ReportService {
       { 'Metric': 'Monthly Shortfall', 'Value': shortfall },
       { 'Metric': 'Total Loan Given (Principal)', 'Value': totalPrincipalDisbursed },
       { 'Metric': 'Total Loans Given Count', 'Value': loansDisbursed.length },
-      { 'Metric': 'Interest Given', 'Value': totalInterestGiven },
+      { 'Metric': 'Contractual Interest', 'Value': totalInterestGiven },
       { 'Metric': 'Collected Principal', 'Value': collectedPrincipal },
       { 'Metric': 'Collected Interest', 'Value': collectedInterest },
       { 'Metric': 'Collected Savings', 'Value': collectedSavings },

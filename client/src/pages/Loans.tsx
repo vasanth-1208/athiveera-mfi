@@ -46,6 +46,33 @@ import { useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
 import { LoanProductPreset, WeekAmortization, AmortizationSlab } from '../types';
 
+export function formatProductTierName(productType?: string, principal?: number, tenureWeeks?: number): string {
+  if (productType && productType !== 'CUSTOM') {
+    if (productType === 'TIER_A_20K') return 'TIER 20K 32W';
+    if (productType === 'TIER_B_25K') return 'TIER 25K 42W';
+    if (productType === 'TIER_C_30K') {
+      return tenureWeeks === 40 ? 'TIER 30K 40W BIZ' : 'TIER 30K 52W';
+    }
+    return productType.replace(/_/g, ' ');
+  }
+
+  // Fallback if productType is missing or CUSTOM:
+  if (principal === 20000 && tenureWeeks === 32) return 'TIER 20K 32W';
+  if (principal === 25000 && tenureWeeks === 42) return 'TIER 25K 42W';
+  if (principal === 30000 && tenureWeeks === 52) return 'TIER 30K 52W';
+  if (principal === 30000 && tenureWeeks === 40) return 'TIER 30K 40W BIZ';
+  if (principal === 10000 && tenureWeeks === 17) return 'TIER 10K 17W';
+  if (principal === 15000 && tenureWeeks === 25) return 'TIER 15K 25W';
+  if (principal === 35000 && tenureWeeks === 60) return 'TIER 35K 60W';
+  if (principal === 25000 && tenureWeeks === 12) return 'MONTHLY 25K 12M';
+  if (principal === 30000 && tenureWeeks === 15) return 'MONTHLY 30K 15M';
+  if (principal === 35000 && tenureWeeks === 15) return 'MONTHLY 35K 15M';
+  if (principal === 40000 && tenureWeeks === 15) return 'MONTHLY 40K 15M';
+  if (principal === 40000 && tenureWeeks === 12) return 'MONTHLY 40K 12M';
+
+  return productType ? productType.replace(/_/g, ' ') : 'CUSTOM';
+}
+
 function expandSlabsToSchedule(slabs: AmortizationSlab[]): WeekAmortization[] {
   const schedule: WeekAmortization[] = [];
   for (const slab of slabs) {
@@ -66,7 +93,15 @@ export const Loans: React.FC = () => {
   const { user } = useAuth();
   const { selectedBranchId, selectedBranch } = useBranch();
   const queryClient = useQueryClient();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlDate = searchParams.get('date');
+  const [dateFilter, setDateFilter] = useState<string>(urlDate || '');
+
+  useEffect(() => {
+    if (urlDate) {
+      setDateFilter(urlDate);
+    }
+  }, [urlDate]);
 
   const isStaff = user?.role === 'COLLECTION_STAFF';
   const isManagerOrAdmin = user?.role === 'MAIN_ADMIN' || user?.role === 'BRANCH_MANAGER';
@@ -255,6 +290,13 @@ export const Loans: React.FC = () => {
       list = list.filter((l: any) => l.status !== 'CLOSED' && l.status !== 'SETTLED');
     }
 
+    if (dateFilter) {
+      list = list.filter((l: any) => {
+        const d = (l.loanDate || l.createdAt || '').split('T')[0];
+        return d === dateFilter;
+      });
+    }
+
     return list.sort((a: any, b: any) => {
       const isClosedA = a.status === 'CLOSED' || a.status === 'SETTLED';
       const isClosedB = b.status === 'CLOSED' || b.status === 'SETTLED';
@@ -326,7 +368,7 @@ export const Loans: React.FC = () => {
       const gName = l.groupId?.name || l.groupName || 'Unassigned Group';
       const gDay = (l.groupId?.collectionDay || l.collectionDay || '-').toUpperCase();
       const gArea = l.groupId?.area || l.area || '-';
-      const gStaff = l.assignedStaffName || l.assignedStaffId?.name || 'Branch Manager';
+      const gStaff = l.assignedStaffId?.name || l.assignedStaffName || 'Branch Manager';
 
       if (!map.has(gId)) {
         map.set(gId, {
@@ -441,7 +483,7 @@ export const Loans: React.FC = () => {
       }
     }
     const nextVal = maxNum + 1;
-    const bCode = selectedBranch?.code === 'MDKM' ? 'MDKM' : 'PL';
+    const bCode = (selectedBranch?.code || 'PL').trim().toUpperCase();
     return `ATH-${bCode}-CUST-${String(nextVal).padStart(4, '0')}`;
   }, [customers, selectedBranch]);
 
@@ -1187,6 +1229,33 @@ export const Loans: React.FC = () => {
         </div>
       </div>
 
+      {/* Date Filter Indicator */}
+      {dateFilter && (
+        <div className="flex items-center justify-between p-3 rounded-2xl bg-amber-50/80 dark:bg-[#2c1c12] border border-amber-200 dark:border-amber-800/60 text-xs">
+          <div className="flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-amber-600" />
+            <span className="font-bold text-amber-950 dark:text-amber-200">
+              Filtering Disbursements for Date: {dateFilter}
+            </span>
+            <span className="text-amber-700 dark:text-stone-300 font-medium">
+              ({loans.length} loan{loans.length === 1 ? '' : 's'})
+            </span>
+          </div>
+          <button
+            onClick={() => {
+              setDateFilter('');
+              const newParams = new URLSearchParams(searchParams);
+              newParams.delete('date');
+              setSearchParams(newParams);
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#1e140d] border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:text-stone-950 font-semibold cursor-pointer transition text-[11px]"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Show All Loans</span>
+          </button>
+        </div>
+      )}
+
       {/* Customer-Wise Loans Table */}
       {selectionMode === 'CUSTOMER' && (
       <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
@@ -1210,7 +1279,8 @@ export const Loans: React.FC = () => {
                       title="Select All Visible Loans"
                     />
                   </th>
-                )}
+                )}Working
+                
                 <th className="px-4 py-3 cursor-pointer select-none border-b border-[#ded3be] dark:border-[#442a1b]" onClick={() => handleToggleSort('loanNumber_asc', 'loanNumber_desc')}>
                   <div className="flex items-center gap-1">
                     <span>Loan Account #</span>
@@ -1313,7 +1383,7 @@ export const Loans: React.FC = () => {
                       {/* Loan Account */}
                       <td className="px-4 py-3.5">
                         <span className="font-mono font-bold text-stone-800 block">{l.loanNumber}</span>
-                        <span className="text-[10px] text-stone-500 font-semibold uppercase">{l.productType?.replace(/_/g, ' ')}</span>
+                        <span className="text-[10px] text-stone-500 font-semibold uppercase">{formatProductTierName(l.productType, l.principal, l.tenureWeeks)}</span>
                       </td>
 
                       {/* Borrower & Group */}
@@ -1388,12 +1458,12 @@ export const Loans: React.FC = () => {
 
                       {/* Assigned Staff */}
                       <td className="px-4 py-3.5">
-                        {l.assignedStaffName || l.assignedStaffId?.name ? (
+                        {l.assignedStaffId?.name || l.assignedStaffName ? (
                           <div className="space-y-0.5">
                             <div className="flex items-center gap-1.5">
                               <UserCheck className="w-3.5 h-3.5 text-amber-700" />
                               <span className="font-bold text-stone-800 text-xs">
-                                {l.assignedStaffName || l.assignedStaffId?.name}
+                                {l.assignedStaffId?.name || l.assignedStaffName}
                               </span>
                             </div>
                             {l.isTemporaryTransfer && (
@@ -2255,48 +2325,6 @@ export const Loans: React.FC = () => {
             </div>
 
             {/* Standard Template Selector Bar */}
-            <div className="bg-[#140e0a] p-3.5 rounded-xl border border-amber-950/70 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5" />
-                  <span>Configured Loan Tiers (NEW LOAN INT)</span>
-                </span>
-                <Link to="/loan-tiers" target="_blank" className="text-[10px] text-amber-300 hover:text-amber-200 hover:underline flex items-center gap-1 font-bold">
-                  <span>Manage Tiers & Slabs</span>
-                  <ArrowUpRight className="w-3 h-3" />
-                </Link>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {presets
-                  .filter(p => managerLoanForm.frequency === 'MONTHLY' ? p.frequency === 'MONTHLY' : p.frequency !== 'MONTHLY')
-                  .map((p) => (
-                    <button
-                      key={p.code}
-                      type="button"
-                      onClick={() => handleSelectPreset(p.code)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                        managerLoanForm.selectedPresetCode === p.code
-                          ? 'bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 shadow-md font-black'
-                          : 'bg-[#1e1610] text-stone-300 hover:text-amber-200 border border-amber-950/60'
-                      }`}
-                    >
-                      {p.name.replace(' Loan', '').replace('Regular', '')}
-                    </button>
-                  ))}
-                <button
-                  type="button"
-                  onClick={() => handleSelectPreset('CUSTOM')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                    managerLoanForm.selectedPresetCode === 'CUSTOM'
-                      ? 'bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 shadow-md font-black'
-                      : 'bg-[#1e1610] text-stone-300 hover:text-amber-200 border border-amber-950/60'
-                  }`}
-                >
-                  Custom
-                </button>
-              </div>
-            </div>
-
             <form onSubmit={handleManagerLoanSubmit} className="space-y-5 text-xs">
               {/* SECTION 1: Customer & Nominee Information */}
               <div className="space-y-3 p-4 bg-[#140e0a] rounded-xl border border-amber-950/60">
@@ -2390,11 +2418,11 @@ export const Loans: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Customer ID (cus id)
+                      Customer ID
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g. ATH-CUST-0170"
+                      placeholder={`e.g. ATH-${(selectedBranch?.code || 'PL').trim().toUpperCase()}-CUST-0170`}
                       value={managerLoanForm.customCustomerId}
                       onChange={(e) => setManagerLoanForm({ ...managerLoanForm, customCustomerId: e.target.value })}
                       className="w-full bg-[#1e1610] border border-amber-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-amber-500 font-mono font-bold"
@@ -2702,7 +2730,7 @@ export const Loans: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Group No (group no) <span className="text-rose-400">*</span>
+                      Group No <span className="text-rose-400">*</span>
                     </label>
                     <input
                       type="number"
@@ -2716,7 +2744,7 @@ export const Loans: React.FC = () => {
 
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Group Name (group name) <span className="text-rose-400">*</span>
+                      Group Name <span className="text-rose-400">*</span>
                     </label>
                     <input
                       type="text"
@@ -2730,7 +2758,7 @@ export const Loans: React.FC = () => {
 
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Collection Day (collection day) <span className="text-rose-400">*</span>
+                      Collection Day <span className="text-rose-400">*</span>
                     </label>
                     <select
                       value={managerLoanForm.collectionDay}
@@ -2758,10 +2786,10 @@ export const Loans: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
-                  <div className="sm:col-span-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Loan No (loan no)
+                      Loan No
                     </label>
                     <input
                       type="text"
@@ -2774,7 +2802,7 @@ export const Loans: React.FC = () => {
 
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Type (spcieal / regular)
+                      Loan Type
                     </label>
                     <select
                       value={managerLoanForm.loanCategory}
@@ -2788,7 +2816,7 @@ export const Loans: React.FC = () => {
 
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Frequency (week / month)
+                      Repayment Frequency
                     </label>
                     <select
                       value={managerLoanForm.frequency}
@@ -2802,34 +2830,38 @@ export const Loans: React.FC = () => {
 
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Year / Month
+                      Disbursement Year
                     </label>
-                    <div className="flex gap-1">
-                      <input
-                        type="number"
-                        value={managerLoanForm.year}
-                        onChange={(e) => setManagerLoanForm({ ...managerLoanForm, year: parseInt(e.target.value) || 2026 })}
-                        className="w-16 bg-[#1e1610] border border-amber-950/80 rounded-xl px-2 py-2 text-xs text-amber-100 focus:outline-none font-bold"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Month"
-                        value={managerLoanForm.month}
-                        onChange={(e) => setManagerLoanForm({ ...managerLoanForm, month: e.target.value })}
-                        className="flex-1 bg-[#1e1610] border border-amber-950/80 rounded-xl px-2 py-2 text-xs text-amber-100 focus:outline-none"
-                      />
-                    </div>
+                    <input
+                      type="number"
+                      value={managerLoanForm.year}
+                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, year: parseInt(e.target.value) || 2026 })}
+                      className="w-full bg-[#1e1610] border border-amber-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none font-bold"
+                    />
                   </div>
 
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Loan Date (loan date)
+                      Disbursement Month
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. November"
+                      value={managerLoanForm.month}
+                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, month: e.target.value })}
+                      className="w-full bg-[#1e1610] border border-amber-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
+                      Loan Date
                     </label>
                     <input
                       type="date"
                       value={managerLoanForm.loanDate}
                       onChange={(e) => setManagerLoanForm({ ...managerLoanForm, loanDate: e.target.value })}
-                      className="w-full bg-[#1e1610] border border-amber-950/80 rounded-xl px-2 py-2 text-xs text-amber-100 focus:outline-none"
+                      className="w-full bg-[#1e1610] border border-amber-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none font-bold"
                     />
                   </div>
                 </div>
@@ -2926,6 +2958,49 @@ export const Loans: React.FC = () => {
                 )}
               </div>
 
+              {/* Configured Loan Tiers (Positioned under Loan Classification, Frequency & Dates) */}
+              <div className="bg-[#140e0a] p-3.5 rounded-xl border border-amber-950/70 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Configured Loan Tiers (NEW LOAN INT)</span>
+                  </span>
+                  <Link to="/loan-tiers" target="_blank" className="text-[10px] text-amber-300 hover:text-amber-200 hover:underline flex items-center gap-1 font-bold">
+                    <span>Manage Tiers & Slabs</span>
+                    <ArrowUpRight className="w-3 h-3" />
+                  </Link>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {presets
+                    .filter(p => managerLoanForm.frequency === 'MONTHLY' ? p.frequency === 'MONTHLY' : p.frequency !== 'MONTHLY')
+                    .map((p) => (
+                      <button
+                        key={p.code}
+                        type="button"
+                        onClick={() => handleSelectPreset(p.code)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          managerLoanForm.selectedPresetCode === p.code
+                            ? 'bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 shadow-md font-black'
+                            : 'bg-[#1e1610] text-stone-300 hover:text-amber-200 border border-amber-950/60'
+                        }`}
+                      >
+                        {p.name.replace(' Loan', '').replace('Regular', '')}
+                      </button>
+                    ))}
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPreset('CUSTOM')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                      managerLoanForm.selectedPresetCode === 'CUSTOM'
+                        ? 'bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 shadow-md font-black'
+                        : 'bg-[#1e1610] text-stone-300 hover:text-amber-200 border border-amber-950/60'
+                    }`}
+                  >
+                    Custom
+                  </button>
+                </div>
+              </div>
+
               {/* SECTION 4: Financial Details */}
               <div className="space-y-3 p-4 bg-[#140e0a] rounded-xl border border-amber-950/60">
                 <div className="border-b border-amber-950/40 pb-2">
@@ -2938,7 +3013,7 @@ export const Loans: React.FC = () => {
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Loan Amount (loan amount) <span className="text-rose-400">*</span>
+                      Loan Amount <span className="text-rose-400">*</span>
                     </label>
                     <input
                       type="number"
@@ -2951,7 +3026,7 @@ export const Loans: React.FC = () => {
 
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Interest (interst)
+                      Interest Amount
                     </label>
                     <input
                       type="number"
@@ -2963,7 +3038,7 @@ export const Loans: React.FC = () => {
 
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Document Charge (document charge)
+                      Document Charges
                     </label>
                     <input
                       type="number"
@@ -2975,7 +3050,7 @@ export const Loans: React.FC = () => {
 
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      {managerLoanForm.frequency === 'MONTHLY' ? 'No of Months (tenure months)' : 'No of Weeks (no of weeks)'} <span className="text-rose-400">*</span>
+                      {managerLoanForm.frequency === 'MONTHLY' ? 'No of Months' : 'No of Weeks'} <span className="text-rose-400">*</span>
                     </label>
                     <input
                       type="number"

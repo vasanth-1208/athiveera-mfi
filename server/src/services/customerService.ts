@@ -7,7 +7,7 @@ import { Customer } from '../models/Customer';
  * across concurrent customer creation requests.
  */
 export async function getNextCustomerId(branchCode: string = 'PL'): Promise<string> {
-  const bCode = branchCode?.toUpperCase().includes('MDKM') ? 'MDKM' : 'PL';
+  const bCode = (branchCode || 'PL').trim().toUpperCase();
   const prefix = `ATH-${bCode}-CUST-`;
   const counterId = `cust_${bCode}`;
 

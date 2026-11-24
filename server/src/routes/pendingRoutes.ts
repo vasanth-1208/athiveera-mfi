@@ -4,6 +4,7 @@ import { Loan } from '../models/Loan';
 import { Installment } from '../models/Installment';
 import { Customer } from '../models/Customer';
 import { Group } from '../models/Group';
+import { Branch } from '../models/Branch';
 import { Payment } from '../models/Payment';
 import { recordCashbookEntry } from '../services/cashbookService';
 import { getNextReceiptNumber } from '../services/receiptService';
@@ -127,7 +128,8 @@ router.post('/follow-up', async (req: Request, res: Response) => {
       let attempts = 0;
       while (attempts < 5) {
         try {
-          const receiptNumber = await getNextReceiptNumber();
+          const loanBranch = await Branch.findById(loan.branchId);
+          const receiptNumber = await getNextReceiptNumber(loanBranch?.code || 'PL');
           paymentRecord = await Payment.create({
             receiptNumber,
             loanId: loan._id,

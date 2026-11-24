@@ -79,6 +79,38 @@ router.post('/', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) 
   }
 });
 
+// Update allowedPages for all users with a specific role
+router.put('/role-permissions', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+  try {
+    const { role, allowedPages, branchId } = req.body;
+    if (!role || !Array.isArray(allowedPages)) {
+      res.status(400).json({ success: false, message: 'Role and allowedPages array are required' });
+      return;
+    }
+
+    if (req.user?.role !== 'MAIN_ADMIN' && role === 'MAIN_ADMIN') {
+      res.status(403).json({ success: false, message: 'Forbidden: Cannot edit Main Admin permissions' });
+      return;
+    }
+
+    const filter: any = { role };
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      filter.branchId = req.user?.branchId;
+    } else if (branchId) {
+      filter.branchId = branchId;
+    }
+
+    const result = await User.updateMany(filter, { $set: { allowedPages } });
+    res.json({
+      success: true,
+      modifiedCount: result.modifiedCount,
+      message: `Permissions updated for ${result.modifiedCount} user(s) with role ${role}`
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
   try {
     const existing = await User.findById(req.params.id);
@@ -92,13 +124,14 @@ router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Requ
       return;
     }
 
-    const { name, role, branchId, phone, active, password } = req.body;
+    const { name, role, branchId, phone, active, password, allowedPages } = req.body;
     const updates: any = {};
     if (name) updates.name = name;
     if (role && req.user?.role === 'MAIN_ADMIN') updates.role = role;
     if (branchId !== undefined && req.user?.role === 'MAIN_ADMIN') updates.branchId = role === 'MAIN_ADMIN' ? null : branchId;
     if (phone !== undefined) updates.phone = phone;
     if (active !== undefined) updates.active = active;
+    if (Array.isArray(allowedPages)) updates.allowedPages = allowedPages;
     if (password) {
       const salt = await bcrypt.genSalt(10);
       updates.passwordHash = await bcrypt.hash(password, salt);

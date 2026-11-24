@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { formatProductTierName } from './Loans';
 
 export const LoanDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -279,7 +280,7 @@ export const LoanDetail: React.FC = () => {
               {loan.status}
             </span>
             <span className="text-xs font-semibold text-slate-500">
-              Cycle {loan.cycle} &bull; {loan.productType}
+              Cycle {loan.cycle} &bull; {formatProductTierName(loan.productType, loan.principal, loan.tenureWeeks)}
             </span>
           </div>
           <h2 className="text-2xl font-black text-slate-900">

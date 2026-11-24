@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { TrendingDown, Plus, CheckCircle, Clock, Edit3, Trash2, X, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
+import { TrendingDown, Plus, CheckCircle, Clock, Edit3, Trash2, X, ArrowUp, ArrowDown, ArrowUpDown, Calendar } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
@@ -10,6 +11,16 @@ export const Expenses: React.FC = () => {
   const { isAdmin, isManager } = useAuth();
   const isManagerOrAdmin = isAdmin || isManager;
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlDate = searchParams.get('date');
+  const [dateFilter, setDateFilter] = useState<string>(urlDate || '');
+
+  useEffect(() => {
+    if (urlDate) {
+      setDateFilter(urlDate);
+    }
+  }, [urlDate]);
+
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   // Category management
@@ -209,6 +220,10 @@ export const Expenses: React.FC = () => {
   };
 
   const sortedExpenses = [...expenses].sort((a: any, b: any) => {
+    if (sortCol === 'voucherNumber') {
+      const cmp = (a.voucherNumber || '').localeCompare(b.voucherNumber || '');
+      return sortDir === 'asc' ? cmp : -cmp;
+    }
     if (sortCol === 'date') {
       const timeA = new Date(a.expenseDate).getTime();
       const timeB = new Date(b.expenseDate).getTime();
@@ -238,6 +253,21 @@ export const Expenses: React.FC = () => {
     return 0;
   });
 
+  const filteredExpenses = useMemo(() => {
+    let list = sortedExpenses;
+    if (dateFilter) {
+      list = list.filter((e: any) => {
+        const d = (e.expenseDate || '').split('T')[0];
+        return d === dateFilter;
+      });
+    }
+    return list;
+  }, [sortedExpenses, dateFilter]);
+
+  const filteredTotal = useMemo(() => {
+    return filteredExpenses.reduce((sum: number, e: any) => sum + (Number(e.amount) || 0), 0);
+  }, [filteredExpenses]);
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -260,13 +290,44 @@ export const Expenses: React.FC = () => {
       {/* Expense Summary Banner */}
       <div className="bg-[#fffdfa] dark:bg-[#23160e] p-5 rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs flex items-center justify-between">
         <div>
-          <span className="text-xs font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Total Recorded Expenses</span>
-          <p className="text-3xl font-black text-stone-900 dark:text-white mt-1">₹{totalAmount.toLocaleString('en-IN')}</p>
+          <span className="text-xs font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">
+            {dateFilter ? `Expenses for ${dateFilter}` : 'Total Recorded Expenses'}
+          </span>
+          <p className="text-3xl font-black text-stone-900 dark:text-white mt-1">
+            ₹{(dateFilter ? filteredTotal : totalAmount).toLocaleString('en-IN')}
+          </p>
         </div>
         <div className="p-3 bg-rose-50 dark:bg-rose-950/40 rounded-2xl border border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-400 shadow-xs">
           <TrendingDown className="w-6 h-6" />
         </div>
       </div>
+
+      {/* Date Filter Indicator */}
+      {dateFilter && (
+        <div className="flex items-center justify-between p-3 rounded-2xl bg-amber-50/80 dark:bg-[#2c1c12] border border-amber-200 dark:border-amber-800/60 text-xs">
+          <div className="flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-amber-600" />
+            <span className="font-bold text-amber-950 dark:text-amber-200">
+              Filtering for Date: {dateFilter}
+            </span>
+            <span className="text-amber-700 dark:text-stone-300 font-medium">
+              ({filteredExpenses.length} transaction{filteredExpenses.length === 1 ? '' : 's'})
+            </span>
+          </div>
+          <button
+            onClick={() => {
+              setDateFilter('');
+              const newParams = new URLSearchParams(searchParams);
+              newParams.delete('date');
+              setSearchParams(newParams);
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#1e140d] border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:text-stone-950 font-semibold cursor-pointer transition text-[11px]"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Show All Dates</span>
+          </button>
+        </div>
+      )}
 
       {/* Expenses Table */}
       <div className="bg-[#fffdfa] dark:bg-[#23160e] rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs overflow-hidden">
@@ -274,6 +335,26 @@ export const Expenses: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
               <tr>
+                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('voucherNumber')}>
+                  <div className="flex items-center gap-1">
+                    <span>Voucher No</span>
+                    {sortCol === 'voucherNumber' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
+                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('billRef')}>
+                  <div className="flex items-center gap-1">
+                    <span>Bill / Receipt Ref</span>
+                    {sortCol === 'billRef' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
                 <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('date')}>
                   <div className="flex items-center gap-1">
                     <span>Date</span>
@@ -288,16 +369,6 @@ export const Expenses: React.FC = () => {
                   <div className="flex items-center gap-1">
                     <span>Particulars / Category</span>
                     {sortCol === 'category' ? (
-                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
-                    ) : (
-                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
-                    )}
-                  </div>
-                </th>
-                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('billRef')}>
-                  <div className="flex items-center gap-1">
-                    <span>Bill / Ref</span>
-                    {sortCol === 'billRef' ? (
                       sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
                     ) : (
                       <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
@@ -334,25 +405,34 @@ export const Expenses: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="px-4 py-3">Description</th>
-                {(isAdmin || isManager) && <th className="px-4 py-3 text-right">Action</th>}
+                <th className="px-4 py-3 min-w-[200px]">Description</th>
+                {(isAdmin || isManager) && (
+                  <th className="px-4 py-3 text-right whitespace-nowrap sticky right-0 bg-[#f6f0e4] z-20 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.12)]">
+                    Action
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
               {isLoading ? (
                 <tr>
-                  <td colSpan={8} className="text-center py-10 text-stone-400 font-medium">
+                  <td colSpan={(isAdmin || isManager) ? 9 : 8} className="text-center py-10 text-stone-400 font-medium">
                     Loading operating expenses...
                   </td>
                 </tr>
-              ) : sortedExpenses.length > 0 ? (
-                sortedExpenses.map((e: any) => (
-                  <tr key={e._id} className="hover:bg-slate-50/80 transition">
+              ) : filteredExpenses.length > 0 ? (
+                filteredExpenses.map((e: any) => (
+                  <tr key={e._id} className="group hover:bg-[#fbf7f0] transition">
+                    <td className="px-4 py-3 font-mono font-bold text-amber-950 dark:text-amber-200">
+                      {e.voucherNumber || '-'}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-stone-700 dark:text-stone-300">
+                      {e.billRef || '-'}
+                    </td>
                     <td className="px-4 py-3 font-mono text-slate-600">
                       {new Date(e.expenseDate).toLocaleDateString('en-IN')}
                     </td>
                     <td className="px-4 py-3 font-semibold text-slate-900">{e.category}</td>
-                    <td className="px-4 py-3 font-mono text-slate-500">{e.billRef || '-'}</td>
                     <td className="px-4 py-3 text-slate-700">{e.staffName || 'Staff'}</td>
                     <td className={`px-4 py-3 font-bold text-sm ${e.amount < 0 ? 'text-emerald-700' : 'text-slate-900'}`}>
                       {e.amount < 0 ? `-₹${Math.abs(e.amount).toLocaleString('en-IN')}` : `₹${e.amount?.toLocaleString('en-IN')}`}
@@ -363,9 +443,13 @@ export const Expenses: React.FC = () => {
                         {e.status}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-slate-500 italic max-w-xs truncate">{e.description || '-'}</td>
+                    <td className="px-4 py-3 text-stone-700 dark:text-stone-300 font-medium max-w-xs">
+                      <span className="bg-[#fcf9f2] dark:bg-[#281b13] px-2 py-1 rounded border border-[#ded3be] dark:border-[#442a1b] text-[10px] leading-tight block whitespace-normal break-words">
+                        {e.description || '-'}
+                      </span>
+                    </td>
                     {(isAdmin || isManager) && (
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3 text-right whitespace-nowrap sticky right-0 bg-[#fffdfa] dark:bg-[#23160e] group-hover:bg-[#fbf7f0] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.1)] transition-colors">
                         <div className="flex items-center justify-end gap-1.5">
                           {e.status === 'PENDING' && (
                             <button
@@ -493,12 +577,12 @@ export const Expenses: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Bill / Voucher Reference</label>
+                <label className="block font-semibold text-slate-700 mb-1">Bill / Receipt Ref (External Invoice / Vendor Bill)</label>
                 <input
                   type="text"
                   value={formData.billRef}
                   onChange={(e) => setFormData({ ...formData, billRef: e.target.value })}
-                  placeholder="Invoice / Voucher number (optional)"
+                  placeholder="Vendor bill / receipt ref (optional)"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-500 font-mono"
                 />
               </div>
@@ -616,9 +700,16 @@ export const Expenses: React.FC = () => {
                   <Edit3 className="w-5 h-5 text-amber-600" />
                   <span>Edit Expense Record</span>
                 </h3>
-                <p className="text-xs text-slate-500 font-medium mt-0.5">
-                  Update category, amount, payment method, bill ref, or status.
-                </p>
+                <div className="flex items-center gap-2 mt-1">
+                  {editingExpense.voucherNumber && (
+                    <span className="font-mono text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold border border-amber-300">
+                      Voucher: {editingExpense.voucherNumber}
+                    </span>
+                  )}
+                  <p className="text-xs text-slate-500 font-medium">
+                    Update category, amount, payment method, bill ref, or status.
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
@@ -712,12 +803,12 @@ export const Expenses: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Bill Reference / Invoice #</label>
+                <label className="block font-bold text-slate-700 mb-1">Bill / Receipt Ref (External Invoice / Vendor Bill)</label>
                 <input
                   type="text"
                   value={editExpenseForm.billRef}
                   onChange={(e) => setEditExpenseForm({ ...editExpenseForm, billRef: e.target.value })}
-                  placeholder="Receipt or bill reference..."
+                  placeholder="Vendor bill or receipt reference..."
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-slate-900 focus:outline-none focus:border-amber-600"
                 />
               </div>

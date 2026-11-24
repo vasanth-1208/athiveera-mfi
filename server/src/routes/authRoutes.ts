@@ -181,7 +181,8 @@ router.post('/login', async (req: Request, res: Response) => {
         role: user.role,
         branchId: branchIdStr,
         branch: branchObj && typeof branchObj === 'object' ? branchObj : null,
-        phone: user.phone
+        phone: user.phone,
+        allowedPages: user.allowedPages || []
       }
     });
   } catch (error: any) {
@@ -208,7 +209,8 @@ router.get('/me', authenticate, async (req: Request, res: Response) => {
         role: user.role,
         branchId: branchIdStr,
         branch: branchObj && typeof branchObj === 'object' ? branchObj : null,
-        phone: user.phone
+        phone: user.phone,
+        allowedPages: user.allowedPages || []
       }
     });
   } catch (error: any) {

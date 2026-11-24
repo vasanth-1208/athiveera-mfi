@@ -84,7 +84,8 @@ export async function recordBranchTransferTransactions(
   accountType: AccountType,
   transferId: string | mongoose.Types.ObjectId,
   createdById: string | mongoose.Types.ObjectId | null,
-  purpose: string
+  purpose: string,
+  transactionDate?: Date
 ): Promise<void> {
   const sourceBranch = await Branch.findById(sourceBranchId);
   const destBranch = await Branch.findById(destinationBranchId);
@@ -93,9 +94,12 @@ export async function recordBranchTransferTransactions(
     throw new Error('Invalid source or destination branch');
   }
 
+  const txDate = transactionDate || new Date();
+
   // 1. Debit outflow from source branch
   await recordCashbookEntry({
     branchId: sourceBranchId,
+    transactionDate: txDate,
     type: 'DEBIT',
     accountType,
     category: `BRANCH TRANSFER TO ${destBranch.name.toUpperCase()}`,
@@ -109,6 +113,7 @@ export async function recordBranchTransferTransactions(
   // 2. Credit inflow into destination branch
   await recordCashbookEntry({
     branchId: destinationBranchId,
+    transactionDate: txDate,
     type: 'CREDIT',
     accountType,
     category: `BRANCH TRANSFER FROM ${sourceBranch.name.toUpperCase()}`,

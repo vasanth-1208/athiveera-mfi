@@ -46,7 +46,7 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setBranches(res.branches);
 
           // Find primary operating branch (Pollachi) where active records reside
-          const pollachi = res.branches.find((b: Branch) => b.code === 'POLLACHI');
+          const pollachi = res.branches.find((b: Branch) => b.code === 'PL' || b.code === 'POLLACHI');
           const defaultBranch = pollachi || res.branches[0];
 
           // If non-admin, lock to assigned branch

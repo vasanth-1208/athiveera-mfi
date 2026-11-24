@@ -9,6 +9,8 @@ interface AuthContextType {
   loading: boolean;
   login: (token: string, user: User, isPwaClient?: boolean) => void;
   logout: () => void;
+  refreshUser: () => Promise<void>;
+  updateUserLocally: (fields: Partial<User>) => void;
   isAdmin: boolean;
   isManager: boolean;
   isStaff: boolean;
@@ -65,6 +67,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [token]);
 
+  const refreshUser = async () => {
+    try {
+      const res: any = await api.getMe();
+      if (res.success && res.user) {
+        const cleanUser = normalizeUser(res.user);
+        setUser(cleanUser);
+        if (cleanUser) {
+          authStorage.updateUser(cleanUser);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const updateUserLocally = (fields: Partial<User>) => {
+    setUser(prev => {
+      if (!prev) return null;
+      const updated = { ...prev, ...fields };
+      authStorage.updateUser(updated);
+      return updated;
+    });
+  };
+
   const login = (newToken: string, newUser: User, isPwaClient?: boolean) => {
     const cleanUser = normalizeUser(newUser) || newUser;
     setToken(newToken);
@@ -84,7 +110,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isStaff = user?.role === 'COLLECTION_STAFF';
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, logout, isAdmin, isManager, isStaff, isPwaApp }}>
+    <AuthContext.Provider value={{ user, token, loading, login, logout, refreshUser, updateUserLocally, isAdmin, isManager, isStaff, isPwaApp }}>
       {children}
     </AuthContext.Provider>
   );

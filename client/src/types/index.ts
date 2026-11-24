@@ -13,6 +13,7 @@ export interface User {
     code: string;
   } | null;
   phone?: string;
+  allowedPages?: string[];
 }
 
 export interface Branch {

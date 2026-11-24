@@ -381,8 +381,10 @@ export class ImportEngine {
           if (!customer) {
             customer = await Customer.findOne({ name: memberName, phone });
             if (!customer) {
-              const custSeq = (await Customer.countDocuments()) + 1;
-              const customerId = `ATH-CUST-${String(custSeq).padStart(4, '0')}`;
+              const branch = await Branch.findById(branchId);
+              const bCode = (branch?.code || 'PL').trim().toUpperCase();
+              const custSeq = (await Customer.countDocuments({ branchId })) + 1;
+              const customerId = `ATH-${bCode}-CUST-${String(custSeq).padStart(4, '0')}`;
               customer = await Customer.create({
                 customerId,
                 name: memberName,
@@ -403,7 +405,9 @@ export class ImportEngine {
           }
 
           // Loan creation
-          const loanNumber = `ATH-LN-${group.groupCode}-${customer.customerId}`;
+          const branch = await Branch.findById(branchId);
+          const bCode = (branch?.code || 'PL').trim().toUpperCase();
+          const loanNumber = `ATH-${bCode}-LN-${group.groupCode}-${customer.customerId}`;
           let loan = await Loan.findOne({ loanNumber });
           if (!loan) {
             const loanCalc = calculateLoanSchedule({

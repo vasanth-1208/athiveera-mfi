@@ -9,12 +9,7 @@ router.use(authenticate);
 
 router.get('/', async (req: Request, res: Response) => {
   try {
-    let branches;
-    if (req.user?.role === 'MAIN_ADMIN') {
-      branches = await Branch.find().sort({ createdAt: 1 });
-    } else {
-      branches = await Branch.find({ _id: req.user?.branchId, active: true });
-    }
+    const branches = await Branch.find().sort({ createdAt: 1 });
     res.json({ success: true, branches });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

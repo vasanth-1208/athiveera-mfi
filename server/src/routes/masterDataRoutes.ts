@@ -5,6 +5,7 @@ import { Loan } from '../models/Loan';
 import { Installment } from '../models/Installment';
 import { Group } from '../models/Group';
 import { Payment } from '../models/Payment';
+import { Branch } from '../models/Branch';
 import { FollowUp } from '../models/FollowUp';
 import { authenticate } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
@@ -196,7 +197,7 @@ router.put('/customers/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async 
 });
 
 // Merge 2 specific customer profiles
-router.post('/customers/merge', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) => {
+router.post('/customers/merge', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
   try {
     const { sourceCustomerId, targetCustomerId } = req.body;
     if (!sourceCustomerId || !targetCustomerId) {
@@ -257,7 +258,7 @@ router.post('/customers/merge', requireRole('MAIN_ADMIN'), async (req: Request, 
 });
 
 // Auto-deduplicate all customers
-router.post('/customers/auto-deduplicate', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) => {
+router.post('/customers/auto-deduplicate', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
   try {
     const allCusts = await Customer.find({}).sort({ customerId: 1 }).lean();
     const groupsMap = new Map<string, any[]>();
@@ -669,9 +670,11 @@ router.put('/installments/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), asy
           latestP.paymentDate = inst.paidDate || inst.dueDate;
           await latestP.save();
         } else {
+          const loanBranch = await Branch.findById(loan.branchId);
+          const bCode = loanBranch?.code || 'PL';
           let candidateRcpt = rcpt;
           if (await Payment.exists({ receiptNumber: candidateRcpt })) {
-            candidateRcpt = await getNextReceiptNumber();
+            candidateRcpt = await getNextReceiptNumber(bCode);
           }
           let attempts = 0;
           while (attempts < 5) {
@@ -699,7 +702,7 @@ router.put('/installments/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), asy
               break;
             } catch (err: any) {
               if (err.code === 11000) {
-                candidateRcpt = await getNextReceiptNumber();
+                candidateRcpt = await getNextReceiptNumber(bCode);
                 attempts++;
                 continue;
               }
@@ -814,7 +817,7 @@ router.get('/groups', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: R
       }
     }
 
-    const groups = await Group.find(query).sort({ groupCode: 1 }).lean();
+    const groups = await Group.find(query).populate('staffId', 'name username').sort({ groupCode: 1 }).lean();
 
     // Attach active loans and members count
     const groupIds = groups.map(g => g._id);
@@ -839,10 +842,13 @@ router.get('/groups', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: R
       countMap.set(String(c._id), c);
     }
 
-    const enhanced = groups.map(g => {
+    const enhanced = groups.map((g: any) => {
       const c = countMap.get(String(g._id)) || { totalLoans: 0, activeLoans: 0, totalOutstanding: 0 };
+      const staffName = (g.staffId as any)?.name || g.staffName || g.assignedStaffName || '';
       return {
         ...g,
+        staffName,
+        assignedStaffName: staffName,
         totalLoans: c.totalLoans,
         activeLoans: c.activeLoans,
         totalOutstanding: c.totalOutstanding

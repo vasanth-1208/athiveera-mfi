@@ -19,6 +19,7 @@ import {
   X
 } from 'lucide-react';
 import { api } from '../services/api';
+import { formatProductTierName } from './Loans';
 import { useAuth } from '../context/AuthContext';
 
 export const CustomerDetail: React.FC = () => {
@@ -399,7 +400,7 @@ export const CustomerDetail: React.FC = () => {
                     </span>
                   </div>
                 </div>
-                <p className="text-xs text-slate-500">Cycle {l.cycle} &bull; {l.productType}</p>
+                <p className="text-xs text-slate-500">Cycle {l.cycle} &bull; {formatProductTierName(l.productType, l.principal, l.tenureWeeks)}</p>
                 <div className="mt-3 grid grid-cols-2 gap-2 text-xs pt-2 border-t border-slate-100">
                   <div>
                     <p className="text-[10px] text-slate-400">Principal</p>

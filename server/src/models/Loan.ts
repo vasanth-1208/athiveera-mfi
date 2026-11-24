@@ -99,7 +99,6 @@ const LoanSchema: Schema = new Schema(
     cycle: { type: Number, default: 1 },
     productType: { 
       type: String, 
-      enum: ['TIER_A_20K', 'TIER_B_25K', 'TIER_C_30K', 'CUSTOM'], 
       default: 'TIER_A_20K' 
     },
     principal: { type: Number, required: true },

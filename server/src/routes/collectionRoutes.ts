@@ -4,6 +4,7 @@ import { Installment } from '../models/Installment';
 import { Loan } from '../models/Loan';
 import { Group } from '../models/Group';
 import { Customer } from '../models/Customer';
+import { Branch } from '../models/Branch';
 import { FollowUp } from '../models/FollowUp';
 import { User } from '../models/User';
 import { recordCashbookEntry } from '../services/cashbookService';
@@ -67,6 +68,7 @@ function buildRouteMemberRows(
   for (const l of loans) {
     const loanPayments = routePayments.filter(p => String(p.loanId) === String(l._id));
     const paidOnRouteDate = loanPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const lastPayment = loanPayments.length > 0 ? loanPayments[loanPayments.length - 1] : null;
 
     // Rule: If viewing date is strictly before the loan disbursement date and no payments occurred on this date, this loan did not exist yet!
     const loanDisbursedTime = l.disbursedDate ? new Date(l.disbursedDate).getTime() : 0;
@@ -201,11 +203,31 @@ function buildRouteMemberRows(
       isPaidToday,
       installmentExpected: regularWeeklyAmount,
       installmentPaid: instToDisplay?.paidAmount || (isPaidToday ? regularWeeklyAmount : 0),
+      allocatedPrincipal: instToDisplay?.allocatedPrincipal || 0,
+      allocatedInterest: instToDisplay?.allocatedInterest || 0,
+      allocatedSavings: instToDisplay?.allocatedSavings || 0,
       expectedAmount: expAmt,
       totalOverdueDue: Math.min(outTotal, totalDueUpToToday || expAmt),
       todayPaid: paidOnRouteDate > 0 ? paidOnRouteDate : (isPaidToday ? regularWeeklyAmount : 0),
       outstandingTotal: outTotal,
-      tenureWeeks: l.tenureWeeks
+      tenureWeeks: l.tenureWeeks,
+      nomineePhone: l.nomineePhone || (l.customerId as any)?.nomineePhone || '',
+      nomineeName: l.nomineeName || (l.customerId as any)?.nomineeName || '',
+      lastPaymentId: lastPayment?._id || null,
+      lastReceiptNumber: lastPayment?.receiptNumber || '',
+      lastPaymentAmount: lastPayment?.amount || 0,
+      lastPaymentDate: lastPayment?.paymentDate || null,
+      lastPaymentMethod: lastPayment?.paymentMethod || '',
+      upcomingInstallments: unpaidInsts.slice(0, 10).map(i => ({
+        _id: i._id,
+        installmentNumber: i.installmentNumber,
+        dueDate: i.dueDate,
+        expectedAmount: i.expectedAmount,
+        balanceAmount: i.balanceAmount,
+        allocatedPrincipal: i.allocatedPrincipal || 0,
+        allocatedInterest: i.allocatedInterest || 0,
+        allocatedSavings: i.allocatedSavings || 0
+      }))
     });
   }
 
@@ -368,7 +390,7 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
     const loanQuery: any = { groupId: { $in: groupIds }, ...loanFilter };
 
     const allLoans = await Loan.find(loanQuery)
-      .populate('customerId', 'name phone customerId')
+      .populate('customerId', 'name phone customerId nomineePhone nomineeName')
       .lean();
 
     // BATCH 3: Fetch all installments for all retrieved loans in a single query
@@ -552,7 +574,7 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
     }
     const loanQuery: any = { groupId: { $in: groupIds }, ...loanFilter };
 
-    const allLoans = await Loan.find(loanQuery).populate('customerId', 'name phone customerId').lean();
+    const allLoans = await Loan.find(loanQuery).populate('customerId', 'name phone customerId nomineePhone nomineeName').lean();
     const allLoanIds = allLoans.map(l => l._id);
 
     const allInstallments = await Installment.find({
@@ -913,10 +935,25 @@ router.post('/record', async (req: Request, res: Response) => {
       }
       await inst.save();
 
-      const ratio = inst.expectedAmount > 0 ? allocateAmt / inst.expectedAmount : 1;
-      const principalPortion = Math.round((inst.allocatedPrincipal || 0) * ratio);
-      const savingsPortion = Math.round((inst.allocatedSavings || 0) * ratio);
-      const interestPortion = allocateAmt - principalPortion - savingsPortion;
+      // Waterfall allocation without rounding: first fill principal, then interest, then savings
+      const prevPaid = (inst.paidAmount || 0) - allocateAmt;
+      const prevP = Math.min(prevPaid, inst.allocatedPrincipal || 0);
+      const prevI = Math.min(Math.max(0, prevPaid - prevP), inst.allocatedInterest || 0);
+      const prevS = Math.min(Math.max(0, prevPaid - prevP - prevI), inst.allocatedSavings || 0);
+
+      const capP = Math.max(0, (inst.allocatedPrincipal || 0) - prevP);
+      const capI = Math.max(0, (inst.allocatedInterest || 0) - prevI);
+      const capS = Math.max(0, (inst.allocatedSavings || 0) - prevS);
+
+      let principalPortion = Math.min(allocateAmt, capP);
+      let rem = allocateAmt - principalPortion;
+      let interestPortion = Math.min(rem, capI);
+      rem -= interestPortion;
+      let savingsPortion = Math.min(rem, capS);
+      rem -= savingsPortion;
+      if (rem > 0) {
+        principalPortion += rem;
+      }
 
       allocations.push({
         installmentId: inst._id,
@@ -933,7 +970,8 @@ router.post('/record', async (req: Request, res: Response) => {
     let attempts = 0;
     while (attempts < 5) {
       try {
-        const receiptNumber = await getNextReceiptNumber();
+        const loanBranch = await Branch.findById(loan.branchId);
+        const receiptNumber = await getNextReceiptNumber(loanBranch?.code || 'PL');
         payment = await Payment.create({
           receiptNumber,
           loanId: loan._id,
@@ -958,15 +996,14 @@ router.post('/record', async (req: Request, res: Response) => {
       }
     }
 
-    // Update loan outstanding
+    // Update loan outstanding with exact waterfall allocations
     loan.totalPaid += payAmt;
     loan.outstandingTotal = Math.max(0, loan.outstandingTotal - payAmt);
 
-    // Proportionally reduce principal and interest
-    const interestPortion = Math.round((payAmt * loan.interestAmount) / loan.totalPayable);
-    const principalPortion = payAmt - interestPortion;
-    loan.outstandingInterest = Math.max(0, loan.outstandingInterest - interestPortion);
-    loan.outstandingPrincipal = Math.max(0, loan.outstandingPrincipal - principalPortion);
+    const totalAllocP = allocations.reduce((sum, a) => sum + (a.principalPortion || 0), 0);
+    const totalAllocI = allocations.reduce((sum, a) => sum + (a.interestPortion || 0), 0);
+    loan.outstandingPrincipal = Math.max(0, (loan.outstandingPrincipal || 0) - totalAllocP);
+    loan.outstandingInterest = Math.max(0, (loan.outstandingInterest || 0) - totalAllocI);
 
     if (loan.outstandingTotal <= 0) {
       loan.status = 'CLOSED';
@@ -1092,10 +1129,25 @@ router.post('/record-group', async (req: Request, res: Response) => {
         }
         await inst.save();
 
-        const ratio = inst.expectedAmount > 0 ? alloc / inst.expectedAmount : 1;
-        const principalPortion = Math.round((inst.allocatedPrincipal || 0) * ratio);
-        const savingsPortion = Math.round((inst.allocatedSavings || 0) * ratio);
-        const interestPortion = alloc - principalPortion - savingsPortion;
+        // Waterfall allocation without rounding: first fill principal, then interest, then savings
+        const prevPaid = (inst.paidAmount || 0) - alloc;
+        const prevP = Math.min(prevPaid, inst.allocatedPrincipal || 0);
+        const prevI = Math.min(Math.max(0, prevPaid - prevP), inst.allocatedInterest || 0);
+        const prevS = Math.min(Math.max(0, prevPaid - prevP - prevI), inst.allocatedSavings || 0);
+
+        const capP = Math.max(0, (inst.allocatedPrincipal || 0) - prevP);
+        const capI = Math.max(0, (inst.allocatedInterest || 0) - prevI);
+        const capS = Math.max(0, (inst.allocatedSavings || 0) - prevS);
+
+        let principalPortion = Math.min(alloc, capP);
+        let rem = alloc - principalPortion;
+        let interestPortion = Math.min(rem, capI);
+        rem -= interestPortion;
+        let savingsPortion = Math.min(rem, capS);
+        rem -= savingsPortion;
+        if (rem > 0) {
+          principalPortion += rem;
+        }
 
         allocations.push({
           installmentId: inst._id,
@@ -1111,7 +1163,8 @@ router.post('/record-group', async (req: Request, res: Response) => {
       let attempts = 0;
       while (attempts < 5) {
         try {
-          const receiptNumber = await getNextReceiptNumber();
+          const loanBranch = await Branch.findById(loan.branchId);
+        const receiptNumber = await getNextReceiptNumber(loanBranch?.code || 'PL');
           payment = await Payment.create({
             receiptNumber,
             loanId: loan._id,
@@ -1205,11 +1258,11 @@ router.get('/receipt/:receiptNumber', async (req: Request, res: Response) => {
   }
 });
 
-// Controlled Payment Reversal (STRICTLY MAIN_ADMIN ONLY)
-router.post('/reverse/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) => {
+// Controlled Payment Reversal (MAIN_ADMIN, BRANCH_MANAGER, or COLLECTION_STAFF for own payment)
+router.post('/reverse/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF'), async (req: Request, res: Response) => {
   try {
     const { reason } = req.body;
-    if (!reason) {
+    if (!reason || !String(reason).trim()) {
       res.status(400).json({ success: false, message: 'Reversal reason is mandatory' });
       return;
     }
@@ -1225,18 +1278,26 @@ router.post('/reverse/:id', requireRole('MAIN_ADMIN'), async (req: Request, res:
       return;
     }
 
+    if (req.user?.role === 'COLLECTION_STAFF') {
+      const isOwner = String(payment.collectorId) === String(req.user?.id) || String(payment.collectorId) === String(req.user?._id);
+      if (!isOwner) {
+        res.status(403).json({ success: false, message: 'Field staff can only reverse collections they personally recorded' });
+        return;
+      }
+    }
+
     const loan = await Loan.findById(payment.loanId);
     if (loan) {
       loan.totalPaid = Math.max(0, loan.totalPaid - payment.amount);
       loan.outstandingTotal += payment.amount;
-      if (loan.status === 'CLOSED') {
-        loan.status = 'ACTIVE';
-        loan.closedDate = null;
-      }
-      await loan.save();
+
+      let reversedP = 0;
+      let reversedI = 0;
 
       // Reverse installment allocations
       for (const alloc of payment.allocations) {
+        reversedP += (alloc.principalPortion || 0);
+        reversedI += (alloc.interestPortion || 0);
         const inst = await Installment.findById(alloc.installmentId);
         if (inst) {
           inst.paidAmount = Math.max(0, inst.paidAmount - alloc.amount);
@@ -1245,11 +1306,20 @@ router.post('/reverse/:id', requireRole('MAIN_ADMIN'), async (req: Request, res:
           await inst.save();
         }
       }
+
+      loan.outstandingPrincipal = Math.min(loan.principal, (loan.outstandingPrincipal || 0) + reversedP);
+      loan.outstandingInterest = Math.min(loan.interestAmount, (loan.outstandingInterest || 0) + reversedI);
+
+      if (loan.status === 'CLOSED') {
+        loan.status = 'ACTIVE';
+        loan.closedDate = null;
+      }
+      await loan.save();
     }
 
     payment.isReversed = true;
     payment.reversedBy = req.user?.id as any;
-    payment.reversalReason = reason;
+    payment.reversalReason = reason.trim();
     payment.reversedAt = new Date();
     await payment.save();
 
@@ -1262,7 +1332,7 @@ router.post('/reverse/:id', requireRole('MAIN_ADMIN'), async (req: Request, res:
       amount: payment.amount,
       relatedEntityType: 'ADJUSTMENT',
       relatedEntityId: payment._id,
-      description: `Reversal authorized by Admin. Reason: ${reason}`,
+      description: `Reversal authorized by ${req.user?.role || 'Staff'}. Reason: ${reason.trim()}`,
       createdById: req.user?.id
     });
 

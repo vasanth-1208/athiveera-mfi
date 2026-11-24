@@ -308,7 +308,7 @@ router.post('/apply', async (req: Request, res: Response) => {
     });
 
     const branch = await Branch.findById(group.branchId);
-    const bCode = branch?.code === 'MDKM' ? 'MDKM' : 'PL';
+    const bCode = (branch?.code || 'PL').trim().toUpperCase();
     const loanNumber = `ATH-${bCode}-LN-${group.groupCode}-${customer.customerId}`;
 
     let staffName = '';
@@ -978,7 +978,8 @@ router.post('/:id/settle', async (req: Request, res: Response) => {
     let attempts = 0;
     while (attempts < 5) {
       try {
-        const receiptNumber = await getNextReceiptNumber();
+        const loanBranch = await Branch.findById(loan.branchId);
+        const receiptNumber = await getNextReceiptNumber(loanBranch?.code || 'PL');
         payment = await Payment.create({
           receiptNumber,
           loanId: loan._id,
@@ -1084,6 +1085,8 @@ router.post('/create-manager-loan', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'),
       month = '',
       collectionDay = 'MONDAY',
       loanDate = new Date(),
+      selectedPresetCode,
+      productType: incomingProductType,
       groupId,
       groupNo,
       groupName,
@@ -1216,7 +1219,7 @@ router.post('/create-manager-loan', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'),
 
     // 3. Generate Loan Number
     const branch = await Branch.findById(branchId);
-    const bCode = branch?.code === 'MDKM' ? 'MDKM' : 'PL';
+    const bCode = (branch?.code || 'PL').trim().toUpperCase();
     const finalLoanNumber = loanNumber && String(loanNumber).trim()
       ? String(loanNumber).trim().toUpperCase()
       : `ATH-${bCode}-LN-${group.groupCode}-${customer.customerId}`;
@@ -1259,14 +1262,42 @@ router.post('/create-manager-loan', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'),
       await group.save();
     }
 
-    // 5. Create Formal Loan Document
+    // 5. Resolve Product Tier & Create Formal Loan Document
+    let resolvedProductType = 'CUSTOM';
+    const presetCandidate = selectedPresetCode || incomingProductType;
+    if (presetCandidate && presetCandidate !== 'CUSTOM') {
+      // Use the actual configured product code directly
+      resolvedProductType = presetCandidate;
+    } else {
+      // Query configured LoanTier collection in DB for any other tier (including monthly and newly created tiers)
+      const matchedTier = await LoanTier.findOne({
+        principal: principalNum,
+        tenureWeeks: tenureNum,
+        frequency: frequency || 'WEEKLY',
+        isActive: true
+      }).lean();
+      if (matchedTier) {
+        resolvedProductType = matchedTier.code;
+      } else if (principalNum === 20000 && tenureNum === 32) {
+        resolvedProductType = 'TIER_20K_32W';
+      } else if (principalNum === 25000 && tenureNum === 42) {
+        resolvedProductType = 'TIER_25K_42W';
+      } else if (principalNum === 30000 && tenureNum === 52) {
+        resolvedProductType = 'TIER_30K_52W';
+      } else if (principalNum === 30000 && tenureNum === 40) {
+        resolvedProductType = 'TIER_30K_40W_BIZ';
+      } else {
+        resolvedProductType = 'CUSTOM';
+      }
+    }
+
     const newLoan = await Loan.create({
       loanNumber: finalLoanNumber,
       customerId: customer._id,
       groupId: group._id,
       branchId,
       cycle: group.cycle || 1,
-      productType: 'CUSTOM',
+      productType: resolvedProductType,
       principal: principalNum,
       interestRate: principalNum > 0 ? Math.round((interestNum / principalNum) * 100 * 10) / 10 : 0,
       interestAmount: interestNum,

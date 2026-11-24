@@ -28,10 +28,12 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useBranch } from '../context/BranchContext';
 import { Enquiry, EnquiryMemberKYC } from '../types';
 
 export const LoanEnquiries: React.FC = () => {
   const { user } = useAuth();
+  const { selectedBranchId } = useBranch();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -49,6 +51,34 @@ export const LoanEnquiries: React.FC = () => {
   const [memberSuccessMsg, setMemberSuccessMsg] = useState('');
   const [savingMemberIndex, setSavingMemberIndex] = useState<number | null>(null);
   const [expandedEnquiryKycId, setExpandedEnquiryKycId] = useState<string | null>(null);
+
+  // Customer search inside KYC modal for instant member auto-fill
+  const [memberSearchTerm, setMemberSearchTerm] = useState('');
+  const [isMemberSearchOpen, setIsMemberSearchOpen] = useState(false);
+
+  // Pre-load customer directory for quick KYC auto-fill
+  const { data: customersData } = useQuery({
+    queryKey: ['customersList', selectedBranchId],
+    queryFn: () => api.getCustomers({ branchId: selectedBranchId, limit: 1000 }),
+    enabled: !!kycModalEnquiry,
+    staleTime: 5 * 60 * 1000
+  });
+  const allCustomers = customersData?.customers || [];
+
+  const filteredExistingCustomers = React.useMemo(() => {
+    if (!memberSearchTerm.trim()) return [];
+    const term = memberSearchTerm.toLowerCase().trim();
+    return allCustomers.filter((c: any) =>
+      (c.name && c.name.toLowerCase().includes(term)) ||
+      (c.customerId && c.customerId.toLowerCase().includes(term)) ||
+      (c.phone && c.phone.includes(term)) ||
+      (c.area && c.area.toLowerCase().includes(term)) ||
+      (c.aadharNumber && c.aadharNumber.includes(term)) ||
+      (c.smartCardNumber && c.smartCardNumber.toLowerCase().includes(term)) ||
+      (c.voterIdNumber && c.voterIdNumber.toLowerCase().includes(term)) ||
+      (c.panNumber && c.panNumber.toLowerCase().includes(term))
+    ).slice(0, 10);
+  }, [allCustomers, memberSearchTerm]);
 
   // New enquiry form state
   const [formData, setFormData] = useState({
@@ -1103,7 +1133,11 @@ export const LoanEnquiries: React.FC = () => {
                     <button
                       key={idx}
                       type="button"
-                      onClick={() => setActiveMemberTab(idx)}
+                      onClick={() => {
+                        setActiveMemberTab(idx);
+                        setMemberSearchTerm('');
+                        setIsMemberSearchOpen(false);
+                      }}
                       className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0 ${
                         isActive
                           ? 'bg-[#251b14] text-amber-300 font-bold border border-amber-800/60 shadow-xs'
@@ -1152,6 +1186,107 @@ export const LoanEnquiries: React.FC = () => {
                           <span>Remove</span>
                         </button>
                       )}
+                    </div>
+
+                    {/* Search Existing Customer Box */}
+                    <div>
+                      <label className="block text-[11px] font-bold text-stone-700 uppercase tracking-wider mb-1 flex items-center justify-between">
+                        <span className="flex items-center gap-1.5">
+                          <Search className="w-3.5 h-3.5 text-stone-500" />
+                          <span>Search Existing Customer (Auto-Fill Member #{activeMemberTab + 1})</span>
+                        </span>
+                        <span className="text-[10px] font-semibold text-stone-500">
+                          {allCustomers.length} Borrowers in Master Directory
+                        </span>
+                      </label>
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          placeholder="Search existing customer by Name, Mobile, Aadhaar, Smart Card, Voter ID, or ID..."
+                          value={memberSearchTerm}
+                          onChange={(e) => {
+                            setMemberSearchTerm(e.target.value);
+                            setIsMemberSearchOpen(true);
+                          }}
+                          onFocus={() => setIsMemberSearchOpen(true)}
+                          className="w-full bg-white border border-[#ded3be] rounded-xl pl-9 pr-8 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-amber-600 font-medium"
+                        />
+                        {memberSearchTerm && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMemberSearchTerm('');
+                              setIsMemberSearchOpen(false);
+                            }}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 p-0.5 cursor-pointer text-sm font-bold"
+                            title="Clear search"
+                          >
+                            &times;
+                          </button>
+                        )}
+
+                        {isMemberSearchOpen && memberSearchTerm.trim() && (
+                          <div className="absolute left-0 right-0 top-full mt-1.5 bg-white border border-[#ded3be] rounded-xl shadow-xl z-50 max-h-64 overflow-y-auto divide-y divide-stone-100">
+                            {filteredExistingCustomers.length > 0 ? (
+                              filteredExistingCustomers.map((c: any) => (
+                                <div
+                                  key={c._id}
+                                  onClick={() => {
+                                    updateCurrentMember('memberName', c.name || '');
+                                    updateCurrentMember('spouseName', c.spouseName || '');
+                                    updateCurrentMember('phone', c.phone || '');
+                                    updateCurrentMember('nomineeName', c.nomineeName || '');
+                                    updateCurrentMember('nomineeRelationship', c.nomineeRelationship || 'Spouse');
+                                    updateCurrentMember('smartCardNumber', c.smartCardNumber || '');
+                                    updateCurrentMember('aadharNumber', c.aadharNumber || '');
+                                    updateCurrentMember('voterIdNumber', c.voterIdNumber || '');
+                                    updateCurrentMember('panNumber', c.panNumber || '');
+                                    setMemberSearchTerm('');
+                                    setIsMemberSearchOpen(false);
+                                  }}
+                                  className="p-3 hover:bg-amber-50/80 transition flex items-center justify-between cursor-pointer group"
+                                >
+                                  <div className="space-y-1">
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-black text-stone-900 text-xs group-hover:text-amber-900">
+                                        {c.name}
+                                      </span>
+                                      <span className="font-mono text-[10px] font-bold text-amber-900 bg-amber-100 px-1.5 py-0.2 rounded border border-amber-300">
+                                        {c.customerId}
+                                      </span>
+                                      {c.area && (
+                                        <span className="text-[10px] font-bold text-stone-500 bg-stone-100 px-1.5 py-0.2 rounded">
+                                          📍 {c.area}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-stone-600 flex flex-wrap gap-2.5 font-medium">
+                                      <span>📞 {c.phone || 'No phone'}</span>
+                                      {c.spouseName && <span>💍 Spouse: {c.spouseName}</span>}
+                                      {c.aadharNumber && <span>🆔 Aadhaar: {c.aadharNumber}</span>}
+                                      {c.smartCardNumber && <span>💳 Smart: {c.smartCardNumber}</span>}
+                                    </div>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    className="shrink-0 px-3 py-1.5 bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 hover:from-amber-500 hover:to-yellow-500 font-bold text-[11px] rounded-lg shadow-2xs transition flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <span>Select & Fill</span>
+                                    <span>➔</span>
+                                  </button>
+                                </div>
+                              ))
+                            ) : (
+                              <div className="p-4 text-center space-y-1">
+                                <p className="text-xs font-bold text-stone-700">No matching customer found for "{memberSearchTerm}"</p>
+                                <p className="text-[10px] text-stone-500">You can type this member's details manually below to record a new borrower.</p>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     {/* Member & Spouse Details */}

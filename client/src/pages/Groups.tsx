@@ -11,7 +11,7 @@ const WEEKDAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY',
 export const Groups: React.FC = () => {
   const { user, isStaff, isManager, isAdmin } = useAuth();
   const isManagerOrAdmin = isAdmin || isManager;
-  const { selectedBranchId } = useBranch();
+  const { selectedBranchId, selectedBranch } = useBranch();
   const queryClient = useQueryClient();
   const [selectedDay, setSelectedDay] = useState('ALL');
   const [search, setSearch] = useState('');
@@ -272,7 +272,7 @@ export const Groups: React.FC = () => {
                     title={g.cycle === 1 ? 'Cycle 1: Initial loan round' : `Cycle ${g.cycle}: Renewal loan round after successfully clearing previous cycle`}
                     className="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs inline-flex items-center gap-1.5"
                   >
-                    <span>Group #{g.groupCode}</span>
+                    <span>ATH-{(g.branchId?.code || selectedBranch?.code || 'PL').toUpperCase()}-GRP-{String(g.groupCode).padStart(3, '0')}</span>
                     <span className="text-amber-500/80">•</span>
                     <span className="text-amber-200">
                       {g.cycle === 1 ? 'Cycle 1 (Fresh)' : g.cycle === 2 ? 'Cycle 2 (Renewal)' : `Cycle ${g.cycle}`}

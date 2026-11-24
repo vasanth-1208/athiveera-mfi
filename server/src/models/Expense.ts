@@ -1,6 +1,7 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
 export interface IExpense extends Document {
+  voucherNumber: string;
   branchId: mongoose.Types.ObjectId;
   expenseDate: Date;
   category: string;
@@ -20,6 +21,7 @@ export interface IExpense extends Document {
 
 const ExpenseSchema: Schema = new Schema(
   {
+    voucherNumber: { type: String, default: '', trim: true },
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     expenseDate: { type: Date, default: Date.now },
     category: { type: String, required: true, trim: true },
@@ -39,5 +41,6 @@ const ExpenseSchema: Schema = new Schema(
 
 ExpenseSchema.index({ branchId: 1, expenseDate: 1 });
 ExpenseSchema.index({ category: 1 });
+ExpenseSchema.index({ voucherNumber: 1 });
 
 export const Expense = mongoose.model<IExpense>('Expense', ExpenseSchema);

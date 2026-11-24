@@ -27,40 +27,23 @@ export function isPwa(): boolean {
 
 export const authStorage = {
   /**
-   * Retrieves the current auth token:
-   * - In installed PWA: reads from localStorage (persistent for 3 days) or sessionStorage.
-   * - In Web Browsers (both desktop & mobile): reads from sessionStorage (wiped on tab close).
+   * Retrieves the current auth token from localStorage or sessionStorage.
+   * Ensures auth persistence across multiple browser tabs (target="_blank" redirects).
    */
   getToken(): string | null {
     try {
-      if (isPwa()) {
-        return localStorage.getItem('athiveera_token') || sessionStorage.getItem('athiveera_token');
-      }
-      // For all web browsers: only check sessionStorage.
-      // If any old token remains in localStorage from an old version, ignore and clear it so tab close works.
-      const sessionToken = sessionStorage.getItem('athiveera_token');
-      if (!sessionToken && localStorage.getItem('athiveera_token')) {
-        // Lingering legacy local storage on browser - purge it
-        localStorage.removeItem('athiveera_token');
-        localStorage.removeItem('athiveera_user');
-      }
-      return sessionToken;
+      return localStorage.getItem('athiveera_token') || sessionStorage.getItem('athiveera_token');
     } catch {
       return null;
     }
   },
 
   /**
-   * Retrieves the cached user object:
-   * - In installed PWA: reads from localStorage or sessionStorage.
-   * - In Web Browsers: reads only from sessionStorage.
+   * Retrieves the cached user object from localStorage or sessionStorage.
    */
   getUser(): User | null {
     try {
-      const raw = isPwa()
-        ? (localStorage.getItem('athiveera_user') || sessionStorage.getItem('athiveera_user'))
-        : sessionStorage.getItem('athiveera_user');
-
+      const raw = localStorage.getItem('athiveera_user') || sessionStorage.getItem('athiveera_user');
       if (!raw) return null;
       return JSON.parse(raw);
     } catch {
@@ -69,30 +52,16 @@ export const authStorage = {
   },
 
   /**
-   * Saves authentication session:
-   * - PWA App: Saved in localStorage (persists across app closes, restarts, and reboots for 3 days).
-   * - Web Browsers (Desktop & Mobile): Saved ONLY in sessionStorage.
-   *   Closing the tab/window instantly destroys the session.
+   * Saves authentication session to both localStorage and sessionStorage.
+   * Guarantees that opening links in new tabs keeps the user authenticated.
    */
   saveAuth(token: string, user: User, isPwaClient?: boolean) {
-    const isApp = isPwaClient !== undefined ? isPwaClient : isPwa();
     const userStr = JSON.stringify(user);
-
     try {
-      if (isApp) {
-        // PWA App: Persistent 3-day storage
-        localStorage.setItem('athiveera_token', token);
-        localStorage.setItem('athiveera_user', userStr);
-        sessionStorage.setItem('athiveera_token', token);
-        sessionStorage.setItem('athiveera_user', userStr);
-      } else {
-        // Web Browser: Tab-scoped storage only (auto-logout on tab close)
-        sessionStorage.setItem('athiveera_token', token);
-        sessionStorage.setItem('athiveera_user', userStr);
-        // Ensure localStorage has no token so browser cannot stay logged in across tab close
-        localStorage.removeItem('athiveera_token');
-        localStorage.removeItem('athiveera_user');
-      }
+      localStorage.setItem('athiveera_token', token);
+      localStorage.setItem('athiveera_user', userStr);
+      sessionStorage.setItem('athiveera_token', token);
+      sessionStorage.setItem('athiveera_user', userStr);
     } catch (e) {
       console.warn('Unable to persist auth state to browser storage', e);
     }
@@ -104,19 +73,15 @@ export const authStorage = {
   updateUser(user: User) {
     const userStr = JSON.stringify(user);
     try {
-      if (sessionStorage.getItem('athiveera_token')) {
-        sessionStorage.setItem('athiveera_user', userStr);
-      }
-      if (isPwa() && localStorage.getItem('athiveera_token')) {
-        localStorage.setItem('athiveera_user', userStr);
-      }
+      localStorage.setItem('athiveera_user', userStr);
+      sessionStorage.setItem('athiveera_user', userStr);
     } catch (e) {
       console.warn('Unable to update user in storage', e);
     }
   },
 
   /**
-   * Completely purges auth credentials from all storage engines.
+   * Completely purges auth credentials from all storage engines on logout.
    */
   clearAuth() {
     try {

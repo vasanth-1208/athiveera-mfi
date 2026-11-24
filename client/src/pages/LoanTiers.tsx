@@ -564,9 +564,9 @@ export const LoanTiers: React.FC = () => {
                     type="text"
                     value={formData.code}
                     onChange={e => setFormData({ ...formData, code: e.target.value.toUpperCase() })}
-                    disabled={Boolean(editingTierId)}
                     required
-                    className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-mono font-bold text-stone-800 disabled:bg-stone-100"
+                    placeholder="e.g. TIER_30K_40W_BIZ"
+                    className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-mono font-bold text-stone-800 focus:outline-none focus:border-amber-600"
                   />
                 </div>
 

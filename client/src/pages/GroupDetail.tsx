@@ -171,7 +171,7 @@ export const GroupDetail: React.FC = () => {
         <div className="space-y-2">
           <div className="flex items-center gap-3">
             <span className="font-mono text-xs font-bold px-2.5 py-1 rounded-lg bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs">
-              Group #{group.groupCode} &bull; Cycle {group.cycle} {group.cycle === 1 ? '(Fresh)' : '(Renewal)'}
+              ATH-{(group.branchId?.code || 'PL').toUpperCase()}-GRP-{String(group.groupCode).padStart(3, '0')} &bull; Cycle {group.cycle} {group.cycle === 1 ? '(Fresh)' : '(Renewal)'}
             </span>
             <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
               group.status === 'LIVE' 

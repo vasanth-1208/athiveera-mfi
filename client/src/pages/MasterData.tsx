@@ -396,7 +396,7 @@ const InlineDateCell: React.FC<InlineDateCellProps> = ({
 // ==============================================================
 
 export const MasterData: React.FC = () => {
-  const { isAdmin } = useAuth();
+  const { isAdmin, isManager } = useAuth();
   const { selectedBranchId } = useBranch();
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<MasterTab>('GROUPS');
@@ -727,8 +727,8 @@ export const MasterData: React.FC = () => {
           </p>
         </div>
 
-        {/* Global Admin Tools */}
-        {isAdmin && (
+        {/* Global Admin & Manager Tools */}
+        {(isAdmin || isManager) && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => {

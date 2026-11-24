@@ -120,6 +120,7 @@ router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Requ
   try {
     const { id } = req.params;
     const {
+      code,
       name,
       category,
       frequency,
@@ -134,6 +135,18 @@ router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Requ
     if (!tier) {
       res.status(404).json({ success: false, message: 'Loan tier not found' });
       return;
+    }
+
+    if (code && code.trim()) {
+      const cleanCode = code.trim().toUpperCase();
+      if (cleanCode !== tier.code) {
+        const existingWithCode = await LoanTier.findOne({ code: cleanCode, _id: { $ne: id } });
+        if (existingWithCode) {
+          res.status(400).json({ success: false, message: `A loan tier with code '${cleanCode}' already exists.` });
+          return;
+        }
+        tier.code = cleanCode;
+      }
     }
 
     if (name) tier.name = name.trim();
