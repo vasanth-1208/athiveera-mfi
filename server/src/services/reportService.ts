@@ -19,6 +19,31 @@ const DISBURSED_LOAN_STATUSES = ['ACTIVE', 'OVERDUE', 'CLOSED', 'SETTLED', 'BAD_
 const WEEKDAYS_MON_SUN = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
 const DAY_NAMES_UTC = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
 
+const PNL_CACHE_TTL_MS = 45 * 1000;
+const pnlReportCache = new Map<string, { data: any; expiresAt: number }>();
+const pnlInFlight = new Map<string, Promise<any>>();
+
+function getLoanIdsNeedingInstallments(payments: any[]): string[] {
+  const needed = new Set<string>();
+  for (const p of payments) {
+    if (!p.loanId) continue;
+    if (!p.allocations || p.allocations.length === 0) {
+      needed.add(String(p.loanId));
+      continue;
+    }
+    for (const a of p.allocations) {
+      const tot = a.amount || (a.principalPortion || 0) + (a.interestPortion || 0) + (a.savingsPortion || 0);
+      if (tot <= 0) continue;
+      const portSum = (a.principalPortion || 0) + (a.interestPortion || 0) + (a.savingsPortion || 0);
+      if (!(portSum === tot && portSum > 0)) {
+        needed.add(String(p.loanId));
+        break;
+      }
+    }
+  }
+  return Array.from(needed);
+}
+
 async function runScopedByTenant<T>(
   branchId: any,
   fn: (scopedBranchId: any) => Promise<T>,
@@ -1285,88 +1310,115 @@ export class ReportService {
   }
 
   // 5. Profit & Loss Shared Data Compiler & Excel Generators
-  public static async compileProfitLossData(filter: ReportFilter) {
-    if (filter.branchId) {
-      return withTenant(String(filter.branchId), () => this._compileProfitLossForTenant(filter));
+  public static async compileProfitLossData(filter: ReportFilter & { forceRefresh?: boolean }) {
+    const useCache = process.env.NODE_ENV !== 'test' && !filter.forceRefresh;
+    const cacheKey = `${filter.branchId || 'ALL'}|${filter.startDate || 'ALL'}|${filter.endDate || 'ALL'}`;
+    const now = Date.now();
+    if (useCache) {
+      const cached = pnlReportCache.get(cacheKey);
+      if (cached && cached.expiresAt > now) {
+        return cached.data;
+      }
+      const existingInFlight = pnlInFlight.get(cacheKey);
+      if (existingInFlight) {
+        return existingInFlight;
+      }
     }
-    const [plData, mdData] = await Promise.all([
-      withTenant('PL', () => this._compileProfitLossForTenant(filter)),
-      withTenant('MD', () => this._compileProfitLossForTenant(filter))
-    ]);
 
-    const totalRevenue = (plData.summary.revenue.totalRevenue || 0) + (mdData.summary.revenue.totalRevenue || 0);
-    const totalExpenses = (plData.summary.expenses.totalExpenses || 0) + (mdData.summary.expenses.totalExpenses || 0);
-    const badDebtLoss = (plData.summary.badDebtLoss || 0) + (mdData.summary.badDebtLoss || 0);
-    const badDebtCount = (plData.summary.badDebtCount || 0) + (mdData.summary.badDebtCount || 0);
-    const netProfit = totalRevenue - totalExpenses;
-    const netProfitAfterBadDebt = netProfit - badDebtLoss;
-    const profitMargin = totalRevenue > 0 ? Math.round((netProfit / totalRevenue) * 100) : 0;
+    const computePromise = (async () => {
+      let result: any;
+      if (filter.branchId) {
+        result = await withTenant(String(filter.branchId), () => this._compileProfitLossForTenant(filter));
+      } else {
+        const [plData, mdData] = await Promise.all([
+          withTenant('PL', () => this._compileProfitLossForTenant(filter)),
+          withTenant('MD', () => this._compileProfitLossForTenant(filter))
+        ]);
 
-    const mergedPnlRows = [...plData.pnlRows, ...mdData.pnlRows].sort((a: any, b: any) => {
-      const gComp = (a.groupName || '').localeCompare(b.groupName || '');
-      if (gComp !== 0) return gComp;
-      if (a.customerName.includes('HEAD') && !b.customerName.includes('HEAD')) return -1;
-      if (!a.customerName.includes('HEAD') && b.customerName.includes('HEAD')) return 1;
-      return a.sNo - b.sNo;
-    });
-    mergedPnlRows.forEach((r: any, idx: number) => { r.sNo = idx + 1; });
+        const totalRevenue = (plData.summary.revenue.totalRevenue || 0) + (mdData.summary.revenue.totalRevenue || 0);
+        const totalExpenses = (plData.summary.expenses.totalExpenses || 0) + (mdData.summary.expenses.totalExpenses || 0);
+        const badDebtLoss = (plData.summary.badDebtLoss || 0) + (mdData.summary.badDebtLoss || 0);
+        const badDebtCount = (plData.summary.badDebtCount || 0) + (mdData.summary.badDebtCount || 0);
+        const netProfit = totalRevenue - totalExpenses;
+        const netProfitAfterBadDebt = netProfit - badDebtLoss;
+        const profitMargin = totalRevenue > 0 ? Math.round((netProfit / totalRevenue) * 100) : 0;
 
-    const mergedExpenseRows = [...plData.expenseRows, ...mdData.expenseRows].sort(
-      (a: any, b: any) => (a.expenseDateRaw || 0) - (b.expenseDateRaw || 0)
-    );
-    mergedExpenseRows.forEach((e: any, idx: number) => { e.sNo = idx + 1; });
+        const mergedPnlRows = [...plData.pnlRows, ...mdData.pnlRows].sort((a: any, b: any) => {
+          const gComp = (a.groupName || '').localeCompare(b.groupName || '');
+          if (gComp !== 0) return gComp;
+          if (a.customerName.includes('HEAD') && !b.customerName.includes('HEAD')) return -1;
+          if (!a.customerName.includes('HEAD') && b.customerName.includes('HEAD')) return 1;
+          return a.sNo - b.sNo;
+        });
+        mergedPnlRows.forEach((r: any, idx: number) => { r.sNo = idx + 1; });
 
-    return {
-      branchName: 'All Branches (Consolidated)',
-      periodLabel: plData.periodLabel,
-      maxWeeks: Math.max(plData.maxWeeks || 0, mdData.maxWeeks || 0),
-      weekMode: plData.weekMode,
-      weekRanges: plData.weekRanges,
-      summary: {
-        revenue: {
-          docCharges: (plData.summary.revenue.docCharges || 0) + (mdData.summary.revenue.docCharges || 0),
-          interestEarned: (plData.summary.revenue.interestEarned || 0) + (mdData.summary.revenue.interestEarned || 0),
-          totalRevenue
-        },
-        expenses: {
-          fuel: (plData.summary.expenses.fuel || 0) + (mdData.summary.expenses.fuel || 0),
-          rent: (plData.summary.expenses.rent || 0) + (mdData.summary.expenses.rent || 0),
-          salaries: (plData.summary.expenses.salaries || 0) + (mdData.summary.expenses.salaries || 0),
-          general: (plData.summary.expenses.general || 0) + (mdData.summary.expenses.general || 0),
-          totalExpenses
-        },
-        badDebtCount,
-        badDebtLoss,
-        netProfit,
-        netProfitAfterBadDebt,
-        profitMargin
-      },
-      totals: {
-        totalPrinDisbursed: (plData.totals.totalPrinDisbursed || 0) + (mdData.totals.totalPrinDisbursed || 0),
-        totalPortfolioPrincipal: (plData.totals.totalPortfolioPrincipal || 0) + (mdData.totals.totalPortfolioPrincipal || 0),
-        disbursedInPeriodCount: (plData.totals.disbursedInPeriodCount || 0) + (mdData.totals.disbursedInPeriodCount || 0),
-        totalExpected: (plData.totals.totalExpected || 0) + (mdData.totals.totalExpected || 0),
-        totalPrincipalCollected: (plData.totals.totalPrincipalCollected || 0) + (mdData.totals.totalPrincipalCollected || 0),
-        totalInterestCollected: (plData.totals.totalInterestCollected || 0) + (mdData.totals.totalInterestCollected || 0),
-        totalSavingsCollected: (plData.totals.totalSavingsCollected || 0) + (mdData.totals.totalSavingsCollected || 0),
-        totalRepaymentsCollected: (plData.totals.totalRepaymentsCollected || 0) + (mdData.totals.totalRepaymentsCollected || 0),
-        totalDocCharges: (plData.totals.totalDocCharges || 0) + (mdData.totals.totalDocCharges || 0),
-        totalLoansCount: mergedPnlRows.length
-      },
-      pnlRows: mergedPnlRows,
-      expenseRows: mergedExpenseRows
-    };
+        const mergedExpenseRows = [...plData.expenseRows, ...mdData.expenseRows].sort(
+          (a: any, b: any) => (a.expenseDateRaw || 0) - (b.expenseDateRaw || 0)
+        );
+        mergedExpenseRows.forEach((e: any, idx: number) => { e.sNo = idx + 1; });
+
+        result = {
+          branchName: 'All Branches (Consolidated)',
+          periodLabel: plData.periodLabel,
+          maxWeeks: Math.max(plData.maxWeeks || 0, mdData.maxWeeks || 0),
+          weekMode: plData.weekMode,
+          weekRanges: plData.weekRanges,
+          summary: {
+            revenue: {
+              docCharges: (plData.summary.revenue.docCharges || 0) + (mdData.summary.revenue.docCharges || 0),
+              interestEarned: (plData.summary.revenue.interestEarned || 0) + (mdData.summary.revenue.interestEarned || 0),
+              totalRevenue
+            },
+            expenses: {
+              fuel: (plData.summary.expenses.fuel || 0) + (mdData.summary.expenses.fuel || 0),
+              rent: (plData.summary.expenses.rent || 0) + (mdData.summary.expenses.rent || 0),
+              salaries: (plData.summary.expenses.salaries || 0) + (mdData.summary.expenses.salaries || 0),
+              general: (plData.summary.expenses.general || 0) + (mdData.summary.expenses.general || 0),
+              totalExpenses
+            },
+            badDebtCount,
+            badDebtLoss,
+            netProfit,
+            netProfitAfterBadDebt,
+            profitMargin
+          },
+          totals: {
+            totalPrinDisbursed: (plData.totals.totalPrinDisbursed || 0) + (mdData.totals.totalPrinDisbursed || 0),
+            totalPortfolioPrincipal: (plData.totals.totalPortfolioPrincipal || 0) + (mdData.totals.totalPortfolioPrincipal || 0),
+            disbursedInPeriodCount: (plData.totals.disbursedInPeriodCount || 0) + (mdData.totals.disbursedInPeriodCount || 0),
+            totalExpected: (plData.totals.totalExpected || 0) + (mdData.totals.totalExpected || 0),
+            totalPrincipalCollected: (plData.totals.totalPrincipalCollected || 0) + (mdData.totals.totalPrincipalCollected || 0),
+            totalInterestCollected: (plData.totals.totalInterestCollected || 0) + (mdData.totals.totalInterestCollected || 0),
+            totalSavingsCollected: (plData.totals.totalSavingsCollected || 0) + (mdData.totals.totalSavingsCollected || 0),
+            totalRepaymentsCollected: (plData.totals.totalRepaymentsCollected || 0) + (mdData.totals.totalRepaymentsCollected || 0),
+            totalDocCharges: (plData.totals.totalDocCharges || 0) + (mdData.totals.totalDocCharges || 0),
+            totalLoansCount: mergedPnlRows.length
+          },
+          pnlRows: mergedPnlRows,
+          expenseRows: mergedExpenseRows
+        };
+      }
+
+      if (useCache) {
+        pnlReportCache.set(cacheKey, { data: result, expiresAt: Date.now() + PNL_CACHE_TTL_MS });
+      }
+      return result;
+    })();
+
+    if (useCache) {
+      pnlInFlight.set(cacheKey, computePromise);
+      try {
+        return await computePromise;
+      } finally {
+        pnlInFlight.delete(cacheKey);
+      }
+    }
+    return computePromise;
   }
 
   private static async _compileProfitLossForTenant(filter: ReportFilter) {
     const baseQuery: any = {};
     if (filter.branchId) baseQuery.branchId = filter.branchId;
-
-    let branchName = 'All Branches (Consolidated)';
-    if (filter.branchId) {
-      const b = await Branch.findById(filter.branchId).select('name code').lean();
-      if (b) branchName = b.name;
-    }
 
     let s: Date | null = null;
     let e: Date | null = null;
@@ -1380,40 +1432,80 @@ export class ReportService {
       periodLabel = `${startBounds.dateKey} to ${endBounds.dateKey}`;
     }
 
+    const loanSelect = '_id loanNumber branchId customerId groupId disbursedDate status principal interestAmount savingsAmount docCharges totalPayable totalPaid tenureWeeks groupNo';
+    const paymentSelect = '_id loanId paymentDate amount allocations receiptNumber remarks';
+    const expenseSelect = '_id expenseDate category travelKM amount description staffName paymentMethod branchId';
+    const instSelect = 'loanId installmentNumber expectedAmount allocatedPrincipal allocatedInterest allocatedSavings';
+
     const loanQuery: any = { ...baseQuery, status: { $in: DISBURSED_LOAN_STATUSES } };
     const paymentQuery: any = { ...baseQuery, isReversed: false };
     const expenseQuery: any = { ...baseQuery, status: 'APPROVED' };
+
+    const branchPromise = filter.branchId
+      ? Branch.findById(filter.branchId).select('name code').lean()
+      : Promise.resolve(null);
+
+    let branchDoc: any;
+    let loans: any[];
+    let payments: any[];
+    let expenses: any[];
+    let loanInstallments: any[];
 
     if (s && e) {
       paymentQuery.paymentDate = { $gte: s, $lte: e };
       expenseQuery.expenseDate = { $gte: s, $lte: e };
 
-      // Query loans with activity in this date range (either disbursed or having collections)
-      const paidLoanIds = await Payment.distinct('loanId', paymentQuery);
-      loanQuery.$or = [
-        { _id: { $in: paidLoanIds } },
-        { disbursedDate: { $gte: s, $lte: e } }
-      ];
+      [branchDoc, payments, expenses] = await Promise.all([
+        branchPromise,
+        Payment.find(paymentQuery).select(paymentSelect).sort({ paymentDate: 1, _id: 1 }).lean(),
+        Expense.find(expenseQuery).select(expenseSelect).populate('branchId', 'name').sort({ expenseDate: 1 }).lean()
+      ]);
+
+      const paidLoanIds = Array.from(new Set(payments.map((p: any) => p.loanId).filter(Boolean)));
+      if (paidLoanIds.length > 0) {
+        loanQuery.$or = [
+          { _id: { $in: paidLoanIds } },
+          { disbursedDate: { $gte: s, $lte: e } }
+        ];
+      } else {
+        loanQuery.disbursedDate = { $gte: s, $lte: e };
+      }
+
+      const needingInstIds = getLoanIdsNeedingInstallments(payments);
+      [loans, loanInstallments] = await Promise.all([
+        Loan.find(loanQuery)
+          .select(loanSelect)
+          .populate('customerId', 'name')
+          .populate('groupId', 'name collectionDay groupCode headCustomerId headName')
+          .populate('branchId', 'name')
+          .sort({ disbursedDate: 1 })
+          .lean(),
+        needingInstIds.length > 0
+          ? Installment.find({ loanId: { $in: needingInstIds } }).select(instSelect).lean()
+          : Promise.resolve([])
+      ]);
+    } else {
+      [branchDoc, loans, payments, expenses] = await Promise.all([
+        branchPromise,
+        Loan.find(loanQuery)
+          .select(loanSelect)
+          .populate('customerId', 'name')
+          .populate('groupId', 'name collectionDay groupCode headCustomerId headName')
+          .populate('branchId', 'name')
+          .sort({ disbursedDate: 1 })
+          .lean(),
+        Payment.find(paymentQuery).select(paymentSelect).sort({ paymentDate: 1, _id: 1 }).lean(),
+        Expense.find(expenseQuery).select(expenseSelect).populate('branchId', 'name').sort({ expenseDate: 1 }).lean()
+      ]);
+
+      const loanIdSet = new Set(loans.map((l: any) => String(l._id)));
+      const needingInstIds = getLoanIdsNeedingInstallments(payments).filter(id => loanIdSet.has(id));
+      loanInstallments = needingInstIds.length > 0
+        ? await Installment.find({ loanId: { $in: needingInstIds } }).select(instSelect).lean()
+        : [];
     }
 
-    const [loans, payments, expenses] = await Promise.all([
-      Loan.find(loanQuery)
-        .populate('customerId', 'name phone area')
-        .populate('groupId', 'name collectionDay groupCode headCustomerId headName')
-        .populate('branchId', 'name')
-        .sort({ disbursedDate: 1 })
-        .lean(),
-      Payment.find(paymentQuery).sort({ paymentDate: 1, _id: 1 }).lean(),
-      Expense.find(expenseQuery).populate('branchId', 'name').sort({ expenseDate: 1 }).lean()
-    ]);
-
-    // Pre-fetch all installments for these loans to accurately populate weekly principal, interest, and savings
-    const loanIds = loans.map(l => l._id);
-    const loanInstallments = loanIds.length > 0
-      ? await Installment.find({ loanId: { $in: loanIds } })
-          .select('loanId installmentNumber expectedAmount allocatedPrincipal allocatedInterest allocatedSavings')
-          .lean()
-      : [];
+    const branchName = branchDoc?.name || 'All Branches (Consolidated)';
 
     const instById = new Map<string, any>();
     const instByLoanWeek = new Map<string, any>();
@@ -1962,7 +2054,7 @@ export class ReportService {
     expData.push(['S.NO', 'DATE', 'PARTICULARS', 'AMT', 'REMARKS']);
 
     let totExp = 0;
-    data.expenseRows.forEach((e, idx) => {
+    data.expenseRows.forEach((e: any, idx: number) => {
       expData.push([idx + 1, e.date, e.particulars, e.amount, e.remarks]);
       totExp += e.amount;
     });

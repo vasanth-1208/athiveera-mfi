@@ -229,7 +229,8 @@ router.get('/profit-loss', async (req: Request, res: Response) => {
     const data = await ReportService.compileProfitLossData({
       branchId,
       startDate,
-      endDate
+      endDate,
+      forceRefresh: req.headers['x-force-refresh'] === '1'
     });
 
     res.json({

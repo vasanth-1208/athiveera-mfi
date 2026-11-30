@@ -18,7 +18,7 @@ import {
   Layers,
   Loader2
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, API_BASE } from '../services/api';
 import { authStorage } from '../utils/authStorage';
 import { useBranch } from '../context/BranchContext';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
@@ -415,7 +415,7 @@ export const Cashbook: React.FC = () => {
       if (selectedBranchId) searchParams.append('branchId', selectedBranchId);
       if (selectedDate) searchParams.append('date', selectedDate);
 
-      const res = await fetch(`/api/cashbook/export?${searchParams.toString()}`, {
+      const res = await fetch(`${API_BASE}/cashbook/export?${searchParams.toString()}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
 

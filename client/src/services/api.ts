@@ -32,16 +32,23 @@ export function isOfflineOrNetworkError(err: any): boolean {
   );
 }
 
+const RENDER_BACKEND_API = 'https://athiveera-mfi-new.onrender.com/api';
+
 function getApiBase(): string {
   const envUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
-  // If not configured, or if mistakenly set to the frontend Netlify domain, use the /api proxy
-  if (!envUrl || envUrl.includes('netlify.app') || envUrl === '/api') {
-    return '/api';
+  // If explicitly configured to a real backend URL, use it
+  if (envUrl && !envUrl.includes('netlify.app') && envUrl !== '/api') {
+    return envUrl.endsWith('/api') ? envUrl : `${envUrl}/api`;
   }
-  return envUrl.endsWith('/api') ? envUrl : `${envUrl}/api`;
+  // On Netlify production, call Render directly to bypass Netlify's ~26s proxy 504 gateway timeout
+  // while local dev continues using Vite's /api loopback proxy.
+  if (typeof window !== 'undefined' && window.location.hostname.endsWith('netlify.app')) {
+    return RENDER_BACKEND_API;
+  }
+  return '/api';
 }
 
-const API_BASE = getApiBase();
+export const API_BASE = getApiBase();
 
 let forceRefreshDepth = 0;
 
@@ -82,20 +89,35 @@ export async function apiRequest<T = any>(
     headers['X-Branch-Id'] = selectedBranchId;
   }
 
-  let res: Response;
-  try {
-    res = await fetch(`${API_BASE}${endpoint}`, {
-      ...options,
-      headers
-    });
-  } catch {
-    throw new ApiError(
-      navigator.onLine
-        ? 'Network connection interrupted. Working offline or retrying shortly.'
-        : 'You are currently offline.',
-      undefined,
-      true
-    );
+  const method = (options.method || 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' ? 3 : 1;
+  let res!: Response;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      res = await fetch(`${API_BASE}${endpoint}`, {
+        ...options,
+        headers
+      });
+    } catch {
+      if (attempt < maxAttempts && navigator.onLine) {
+        await new Promise((r) => setTimeout(r, attempt * 2500));
+        continue;
+      }
+      throw new ApiError(
+        navigator.onLine
+          ? 'Network connection interrupted. Working offline or retrying shortly.'
+          : 'You are currently offline.',
+        undefined,
+        true
+      );
+    }
+
+    if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts && navigator.onLine) {
+      await new Promise((r) => setTimeout(r, attempt * 3000));
+      continue;
+    }
+    break;
   }
 
   if (res.status === 401) {

@@ -35,7 +35,10 @@ client/public/_redirects
 
 # Excel workbooks & source spreadsheets
 *.xlsx
+*.xls
 data/source_files/
+excel_files/
+mdkm_branch/
 
 # Operating System & IDE
 .DS_Store

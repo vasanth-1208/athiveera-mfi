@@ -164,9 +164,24 @@ router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), 
       }
     }
 
-    const { name, role, branchId, phone, active, password, allowedPages } = req.body;
+    const { username, name, role, branchId, phone, active, password, allowedPages } = req.body;
     const isSelf = String(existing._id) === String(req.user?.id || req.user?._id);
     const updates: any = {};
+    if (username !== undefined) {
+      const cleanUsername = String(username || '').trim().toLowerCase();
+      if (!cleanUsername || /\s/.test(cleanUsername)) {
+        res.status(400).json({ success: false, message: 'Valid username without spaces is required' });
+        return;
+      }
+      if (cleanUsername !== existing.username) {
+        const duplicate = await User.exists({ username: cleanUsername, _id: { $ne: existing._id } });
+        if (duplicate) {
+          res.status(400).json({ success: false, message: 'Username already in use' });
+          return;
+        }
+        updates.username = cleanUsername;
+      }
+    }
     if (name) updates.name = String(name).trim();
     const effectiveRole = (role && req.user?.role === 'MAIN_ADMIN') ? role : existing.role;
     if (role && req.user?.role === 'MAIN_ADMIN') {

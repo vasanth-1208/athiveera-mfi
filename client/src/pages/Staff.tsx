@@ -68,6 +68,7 @@ export const Staff: React.FC = () => {
   // Edit / Reset Password Modal State
   const [editingUser, setEditingUser] = useState<any | null>(null);
   const [editForm, setEditForm] = useState({
+    username: '',
     name: '',
     role: 'COLLECTION_STAFF' as 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF',
     branchId: '',
@@ -141,6 +142,7 @@ export const Staff: React.FC = () => {
   const handleOpenEdit = (user: any) => {
     setEditingUser(user);
     setEditForm({
+      username: user.username || '',
       name: user.name || '',
       role: user.role || 'COLLECTION_STAFF',
       branchId: user.branchId ? (user.branchId._id || user.branchId) : '',
@@ -153,6 +155,11 @@ export const Staff: React.FC = () => {
   const handleEditSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
+    const cleanUsername = editForm.username.trim().toLowerCase();
+    if (!cleanUsername || /\s/.test(cleanUsername)) {
+      alert('Please enter a valid username without spaces.');
+      return;
+    }
     const effectiveRole = isAdmin ? editForm.role : editingUser.role;
     const effectiveBranchId = isAdmin ? (effectiveRole === 'MAIN_ADMIN' ? null : editForm.branchId) : (editingUser.branchId?._id || editingUser.branchId);
     if (isAdmin && effectiveRole !== 'MAIN_ADMIN' && !effectiveBranchId) {
@@ -160,6 +167,7 @@ export const Staff: React.FC = () => {
       return;
     }
     const payload: any = {
+      username: cleanUsername,
       name: editForm.name,
       role: effectiveRole,
       branchId: effectiveBranchId,
@@ -674,15 +682,28 @@ export const Staff: React.FC = () => {
             </h3>
 
             <form onSubmit={handleEditSubmit} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Full Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={editForm.name}
-                  onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 rounded-xl focus:outline-none focus:border-amber-500"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Full Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editForm.name}
+                    onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 rounded-xl focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Username *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editForm.username}
+                    onChange={(e) => setEditForm({ ...editForm, username: e.target.value.replace(/\s+/g, '').toLowerCase() })}
+                    placeholder="Enter login username"
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-amber-500 lowercase font-mono"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

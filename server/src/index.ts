@@ -25,7 +25,7 @@ import { tenantMiddleware } from './config/tenantContext';
 
 export const app = express();
 
-app.use(cors({ origin: ENV.CORS_ORIGIN, credentials: true }));
+app.use(cors({ origin: ENV.CORS_ORIGIN, credentials: true, maxAge: 86400 }));
 app.use(express.json());
 app.use((req, res, next) => {
   const acceptEnc = String(req.headers['accept-encoding'] || '');

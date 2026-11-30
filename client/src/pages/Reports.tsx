@@ -15,6 +15,7 @@ import {
   FolderTree, 
   Users, 
   Phone, 
+  Check,
   CheckCircle2, 
   Clock, 
   ArrowUpRight, 
@@ -28,7 +29,7 @@ import {
   ArrowUp,
   ArrowDown
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, API_BASE } from '../services/api';
 import { authStorage } from '../utils/authStorage';
 import { useBranch } from '../context/BranchContext';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
@@ -61,6 +62,78 @@ const tabToPath: Record<ReportTab, string> = {
   'MONTHLY': '/reports/monthly',
   'PENDING_EMI': '/reports/pending-emi',
   'PROFIT_LOSS': '/reports/profit-loss'
+};
+
+interface DateRangeConfirmBarProps {
+  startDate: string;
+  endDate: string;
+  fromLabel?: string;
+  toLabel?: string;
+  onApply: (from: string, to: string) => void;
+}
+
+const isIsoDateValid = (val: string) => /^\d{4}-\d{2}-\d{2}$/.test(val);
+
+const DateRangeConfirmBar: React.FC<DateRangeConfirmBarProps> = ({
+  startDate,
+  endDate,
+  fromLabel = 'From Date:',
+  toLabel = 'To Date:',
+  onApply
+}) => {
+  const [draftStart, setDraftStart] = useState(startDate);
+  const [draftEnd, setDraftEnd] = useState(endDate);
+
+  useEffect(() => {
+    setDraftStart(startDate);
+    setDraftEnd(endDate);
+  }, [startDate, endDate]);
+
+  const isDirty = draftStart !== startDate || draftEnd !== endDate;
+  const isValid = isIsoDateValid(draftStart) && isIsoDateValid(draftEnd) && draftStart <= draftEnd;
+
+  const commitIfValid = () => {
+    if (isDirty && isValid) {
+      onApply(draftStart, draftEnd);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-2 flex-wrap">
+      <span className="text-xs font-bold text-stone-700">{fromLabel}</span>
+      <input
+        type="date"
+        value={draftStart}
+        onChange={(e) => setDraftStart(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitIfValid(); } }}
+        className="px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
+      />
+      <span className="text-xs font-bold text-stone-700">{toLabel}</span>
+      <input
+        type="date"
+        value={draftEnd}
+        onChange={(e) => setDraftEnd(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitIfValid(); } }}
+        className="px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
+      />
+      {isDirty && (
+        <button
+          type="button"
+          onClick={commitIfValid}
+          disabled={!isValid}
+          title={isValid ? 'Apply date range' : 'Select valid From & To dates (From ≤ To)'}
+          aria-label="Apply date range"
+          className={`inline-flex items-center justify-center w-8 h-8 rounded-xl border transition shadow-xs ${
+            isValid
+              ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700 cursor-pointer'
+              : 'bg-stone-200 text-stone-400 border-stone-300 cursor-not-allowed'
+          }`}
+        >
+          <Check className="w-4 h-4 stroke-[2.5]" />
+        </button>
+      )}
+    </div>
+  );
 };
 
 export const Reports: React.FC = () => {
@@ -116,10 +189,14 @@ export const Reports: React.FC = () => {
   const [pendingStartDate, setPendingStartDate] = useState<string>(() => getFirstOfMonthLocalDateString());
   const [pendingEndDate, setPendingEndDate] = useState<string>(() => getLocalDateString());
 
-  // Profit & Loss Date Range State
-  const [plIsRangeMode, setPlIsRangeMode] = useState<boolean>(false);
-  const [plStartDate, setPlStartDate] = useState<string>(() => getFirstOfMonthLocalDateString());
-  const [plEndDate, setPlEndDate] = useState<string>(() => getLocalDateString());
+  // Profit & Loss Date Range State (nothing selected or fetched until user explicitly chooses)
+  const [plScopeMode, setPlScopeMode] = useState<'NONE' | 'ALL_TIME' | 'RANGE'>('NONE');
+  const [plStartDate, setPlStartDate] = useState<string>('');
+  const [plEndDate, setPlEndDate] = useState<string>('');
+  const plIsRangeMode = plScopeMode === 'RANGE';
+  const plQueryReady =
+    activeTab === 'PROFIT_LOSS' &&
+    (plScopeMode === 'ALL_TIME' || (plScopeMode === 'RANGE' && Boolean(plStartDate && plEndDate)));
 
   // Profit & Loss Interactive Views & Filters
   const [plViewMode, setPlViewMode] = useState<'REGISTER' | 'EXPENSES' | 'STATEMENT'>('REGISTER');
@@ -176,7 +253,7 @@ export const Reports: React.FC = () => {
         }
       }
 
-      const res = await fetch(`/api/reports/${endpoint}?${searchParams.toString()}`, {
+      const res = await fetch(`${API_BASE}/reports/${endpoint}?${searchParams.toString()}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
 
@@ -245,13 +322,13 @@ export const Reports: React.FC = () => {
   });
 
   const { data: plData, isLoading: isPlLoading } = useQuery({
-    queryKey: ['reportProfitLoss', selectedBranchId, plIsRangeMode ? `${plStartDate}_${plEndDate}` : 'all_time'],
+    queryKey: ['reportProfitLoss', selectedBranchId, plScopeMode, plIsRangeMode ? `${plStartDate}_${plEndDate}` : 'all_time'],
     queryFn: () => api.getProfitLossReport({
       branchId: selectedBranchId,
       startDate: plIsRangeMode ? plStartDate : undefined,
       endDate: plIsRangeMode ? plEndDate : undefined
     }),
-    enabled: activeTab === 'PROFIT_LOSS',
+    enabled: plQueryReady,
     staleTime: 60 * 1000
   });
 
@@ -397,22 +474,14 @@ export const Reports: React.FC = () => {
                   />
                 </div>
               ) : (
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-bold text-stone-700">From Date:</span>
-                  <input
-                    type="date"
-                    value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    className="px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
-                  />
-                  <span className="text-xs font-bold text-stone-700">To Date:</span>
-                  <input
-                    type="date"
-                    value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
-                    className="px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
-                  />
-                </div>
+                <DateRangeConfirmBar
+                  startDate={startDate}
+                  endDate={endDate}
+                  onApply={(from, to) => {
+                    setStartDate(from);
+                    setEndDate(to);
+                  }}
+                />
               )}
             </div>
 
@@ -1209,22 +1278,16 @@ export const Reports: React.FC = () => {
               </div>
 
               {pendingIsRangeMode && (
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-bold text-stone-700">From:</span>
-                  <input
-                    type="date"
-                    value={pendingStartDate}
-                    onChange={(e) => setPendingStartDate(e.target.value)}
-                    className="px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
-                  />
-                  <span className="text-xs font-bold text-stone-700">To:</span>
-                  <input
-                    type="date"
-                    value={pendingEndDate}
-                    onChange={(e) => setPendingEndDate(e.target.value)}
-                    className="px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
-                  />
-                </div>
+                <DateRangeConfirmBar
+                  startDate={pendingStartDate}
+                  endDate={pendingEndDate}
+                  fromLabel="From:"
+                  toLabel="To:"
+                  onApply={(from, to) => {
+                    setPendingStartDate(from);
+                    setPendingEndDate(to);
+                  }}
+                />
               )}
             </div>
 
@@ -1568,9 +1631,9 @@ export const Reports: React.FC = () => {
                 <div className="flex items-center bg-[#ece3d4] dark:bg-[#18120e] p-1 rounded-xl border border-[#ded3be] dark:border-[#442a1b]">
                   <button
                     type="button"
-                    onClick={() => { setPlIsRangeMode(false); setPnlPage(1); }}
+                    onClick={() => { setPlScopeMode('ALL_TIME'); setPnlPage(1); }}
                     className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                      !plIsRangeMode
+                      plScopeMode === 'ALL_TIME'
                         ? 'bg-[#251b14] dark:bg-amber-600/25 text-amber-300 dark:!text-amber-300 border border-transparent dark:border-amber-500/50 shadow-xs'
                         : 'text-stone-700 dark:!text-stone-300 hover:text-stone-900 dark:hover:!text-white'
                     }`}
@@ -1579,9 +1642,14 @@ export const Reports: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setPlIsRangeMode(true); setPnlPage(1); }}
+                    onClick={() => {
+                      setPlScopeMode('RANGE');
+                      setPlStartDate('');
+                      setPlEndDate('');
+                      setPnlPage(1);
+                    }}
                     className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                      plIsRangeMode
+                      plScopeMode === 'RANGE'
                         ? 'bg-[#251b14] dark:bg-amber-600/25 text-amber-300 dark:!text-amber-300 border border-transparent dark:border-amber-500/50 shadow-xs'
                         : 'text-stone-700 dark:!text-stone-300 hover:text-stone-900 dark:hover:!text-white'
                     }`}
@@ -1591,22 +1659,15 @@ export const Reports: React.FC = () => {
                 </div>
 
                 {plIsRangeMode && (
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs font-bold text-stone-700">From Date:</span>
-                    <input
-                      type="date"
-                      value={plStartDate}
-                      onChange={(e) => { setPlStartDate(e.target.value); setPnlPage(1); }}
-                      className="px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
-                    />
-                    <span className="text-xs font-bold text-stone-700">To Date:</span>
-                    <input
-                      type="date"
-                      value={plEndDate}
-                      onChange={(e) => { setPlEndDate(e.target.value); setPnlPage(1); }}
-                      className="px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
-                    />
-                  </div>
+                  <DateRangeConfirmBar
+                    startDate={plStartDate}
+                    endDate={plEndDate}
+                    onApply={(from, to) => {
+                      setPlStartDate(from);
+                      setPlEndDate(to);
+                      setPnlPage(1);
+                    }}
+                  />
                 )}
               </div>
 
@@ -1614,7 +1675,7 @@ export const Reports: React.FC = () => {
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   onClick={() => handleExport('profit-loss/export', plIsRangeMode ? { startDate: plStartDate, endDate: plEndDate } : {}, 'profit_loss_workbook')}
-                  disabled={exportLoading === 'profit-loss/export'}
+                  disabled={!plQueryReady || exportLoading === 'profit-loss/export'}
                   className="inline-flex items-center gap-2 px-4 py-2 bg-[#251b14] hover:bg-[#34271e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5 text-amber-400" />
@@ -1623,7 +1684,7 @@ export const Reports: React.FC = () => {
 
                 <button
                   onClick={() => handleExport('expenses/export', plIsRangeMode ? { startDate: plStartDate, endDate: plEndDate } : {}, 'expenses_register')}
-                  disabled={exportLoading === 'expenses/export'}
+                  disabled={!plQueryReady || exportLoading === 'expenses/export'}
                   className="inline-flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-[#2c1c12] hover:bg-[#faf6ee] dark:hover:bg-[#382419] text-stone-800 dark:!text-amber-200 border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
@@ -1631,6 +1692,23 @@ export const Reports: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {!plQueryReady ? (
+              <div className="glass-card p-10 rounded-2xl text-center space-y-2">
+                <Calendar className="w-8 h-8 text-amber-600 dark:text-amber-400 mx-auto opacity-80" />
+                <p className="text-sm font-black text-stone-900 dark:text-stone-100">
+                  {plScopeMode === 'NONE'
+                    ? 'Select All-Time or Date-to-Date Range above'
+                    : 'Enter From Date and To Date, then click ✓'}
+                </p>
+                <p className="text-xs text-stone-500 dark:text-stone-400">
+                  {plScopeMode === 'NONE'
+                    ? 'Profit & Loss data will load only after you choose an option.'
+                    : 'Both dates start empty (dd-mm-yyyy). Choose your dates and click the green tick to load.'}
+                </p>
+              </div>
+            ) : (
+            <>
 
             {/* P&L Top Cards */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -2419,6 +2497,8 @@ export const Reports: React.FC = () => {
                   </div>
                 </div>
               </div>
+            )}
+            </>
             )}
           </div>
         );
