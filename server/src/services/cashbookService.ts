@@ -40,25 +40,7 @@ export async function recordCashbookEntry(input: RecordCashbookEntryInput): Prom
     throw new Error(`Invalid cashbook entry type: ${type}`);
   }
 
-  // Create transaction entry scoped to the target branch cluster first
-  const savedTx = await withTenant(String(branchId), async () => {
-    const transaction = new CashTransaction({
-      branchId,
-      transactionDate,
-      type,
-      accountType,
-      category,
-      amount: numAmount,
-      vNo,
-      relatedEntityType,
-      relatedEntityId,
-      description,
-      createdById
-    });
-    return await transaction.save();
-  });
-
-  // Atomically update branch balance
+  // Atomically update branch balance first so we get the accurate runningBalance
   const delta = type === 'CREDIT' ? numAmount : -numAmount;
   const incField = accountType === 'CASH' ? 'cashBalance' : 'bankBalance';
   const branch = await Branch.findByIdAndUpdate(
@@ -70,7 +52,32 @@ export async function recordCashbookEntry(input: RecordCashbookEntryInput): Prom
     throw new Error(`Branch with ID ${branchId} not found`);
   }
 
-  return savedTx;
+  const runningBalance = accountType === 'CASH' ? (branch.cashBalance ?? 0) : (branch.bankBalance ?? 0);
+
+  // Create transaction entry scoped to the target branch cluster
+  try {
+    const savedTx = await withTenant(String(branchId), async () => {
+      const transaction = new CashTransaction({
+        branchId,
+        transactionDate,
+        type,
+        accountType,
+        category,
+        amount: numAmount,
+        vNo,
+        relatedEntityType,
+        relatedEntityId,
+        description,
+        runningBalance,
+        createdById
+      });
+      return await transaction.save();
+    });
+    return savedTx;
+  } catch (err) {
+    await Branch.findByIdAndUpdate(branchId, { $inc: { [incField]: -delta } }).catch(() => null);
+    throw err;
+  }
 }
 
 export async function recordBranchTransferTransactions(
