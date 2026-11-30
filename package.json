@@ -10,15 +10,10 @@
     "build:client": "npm --prefix client run build",
     "build": "npm run build:server && npm run build:client",
     "start": "npm --prefix server start",
-    "test": "npm --prefix server run test",
-    "migrate": "node server/dist/scripts/runMigration.js"
+    "test": "npm --prefix server run test"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "type": "commonjs",
-  "dependencies": {
-    "xlsx": "^0.18.5"
-  },
-  "devDependencies": {}
+  "type": "commonjs"
 }

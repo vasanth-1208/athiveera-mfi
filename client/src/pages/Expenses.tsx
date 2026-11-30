@@ -1,15 +1,31 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { TrendingDown, Plus, CheckCircle, Clock, Edit3, Trash2, X, ArrowUp, ArrowDown, ArrowUpDown, Calendar } from 'lucide-react';
+import { TrendingDown, Plus, CheckCircle, Clock, Edit3, Trash2, X, ArrowUp, ArrowDown, ArrowUpDown, Calendar, Search, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
+import { getLocalDateString } from '../utils/dateUtils';
+
+const GlassExpenseTableSkeleton: React.FC<{ columnsCount: number }> = ({ columnsCount }) => (
+  <>
+    {[...Array(6)].map((_, i) => (
+      <tr key={`exp-skel-${i}`} className="animate-pulse border-b border-[#ece3d4]/50">
+        {[...Array(columnsCount)].map((_, j) => (
+          <td key={`cell-${j}`} className="px-4 py-3">
+            <div className={`h-4 bg-stone-200/70 dark:bg-amber-900/20 rounded-md ${j === 0 ? 'w-20' : j === 1 ? 'w-16' : j === 5 ? 'w-14' : 'w-24'}`} />
+          </td>
+        ))}
+      </tr>
+    ))}
+  </>
+);
 
 export const Expenses: React.FC = () => {
-  const { selectedBranchId } = useBranch();
-  const { isAdmin, isManager } = useAuth();
-  const isManagerOrAdmin = isAdmin || isManager;
+  const { selectedBranchId, isReadOnlyBranch } = useBranch();
+  const { isAdmin, isBranchAdmin, isManager } = useAuth();
+  const canAct = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const canDelete = !isReadOnlyBranch && isAdmin;
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlDate = searchParams.get('date');
@@ -23,67 +39,75 @@ export const Expenses: React.FC = () => {
 
   const [isModalOpen, setIsModalOpen] = useState(false);
 
-  // Category management
-  const DEFAULT_CATEGORIES = [
-    'OFFICE EXPENSES',
-    'STAFF WELFARE EXPENSES',
-    'OFFICE RENT',
-    'PRINTING AND STATIONARY',
-    'ELECTRICAL MAINTENANCE',
-    'COMPUTER & IT MAINTENANCE',
-    'FUEL / TRAVEL EXPENSES',
-    'WAGES / LABOUR',
-    'POOJA EXPENSES',
-    'BONUS / ALLOWANCE',
-    'OTHERS'
-  ];
-
-  const [customCategories, setCustomCategories] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('athiveera_custom_expense_categories');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  // Category management (stored centrally in MongoDB via /expenses/categories)
   const [isNewCatModalOpen, setIsNewCatModalOpen] = useState(false);
+  const [isRemoveCatModalOpen, setIsRemoveCatModalOpen] = useState(false);
   const [newCatInput, setNewCatInput] = useState('');
 
-  const allCategories = Array.from(new Set([...DEFAULT_CATEGORIES, ...customCategories]));
+  const { data: categoriesData } = useQuery({
+    queryKey: ['expenseCategories'],
+    queryFn: () => api.getExpenseCategories(),
+    staleTime: 60 * 1000
+  });
+
+  const allCategories: string[] = Array.isArray(categoriesData?.categories)
+    ? [...categoriesData.categories].sort((a, b) => String(a).localeCompare(String(b)))
+    : [];
+
+  const createCategoryMutation = useMutation({
+    mutationFn: (name: string) => api.createExpenseCategory(name),
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['expenseCategories'] });
+      if (res?.category) {
+        setFormData(prev => ({ ...prev, category: res.category }));
+      }
+      setNewCatInput('');
+      setIsNewCatModalOpen(false);
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to create category');
+    }
+  });
+
+  const deleteCategoryMutation = useMutation({
+    mutationFn: (name: string) => api.deleteExpenseCategory(name),
+    onSuccess: (res: any, removedName: string) => {
+      queryClient.invalidateQueries({ queryKey: ['expenseCategories'] });
+      const nextCats: string[] = res?.categories || allCategories.filter(c => c !== removedName);
+      if (selectedCategory === removedName) {
+        setSelectedCategory('ALL');
+      }
+      if (formData.category === removedName) {
+        setFormData(prev => ({ ...prev, category: nextCats[0] || '' }));
+      }
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to remove category');
+    }
+  });
 
   const handleCreateCategory = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = newCatInput.trim().toUpperCase();
     if (!cleanName) return;
-    if (!allCategories.includes(cleanName)) {
-      const updated = [...customCategories, cleanName];
-      setCustomCategories(updated);
-      try {
-        localStorage.setItem('athiveera_custom_expense_categories', JSON.stringify(updated));
-      } catch (err) {
-        // ignore
-      }
-    }
-    setFormData(prev => ({ ...prev, category: cleanName }));
-    setNewCatInput('');
-    setIsNewCatModalOpen(false);
+    createCategoryMutation.mutate(cleanName);
   };
 
   const [formData, setFormData] = useState({
-    category: 'OFFICE EXPENSES',
+    category: '',
     amount: '',
     billRef: '',
     description: '',
     staffId: '',
     staffName: '',
-    expenseDate: new Date().toISOString().split('T')[0],
+    expenseDate: getLocalDateString(),
     paymentMethod: 'CASH' as 'CASH' | 'BANK'
   });
 
   // Edit Expense State (Manager & Admin - All Fields)
   const [editingExpense, setEditingExpense] = useState<any | null>(null);
   const [editExpenseForm, setEditExpenseForm] = useState({
-    category: 'OFFICE EXPENSES',
+    category: '',
     amount: '',
     billRef: '',
     description: '',
@@ -105,35 +129,48 @@ export const Expenses: React.FC = () => {
     queryFn: () => api.getExpenses({ branchId: selectedBranchId })
   });
 
+  const invalidateExpenseCaches = () => {
+    queryClient.invalidateQueries({ queryKey: ['expenses'] });
+    queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+    queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+    queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+    queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+    queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+    queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+  };
+
   const createExpenseMutation = useMutation({
     mutationFn: (newExp: any) => api.createExpense(newExp),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['expenses'] });
+      invalidateExpenseCaches();
       setIsModalOpen(false);
       setFormData({
-        category: 'OFFICE EXPENSES',
+        category: allCategories[0] || '',
         amount: '',
         billRef: '',
         description: '',
         staffId: '',
         staffName: '',
-        expenseDate: new Date().toISOString().split('T')[0],
+        expenseDate: getLocalDateString(),
         paymentMethod: 'CASH'
       });
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to record expense');
     }
   });
 
   const approveMutation = useMutation({
     mutationFn: (id: string) => api.approveExpense(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['expenses'] });
+      invalidateExpenseCaches();
     }
   });
 
   const updateExpenseMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateExpense(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['expenses'] });
+      invalidateExpenseCaches();
       setEditingExpense(null);
       setEditExpenseError('');
     },
@@ -145,7 +182,7 @@ export const Expenses: React.FC = () => {
   const deleteExpenseMutation = useMutation({
     mutationFn: (id: string) => api.deleteExpense(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['expenses'] });
+      invalidateExpenseCaches();
     },
     onError: (err: any) => {
       alert(err.message || 'Failed to delete expense');
@@ -155,7 +192,7 @@ export const Expenses: React.FC = () => {
   const handleOpenEditExpense = (e: any) => {
     setEditingExpense(e);
     setEditExpenseForm({
-      category: e.category || 'OFFICE EXPENSES',
+      category: e.category || allCategories[0] || '',
       amount: String(e.amount || 0),
       billRef: e.billRef || '',
       description: e.description || '',
@@ -250,8 +287,17 @@ export const Expenses: React.FC = () => {
       const cmp = (a.status || '').localeCompare(b.status || '');
       return sortDir === 'asc' ? cmp : -cmp;
     }
+    if (sortCol === 'description') {
+      const cmp = (a.description || '').localeCompare(b.description || '');
+      return sortDir === 'asc' ? cmp : -cmp;
+    }
     return 0;
   });
+
+  const [search, setSearch] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('ALL');
+  const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
+  const [currentPage, setCurrentPage] = useState<number>(1);
 
   const filteredExpenses = useMemo(() => {
     let list = sortedExpenses;
@@ -261,8 +307,32 @@ export const Expenses: React.FC = () => {
         return d === dateFilter;
       });
     }
+    if (selectedCategory !== 'ALL') {
+      list = list.filter((e: any) => (e.category || '').toUpperCase() === selectedCategory);
+    }
+    if (search.trim()) {
+      const q = search.toLowerCase();
+      list = list.filter((e: any) => 
+        (e.voucherNumber || '').toLowerCase().includes(q) ||
+        (e.billRef || '').toLowerCase().includes(q) ||
+        (e.description || '').toLowerCase().includes(q) ||
+        (e.staffName || '').toLowerCase().includes(q) ||
+        (e.category || '').toLowerCase().includes(q) ||
+        String(e.amount || '').includes(q)
+      );
+    }
     return list;
-  }, [sortedExpenses, dateFilter]);
+  }, [sortedExpenses, dateFilter, selectedCategory, search]);
+
+  const totalCount = filteredExpenses.length;
+  const totalPages = pageSize === 'ALL' ? 1 : Math.ceil(totalCount / (typeof pageSize === 'number' ? pageSize : 50));
+  const startIndex = pageSize === 'ALL' ? 0 : (currentPage - 1) * pageSize;
+  const endIndex = pageSize === 'ALL' ? totalCount : Math.min(startIndex + pageSize, totalCount);
+
+  const pagedExpenses = useMemo(() => {
+    if (pageSize === 'ALL') return filteredExpenses;
+    return filteredExpenses.slice(startIndex, endIndex);
+  }, [filteredExpenses, pageSize, startIndex, endIndex]);
 
   const filteredTotal = useMemo(() => {
     return filteredExpenses.reduce((sum: number, e: any) => sum + (Number(e.amount) || 0), 0);
@@ -278,33 +348,57 @@ export const Expenses: React.FC = () => {
             Track branch utility bills, office maintenance, salaries, vendor bills, and operational expenses
           </p>
         </div>
-        <button
-          onClick={() => setIsModalOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Record Expense</span>
-        </button>
+        {!isReadOnlyBranch && (
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {canAct && (
+              <button
+                type="button"
+                onClick={() => setIsRemoveCatModalOpen(true)}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-white dark:bg-[#1f1610] hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800/60 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Remove Category</span>
+              </button>
+            )}
+            <button
+              onClick={() => setIsModalOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Record Expense</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Expense Summary Banner */}
-      <div className="bg-[#fffdfa] dark:bg-[#23160e] p-5 rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs flex items-center justify-between">
-        <div>
-          <span className="text-xs font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">
-            {dateFilter ? `Expenses for ${dateFilter}` : 'Total Recorded Expenses'}
-          </span>
-          <p className="text-3xl font-black text-stone-900 dark:text-white mt-1">
-            ₹{(dateFilter ? filteredTotal : totalAmount).toLocaleString('en-IN')}
-          </p>
+      {isLoading ? (
+        <div className="glass-skeleton p-5 rounded-2xl flex items-center justify-between">
+          <div className="space-y-2">
+            <div className="h-3 w-36 bg-stone-200/80 dark:bg-stone-800 rounded-md" />
+            <div className="h-8 w-48 bg-stone-300/80 dark:bg-stone-700 rounded-lg" />
+          </div>
+          <div className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/20" />
         </div>
-        <div className="p-3 bg-rose-50 dark:bg-rose-950/40 rounded-2xl border border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-400 shadow-xs">
-          <TrendingDown className="w-6 h-6" />
+      ) : (
+        <div className="glass-card p-5 rounded-2xl flex items-center justify-between">
+          <div>
+            <span className="text-xs font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">
+              {dateFilter ? `Expenses for ${dateFilter}` : 'Total Recorded Expenses'}
+            </span>
+            <p className="text-3xl font-black text-stone-900 dark:text-white mt-1">
+              ₹{(dateFilter ? filteredTotal : totalAmount).toLocaleString('en-IN')}
+            </p>
+          </div>
+          <div className="p-3 bg-rose-500/15 dark:bg-rose-950/40 rounded-2xl border border-rose-300/40 dark:border-rose-800/60 text-rose-700 dark:text-rose-400 shadow-xs">
+            <TrendingDown className="w-6 h-6" />
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Date Filter Indicator */}
       {dateFilter && (
-        <div className="flex items-center justify-between p-3 rounded-2xl bg-amber-50/80 dark:bg-[#2c1c12] border border-amber-200 dark:border-amber-800/60 text-xs">
+        <div className="flex items-center justify-between p-3 rounded-2xl glass-card text-xs">
           <div className="flex items-center gap-2">
             <Calendar className="w-4 h-4 text-amber-600" />
             <span className="font-bold text-amber-950 dark:text-amber-200">
@@ -321,7 +415,7 @@ export const Expenses: React.FC = () => {
               newParams.delete('date');
               setSearchParams(newParams);
             }}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#1e140d] border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:text-stone-950 font-semibold cursor-pointer transition text-[11px]"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-[#1e140d]/80 border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:text-stone-950 font-semibold cursor-pointer transition text-[11px]"
           >
             <X className="w-3.5 h-3.5" />
             <span>Show All Dates</span>
@@ -329,8 +423,70 @@ export const Expenses: React.FC = () => {
         </div>
       )}
 
+      {/* Controls & Filter Bar */}
+      <div className="glass-card p-3 rounded-2xl flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1">
+          {/* Search */}
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setCurrentPage(1);
+              }}
+              placeholder="Search voucher, bill ref, staff, description..."
+              className="w-full pl-9 pr-8 py-2 bg-white dark:bg-[#1c140e] border border-[#ded3be] dark:border-amber-900/50 rounded-xl text-xs font-medium focus:outline-none focus:border-amber-600 shadow-2xs"
+            />
+            {search && (
+              <button
+                onClick={() => { setSearch(''); setCurrentPage(1); }}
+                className="absolute right-2.5 top-2.5 text-stone-400 hover:text-stone-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Category Filter */}
+          <select
+            value={selectedCategory}
+            onChange={(e) => {
+              setSelectedCategory(e.target.value);
+              setCurrentPage(1);
+            }}
+            className="px-3 py-2 bg-white dark:bg-[#1c140e] border border-[#ded3be] dark:border-amber-900/50 rounded-xl text-xs font-bold text-stone-700 dark:text-stone-200 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
+          >
+            <option value="ALL">All Categories</option>
+            {allCategories.map(cat => (
+              <option key={cat} value={cat}>{cat}</option>
+            ))}
+          </select>
+        </div>
+
+        {/* Page Size Selector */}
+        <div className="flex items-center gap-1.5 shrink-0 self-end md:self-center">
+          <span className="text-[11px] text-stone-500 font-bold uppercase tracking-wider">Per Page:</span>
+          {([50, 100, 200, 'ALL'] as (number | 'ALL')[]).map((size) => (
+            <button
+              key={size}
+              type="button"
+              onClick={() => { setPageSize(size); setCurrentPage(1); }}
+              className={`px-2.5 py-1 text-xs font-bold rounded-lg transition cursor-pointer ${
+                pageSize === size
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'bg-white text-stone-700 border border-[#ded3be] hover:bg-stone-100'
+              }`}
+            >
+              {size === 'ALL' ? `All (${totalCount})` : size}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Expenses Table */}
-      <div className="bg-[#fffdfa] dark:bg-[#23160e] rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs overflow-hidden">
+      <div className="glass-card rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
@@ -405,8 +561,17 @@ export const Expenses: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="px-4 py-3 min-w-[200px]">Description</th>
-                {(isAdmin || isManager) && (
+                <th className="px-4 py-3 min-w-[200px] cursor-pointer select-none" onClick={() => handleSort('description')}>
+                  <div className="flex items-center gap-1">
+                    <span>Description</span>
+                    {sortCol === 'description' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
+                {canAct && (
                   <th className="px-4 py-3 text-right whitespace-nowrap sticky right-0 bg-[#f6f0e4] z-20 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.12)]">
                     Action
                   </th>
@@ -415,13 +580,9 @@ export const Expenses: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
               {isLoading ? (
-                <tr>
-                  <td colSpan={(isAdmin || isManager) ? 9 : 8} className="text-center py-10 text-stone-400 font-medium">
-                    Loading operating expenses...
-                  </td>
-                </tr>
-              ) : filteredExpenses.length > 0 ? (
-                filteredExpenses.map((e: any) => (
+                <GlassExpenseTableSkeleton columnsCount={canAct ? 9 : 8} />
+              ) : pagedExpenses.length > 0 ? (
+                pagedExpenses.map((e: any) => (
                   <tr key={e._id} className="group hover:bg-[#fbf7f0] transition">
                     <td className="px-4 py-3 font-mono font-bold text-amber-950 dark:text-amber-200">
                       {e.voucherNumber || '-'}
@@ -443,12 +604,12 @@ export const Expenses: React.FC = () => {
                         {e.status}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-stone-700 dark:text-stone-300 font-medium max-w-xs">
+                    <td className="px-4 py-3 text-stone-700 dark:text-stone-300 font-medium min-w-[200px]">
                       <span className="bg-[#fcf9f2] dark:bg-[#281b13] px-2 py-1 rounded border border-[#ded3be] dark:border-[#442a1b] text-[10px] leading-tight block whitespace-normal break-words">
                         {e.description || '-'}
                       </span>
                     </td>
-                    {(isAdmin || isManager) && (
+                    {canAct && (
                       <td className="px-4 py-3 text-right whitespace-nowrap sticky right-0 bg-[#fffdfa] dark:bg-[#23160e] group-hover:bg-[#fbf7f0] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.1)] transition-colors">
                         <div className="flex items-center justify-end gap-1.5">
                           {e.status === 'PENDING' && (
@@ -470,13 +631,13 @@ export const Expenses: React.FC = () => {
                             <span>Edit</span>
                           </button>
 
-                          {isAdmin && (
+                          {canDelete && (
                             <button
                               onClick={() => handleDeleteExpense(e)}
                               className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded text-[11px] border border-rose-300 transition cursor-pointer"
                               title="Delete Expense (Admin Only)"
                             >
-                              <Trash2 className="w-3 h-3 text-rose-600" />
+                              <Trash2 className="w-3.5 h-3.5 text-rose-600" />
                               <span>Delete</span>
                             </button>
                           )}
@@ -487,13 +648,69 @@ export const Expenses: React.FC = () => {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={8} className="text-center py-10 text-slate-400">
+                  <td colSpan={canAct ? 9 : 8} className="text-center py-10 text-slate-400">
                     No operating expenses recorded
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Pagination Footer */}
+        <div className="px-4 py-3 bg-[#fbf7f0] border-t border-[#ded3be] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+          <div className="text-stone-600 font-medium">
+            Showing{' '}
+            <span className="font-bold text-stone-900">
+              {totalCount === 0 ? 0 : startIndex + 1}
+            </span>
+            {' '}–{' '}
+            <span className="font-bold text-stone-900">
+              {endIndex}
+            </span>
+            {' '}of{' '}
+            <span className="font-bold text-amber-900">{totalCount}</span> Recorded Expenses
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => setCurrentPage(1)}
+              disabled={currentPage <= 1}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="First Page"
+            >
+              <ChevronsLeft className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+              disabled={currentPage <= 1}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Previous Page"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <div className="px-3 py-1 bg-white border border-[#ded3be] rounded-lg font-bold text-stone-900 text-xs">
+              Page {currentPage} of {Math.max(1, totalPages)}
+            </div>
+
+            <button
+              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+              disabled={currentPage >= totalPages}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Next Page"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setCurrentPage(totalPages)}
+              disabled={currentPage >= totalPages}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Last Page"
+            >
+              <ChevronsRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -529,10 +746,12 @@ export const Expenses: React.FC = () => {
                   </button>
                 </div>
                 <select
+                  required
                   value={formData.category}
                   onChange={(e) => setFormData({ ...formData, category: e.target.value })}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold text-slate-800 focus:outline-none focus:border-brand-500"
                 >
+                  <option value="">-- Select Category --</option>
                   {allCategories.map(cat => (
                     <option key={cat} value={cat}>{cat}</option>
                   ))}
@@ -681,12 +900,82 @@ export const Expenses: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-3 py-1.5 bg-brand-600 text-white rounded-lg text-xs font-bold hover:bg-brand-700"
+                  disabled={createCategoryMutation.isPending}
+                  className="px-3 py-1.5 bg-brand-600 text-white rounded-lg text-xs font-bold hover:bg-brand-700 disabled:opacity-50"
                 >
-                  Add Category
+                  {createCategoryMutation.isPending ? 'Saving...' : 'Add Category'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Remove Expense Category Modal */}
+      {isRemoveCatModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+          <div className="bg-white dark:bg-[#1f1610] rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200 dark:border-amber-900/40 max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-amber-900/30 pb-3 shrink-0">
+              <div>
+                <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                  <Trash2 className="w-4 h-4 text-rose-600" />
+                  <span>Remove Expense Category</span>
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-stone-400 mt-0.5">
+                  Categories are saved in the database across all branches. Removing a category hides it from dropdowns without deleting past expense vouchers.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsRemoveCatModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-stone-200 p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-amber-900/20 pr-1">
+              {allCategories.map((cat) => {
+                const usedCount = expenses.filter((ex: any) => (ex.category || '').trim().toUpperCase() === cat).length;
+                const isLast = allCategories.length <= 1;
+                return (
+                  <div key={cat} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-800 dark:text-stone-100 truncate">{cat}</p>
+                      <p className="text-[10px] text-slate-500 dark:text-stone-400">
+                        {usedCount > 0 ? `${usedCount} recorded voucher(s) in current view` : 'Unused in current view'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isLast || deleteCategoryMutation.isPending}
+                      onClick={() => {
+                        const msg = usedCount > 0
+                          ? `Remove "${cat}" from the category list? Existing ${usedCount} voucher(s) will remain unchanged.`
+                          : `Remove expense category "${cat}" from the database?`;
+                        if (window.confirm(msg)) {
+                          deleteCategoryMutation.mutate(cat);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 rounded-lg font-bold text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-end pt-2 border-t border-slate-200 dark:border-amber-900/30 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsRemoveCatModalOpen(false)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-slate-800 dark:text-stone-200 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
           </div>
         </div>
       )}

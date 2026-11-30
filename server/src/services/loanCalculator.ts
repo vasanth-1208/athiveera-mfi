@@ -1,4 +1,4 @@
-import { LOAN_PRODUCT_PRESETS } from '../constants/loanProducts';
+import { LoanTier } from '../models/LoanTier';
 
 export interface ScheduleItem {
   installmentNumber: number;
@@ -122,25 +122,30 @@ export function calculateInstallmentDueDate(
   }
 }
 
-export function calculateLoanSchedule(input: LoanCalculationInput): LoanCalculationResult {
+export async function calculateLoanSchedule(input: LoanCalculationInput): Promise<LoanCalculationResult> {
   const { principal, startDate, collectionDay } = input;
   let productType = input.productType || 'CUSTOM';
-  if (!input.productType || input.productType === 'CUSTOM') {
+  const isExplicitCustom = input.productType === 'CUSTOM';
+  if (!input.productType) {
     if (principal === 20000) productType = 'TIER_A_20K';
     else if (principal === 25000) productType = 'TIER_B_25K';
     else if (principal === 30000) productType = 'TIER_C_30K';
   }
 
-  // Find exact matching product preset (TIER_10K_17W, TIER_15K_25W, TIER_20K_32W, etc.)
-  const matchingPreset = LOAN_PRODUCT_PRESETS.find(p => 
-    (input.productType && (
-      p.code === input.productType ||
-      (input.productType === 'TIER_A_20K' && p.code === 'TIER_20K_32W') ||
-      (input.productType === 'TIER_B_25K' && p.code === 'TIER_25K_42W') ||
-      (input.productType === 'TIER_C_30K' && p.code === 'TIER_30K_52W')
-    )) ||
-    (p.principal === principal && (input.tenureWeeks ? p.tenureWeeks === input.tenureWeeks : true))
-  );
+  // Always load active tiers from MongoDB LoanTier collection (skip preset matching for explicit CUSTOM loans)
+  let matchingPreset: any = undefined;
+  if (!isExplicitCustom) {
+    const dbTiers = await LoanTier.find({ isActive: true }).sort({ sortOrder: 1, principal: 1 }).lean();
+    matchingPreset = dbTiers.find(p =>
+      (input.productType && (
+        p.code === input.productType ||
+        (input.productType === 'TIER_A_20K' && p.code === 'TIER_20K_32W') ||
+        (input.productType === 'TIER_B_25K' && p.code === 'TIER_25K_42W') ||
+        (input.productType === 'TIER_C_30K' && p.code === 'TIER_30K_52W')
+      )) ||
+      (p.principal === principal && (input.tenureWeeks ? p.tenureWeeks === input.tenureWeeks : true))
+    );
+  }
 
   if (matchingPreset) {
     const tenureWeeks = matchingPreset.tenureWeeks;
@@ -201,8 +206,14 @@ export function calculateLoanSchedule(input: LoanCalculationInput): LoanCalculat
   const weeklyInstallments: number[] = [];
 
   const weeklyBase = Math.round(totalPayable / tenureWeeks);
+  let assignedWeeklyTotal = 0;
   for (let w = 1; w <= tenureWeeks; w++) {
-    weeklyInstallments.push(weeklyBase);
+    if (w === tenureWeeks) {
+      weeklyInstallments.push(Math.max(0, totalPayable - assignedWeeklyTotal));
+    } else {
+      weeklyInstallments.push(weeklyBase);
+      assignedWeeklyTotal += weeklyBase;
+    }
   }
 
   const schedule: ScheduleItem[] = [];

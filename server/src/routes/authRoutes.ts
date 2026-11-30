@@ -80,22 +80,17 @@ router.post('/setup-initial', async (req: Request, res: Response) => {
     const settingsExists = await Settings.findOne();
     if (!settingsExists) {
       await Settings.create({
-        fuelPricePerLiter: 108,
-        fuelMileageKmPerLiter: 50,
-        fuelRatePerKm: 2.16,
+        fuelPricePerLiter: 0,
+        fuelMileageKmPerLiter: 0,
+        fuelRatePerKm: 0,
         docChargesPercent: 6.0,
-        earlySettlementTiers: [
-          { minWeeks: 0, maxWeeks: 10, interestDiscountPercent: 75, balanceInterestPercent: 25 },
-          { minWeeks: 11, maxWeeks: 20, interestDiscountPercent: 50, balanceInterestPercent: 50 },
-          { minWeeks: 21, maxWeeks: 30, interestDiscountPercent: 25, balanceInterestPercent: 75 },
-          { minWeeks: 31, maxWeeks: 52, interestDiscountPercent: 0, balanceInterestPercent: 100 }
-        ]
+        earlySettlementTiers: []
       });
     }
 
-    // Determine session lifetime: ONLY installed PWA gets 3 days; all web browsers (mobile & desktop) get 6 hours
+    // Determine session lifetime: ONLY installed PWA gets 7 days; all web browsers (mobile & desktop) get 6 hours
     const isPwaClient = clientType === 'PWA';
-    const expiresIn = isPwaClient ? '3d' : '6h';
+    const expiresIn = isPwaClient ? '7d' : '6h';
 
     // Generate JWT token
     const token = jwt.sign(
@@ -135,7 +130,8 @@ router.post('/login', async (req: Request, res: Response) => {
       return;
     }
 
-    const user = await User.findOne({ username: username.toLowerCase(), active: true }).populate('branchId');
+    const cleanUsername = String(username || '').trim().toLowerCase();
+    const user = await User.findOne({ username: cleanUsername, active: true }).populate('branchId');
     if (!user) {
       res.status(401).json({ success: false, message: 'Invalid username or password' });
       return;
@@ -151,10 +147,10 @@ router.post('/login', async (req: Request, res: Response) => {
     const branchIdStr = branchObj ? ((branchObj._id || branchObj).toString()) : null;
 
     // Session Security Policy:
-    // - ONLY installed PWA (Progressive Web App in standalone mode) gets 3 days (3d / 72 hours).
+    // - ONLY installed PWA (Progressive Web App in standalone mode) gets 7 days (7d / 168 hours).
     // - All web browsers (both mobile web browsers and desktop browsers) get 6 hours (6h).
     const isPwaClient = clientType === 'PWA';
-    const expiresIn = isPwaClient ? '3d' : '6h';
+    const expiresIn = isPwaClient ? '7d' : '6h';
 
     const token = jwt.sign(
       {
@@ -193,8 +189,8 @@ router.post('/login', async (req: Request, res: Response) => {
 router.get('/me', authenticate, async (req: Request, res: Response) => {
   try {
     const user = await User.findById(req.user?.id).select('-passwordHash').populate('branchId');
-    if (!user) {
-      res.status(404).json({ success: false, message: 'User not found' });
+    if (!user || !user.active) {
+      res.status(401).json({ success: false, message: 'User account not found or deactivated' });
       return;
     }
     const branchObj = user.branchId as any;

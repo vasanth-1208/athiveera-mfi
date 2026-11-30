@@ -1,129 +1,149 @@
 # Athiveera Microfinance Management System (MFI Core Banking)
 
-A production-grade, full-stack microfinance core management application engineered to replace spreadsheet-based microfinance operations (`MONDAY.xlsx`, `TUESDAY.xlsx`, `WEDNESDAY.xlsx`, `THURSDAY.xlsx`, `OVER ALL.xlsx`, `PENDING.xlsx`, and `Z LEDGER NOTE BOOK.xlsx`) with a secure, multi-branch, audit-logged web system.
+A full-stack, multi-branch microfinance core management system built with **React 19**, **TypeScript**, **Express**, and **MongoDB**, designed to run branch operations, weekday route collections, loan ledgers, cashbook accounting, delinquency follow-ups, and Excel reporting in one unified offline-capable web application (PWA).
 
 ---
 
-## 1. System Architecture & Features
+## 1. Key Capabilities
 
-### Core Modules
-1. **Multi-Branch Isolation**:
-   - Built for Pollachi and Madathukulam (MDKM) branches with strict branch data isolation.
-   - Non-admin staff and branch managers are restricted to their assigned branch.
-   - Main Admin has cross-branch visibility and exclusive loan approval authority.
-2. **Customer & Group Route Management**:
-   - Searchable directory of unique member borrowers and group heads.
-   - Groups mapped to weekday collection routes (`MONDAY`, `TUESDAY`, `WEDNESDAY`, `THURSDAY`), collection areas, and assigned field officers.
-   - Prevents duplicate customer entries when individuals take multiple loan cycles across different sheets.
-3. **Loan Application, Stepped-Down Amortization & Approvals**:
-   - Strict 4-tier graduated repayment schedules derived from historical books:
-     - **Tier A (₹20,000 / 32w)**: 19% flat interest + ₹1,200 savings/doc fees. Weeks 1–10: ₹850, Weeks 11–20: ₹800, Weeks 21–30: ₹750, Weeks 31–32: ₹500. Total: ₹25,000.
-     - **Tier B (₹25,000 / 42w)**: 25.2% flat interest + ₹1,000 savings. Graduated ₹850 → ₹650. Total: ₹32,300.
-     - **Tier C (₹30,000 / 52w)**: 30% flat interest + ₹2,000 savings. Graduated ₹900 → ₹500. Total: ₹41,000.
-     - **Custom Tier**: Custom principal, tenure, and stepped-down installment brackets.
-   - **Main Admin Approval Exclusivity**: Only `MAIN_ADMIN` can approve or reject applications; branch staff/managers cannot disburse unapproved loans.
-4. **Early Payoff & Interest Discount Matrix**:
-   - Realized discount on remaining unaccrued interest:
-     - Weeks 0–10: **75% discount**
-     - Weeks 11–20: **50% discount**
-     - Weeks 21–30: **25% discount**
-     - Weeks 31+: **0% discount**
-5. **Real-Time Collections & Delinquency Follow-Ups**:
-   - Digital weekday route collection sheets with automated balance reconciliation.
-   - Printable receipts with unique receipt numbers.
-   - Overdue delinquency screen reproducing `PENDING.xlsx` with follow-up tracking and promised settlement dates.
-6. **Cashbook & Double-Entry Ledger**:
-   - Distinguishes physical vault cash from bank/UPI reserves.
-   - Double-entry inter-branch transfers (`POLLACHI` ⇄ `MDKM`) preventing false income/expense postings.
-   - Operating expense vouchers and travel claims with the exact fuel formula (`KM × ₹2.16`, based on fuel @ ₹108/L and 50 KM/L mileage).
-7. **Excel Export & Historical Migration**:
-   - Live XLSX reports for daily collections, loan portfolio, pending overdue, and cashbook transactions.
-   - Automated migration engine with dry-run previews and duplicate prevention for all 7 Excel workbooks.
+### Role-Based Access & Multi-Branch Isolation
+Access control is enforced across both API middleware (`server/src/middleware/roles.ts`) and UI routing (`client/src/utils/permissions.ts`) with optional per-user `allowedPages` customization:
+
+| Role | Branch Visibility | Permissions |
+| --- | --- | --- |
+| **`MAIN_ADMIN`** | All branches | Unrestricted global access, branch creation/editing (`/branches`), loan approvals, staff management |
+| **`BRANCH_ADMIN`** | Assigned branch (read/write) + other branches (**read-only**) | Full operational edits/deletes within assigned branch; cross-branch views locked to read-only (`GET` only); `/branches` restricted |
+| **`BRANCH_MANAGER`** | Assigned branch **only** | Same operational edit/delete capabilities as Branch Admin within assigned branch; cannot view or switch to other branches; `/branches` restricted |
+| **`COLLECTION_STAFF`** | Assigned branch **only** | Defaults to `/groups`, `/enquiries`, and `/collections` (with offline route prefetching and outbox queue sync) |
+
+### Core Modules & Routes
+- **Dashboard (`/`)**: Executive financial overview, vault cash/bank balances, and branch portfolio KPIs.
+- **Customers Directory (`/customers`, `/customers/:id`)**: Unique borrower records, KYC IDs (Aadhaar, Voter ID, Smart Card, PAN), nominee details, and cycle history.
+- **Groups & Routes (`/groups`, `/groups/:id`)**: Group master records mapped to weekday routes (`MONDAY`–`SUNDAY`), areas, loan cycles, and assigned collectors.
+- **Loan Enquiries (`/enquiries`)**: Field applicant intake, multi-member KYC verification checklists, and one-click promotion to formal loans.
+- **Loans & Approvals (`/loans`, `/loans/:id`)**: Database-backed product templates or custom amortization schedules, loan approvals, and early settlement calculations with manual/negotiated interest discount support.
+- **Loan Tiers (`/loan-tiers`)**: Database-stored loan templates (`LoanTier` collection) configuring principal, interest, document charges, savings, tenure, and installment slabs (no tier is pre-selected by default when creating a new loan).
+- **Daily & Weekly Collections (`/collections`)**: Weekday route sheets, database-driven Principal/Interest/Savings allocation previews, full/partial/advance collections, staff handover denominations, and printable receipts.
+- **Overdue & Bad Debts (`/pending`)**: Delinquency tracking, customer follow-up logs, promised payment dates, collected-savings offset balances, and bad debt monitoring.
+- **Cashbook (`/cashbook`), Expenses (`/expenses`), & Transfers (`/transfers`)**: Double-entry vault cash/bank ledger (`CashTransaction` and `DailyLedgerSnapshot`), database-stored alphabetically sorted expense categories (`Settings.expenseCategories` with create/remove support), expense vouchers, and inter-branch cash/bank transfers.
+- **Reports (`/reports`) & Master Database Inspection (`/master-data`)**: Daily, weekly, monthly, pending, and P&L statements with Excel (`xlsx` / `exceljs`) export, plus administrative inspection, customer deduplication/merging, inline record editing, and installment schedule editing.
+- **Branches (`/branches`) & Staff (`/staff`)**: Branch configuration (`MAIN_ADMIN` only) and staff credential/permission administration.
+
+### Offline PWA & Performance
+- **Build-Time Precache Manifest**: Vite plugin (`client/vite.config.ts`) injects all hashed JS/CSS chunks and static assets into `dist/sw.js` for offline app shell loading.
+- **Offline-First Caching & Sync**: TanStack Query (`offlineFirst` mode) persists cached queries to IndexedDB (`24h` retention). For field `COLLECTION_STAFF`, all 7 weekday routes are prefetched cleanly and queued collections auto-sync via `syncOfflineOutbox` when connectivity returns.
+- **API Compression**: Express middleware (`server/src/index.ts`) gzips JSON responses `>= 1024` bytes when `Accept-Encoding` supports `gzip`.
 
 ---
 
-## 2. Zero-Prefixing & Pure Database Storage
+## 2. Architecture & Directory Layout
 
-All credentials and records are stored **directly in MongoDB**:
-- **No Hardcoded Login Credentials**: Default login fields are empty.
-- **No Mock or Pre-Seeded Financial Balances**: Zero mock cash or phantom loans.
-- **First-Time System Initialization**:
-  - When you first connect a fresh MongoDB database, the system automatically detects that no admin exists and prompts you to create your master `MAIN_ADMIN` account directly in the database.
-  - Once the master admin is created, the setup endpoint is permanently locked. All subsequent users and branches are created by the authenticated administrator.
+```text
+Athiveera MFI/
+├── client/                  # React 19 + TypeScript + Vite 8 + Tailwind CSS v4 frontend
+│   ├── public/              # PWA icons, manifest.json, sw.js, Netlify _redirects
+│   └── src/
+│       ├── components/      # Layout, navigation, report tables, UI primitives
+│       ├── context/         # AuthContext, BranchContext, PwaContext, SidebarContext, ThemeContext
+│       ├── pages/           # Feature pages (Dashboard, Collections, Loans, Cashbook, MasterData, etc.)
+│       ├── services/        # API client (api.ts)
+│       └── utils/           # Permissions, IndexedDB offline cache & outbox sync, helpers
+├── server/                  # Node.js + Express + TypeScript + Mongoose backend
+│   ├── scripts/             # Standalone operational/maintenance utilities
+│   └── src/
+│       ├── config/          # env.ts, db.ts, tenantContext.ts
+│       ├── middleware/      # auth.ts, roles.ts, errorHandler.ts
+│       ├── models/          # Branch, BranchTransfer, CashTransaction, Counter, Customer,
+│       │                    # DailyLedgerSnapshot, Denomination, Enquiry, Expense, FollowUp,
+│       │                    # Group, Installment, Loan, LoanTier, Payment, Settings, User
+│       ├── routes/          # Modular REST API endpoints mounted under /api/*
+│       ├── services/        # Business logic (calculator, cashbook, pending, receipt, reports, etc.)
+│       └── utils/           # Helper utilities
+├── package.json             # Root workspace scripts
+├── .env.example             # Server/root environment template
+├── render.yaml              # Render backend deployment config
+└── netlify.toml             # Netlify frontend deployment + /api proxy config
+```
 
 ---
 
 ## 3. Technology Stack
 
-- **Backend**: Node.js, Express, TypeScript, Mongoose, JWT, Bcrypt, Vitest, XLSX
-- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, TanStack Query, Recharts, Lucide Icons
-- **Database**: MongoDB Atlas (with automatic in-memory fallback for offline test suites)
+- **Frontend**: React 19, TypeScript, Vite 8, Tailwind CSS v4, React Router v7, TanStack Query v5, Lucide React, Oxlint
+- **Backend**: Node.js, Express 4, TypeScript, Mongoose 8, JSON Web Tokens (`jsonwebtoken`), `bcryptjs`, `exceljs`, `xlsx`, Vitest
+- **Database**: MongoDB (single database `athiveera_mfi` with branch-scoped collections + optional `MONGODB_URI_MADATHUKULAM` configuration)
 
 ---
 
-## 4. Setup & Running Locally
+## 4. Local Setup & Running
 
-### Step 1: Install Dependencies
+### 1. Install Dependencies
 ```powershell
 npm install
 npm --prefix server install
 npm --prefix client install
 ```
 
-### Step 2: Configure Environment (`.env`)
-Create or edit `.env` in the root workspace (or `server/.env`):
+### 2. Configure Environment Variables
+
+**Backend (`.env` in project root or `server/.env`, see `.env.example`):**
 ```env
 PORT=5000
 NODE_ENV=development
-
-# Paste your MongoDB Atlas Connection String here:
 MONGODB_URI=mongodb+srv://<username>:<password>@cluster0.mongodb.net/athiveera_mfi?retryWrites=true&w=majority
-
-JWT_SECRET=athiveera_mfi_jwt_super_secure_production_secret_key_2026
+# Optional secondary branch URI:
+MONGODB_URI_MADATHUKULAM=
+JWT_SECRET=your_jwt_secret_key_here
 JWT_EXPIRES_IN=24h
 CORS_ORIGIN=*
 ```
 
-### Step 3: Run the Application
-You can run the servers using the root scripts:
+**Frontend (`client/.env`, see `client/.env.example`):**
+```env
+# Uses Vite dev proxy (/api -> http://127.0.0.1:5000):
+VITE_API_URL=/api
+```
 
-- **Run Backend API Server (Port 5000):**
-  ```powershell
-  npm run dev:server
-  ```
-- **Run Frontend Client (Port 3000):**
-  ```powershell
-  npm run dev:client
-  ```
+### 3. Start Development Servers
+Run backend and frontend in separate terminals from the project root:
 
-### Step 4: First-Time Setup
-1. Open your browser at `http://localhost:3000`.
-2. Because your MongoDB database is fresh, the login screen will automatically show the **First-Time System Initialization** form.
-3. Enter your desired **Admin Username**, **Password**, **Full Name**, and **Initial Branch**.
-4. Click **Initialize System & Create Admin**. The system creates the administrator in MongoDB and logs you straight into the dashboard!
+```powershell
+# Backend API (http://localhost:5000)
+npm run dev:server
 
-### Step 5: (Optional) Migrate Historical Excel Data
-To populate your MongoDB database with all historical data from the 7 source Excel workbooks:
-- **Option A (Via Dashboard UI)**: Go to **Import / Migration** in the sidebar, review the dry-run summary, and click **Commit Migration to Database**.
-- **Option B (Via Terminal Command)**:
-  ```powershell
-  npm run migrate
-  ```
+# Frontend Client (http://localhost:3000)
+npm run dev:client
+```
+
+### 4. First-Time System Initialization
+1. Open `http://localhost:3000` against an empty MongoDB database.
+2. When no administrator user exists yet, `/login` automatically presents the **First-Time System Initialization** form.
+3. Create your initial `MAIN_ADMIN` account (stored securely in MongoDB with bcrypt-hashed password); setup locks automatically once the first admin is created.
 
 ---
 
-## 5. Verification & Testing
+## 5. Available Scripts
 
-Run all automated unit and integration tests:
-```powershell
-npm test
-```
-**Test Results:**
-- `src/tests/financial_correctness.test.ts`: 5/5 passed (Stepped-down schedules, early settlement interest discount tiers, double-entry transfers).
-- `src/tests/auth_and_setup.test.ts`: 5/5 passed (Database setup status, first-time admin creation, lockdown against duplicate setup, JWT login).
+From the root directory (`package.json`):
 
-Build for production:
+| Command | Description |
+| --- | --- |
+| `npm run dev:server` | Start Express API with `ts-node-dev` hot reload on port `5000` |
+| `npm run dev:client` | Start Vite dev server on port `3000` (proxies `/api` to `127.0.0.1:5000`) |
+| `npm run build:server` | Compile TypeScript backend to `server/dist/` (`tsc`) |
+| `npm run build:client` | Typecheck (`tsc -b`) and build Vite PWA bundle to `client/dist/` |
+| `npm run build` | Build both server and client for production |
+| `npm start` | Start compiled production server (`node server/dist/index.js`) |
+| `npm test` | Run backend Vitest suite (`vitest run` in `server/`) |
+
+Frontend linting (`client/`):
 ```powershell
-npm run build
+npm --prefix client run lint
 ```
-*(Compiles both TypeScript backend into `server/dist/` and Vite frontend into `client/dist/` with 0 errors).*
+
+---
+
+## 6. Deployment
+
+- **Backend (Render — `render.yaml`)**: Node web service rooted at `server/` (`npm install && npm run build` -> `npm start`), with `MONGODB_URI` and `JWT_SECRET` supplied in Render environment variables.
+- **Frontend (Netlify — `netlify.toml`)**: Builds `client/dist` via `npm --prefix server ci --include=dev && npm --prefix client ci --include=dev && npm run build`, rewrites `/api/*` to the backend API, and falls back to `/index.html` for client-side routing.

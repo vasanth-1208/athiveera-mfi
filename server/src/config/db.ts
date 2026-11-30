@@ -1,10 +1,9 @@
 import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ENV } from './env';
 import { setMadathukulamConnection } from './tenantContext';
 import '../models';
 
-let mongod: MongoMemoryServer | null = null;
+let mongod: { getUri(): string; stop(): Promise<void> } | null = null;
 let madathukulamConn: mongoose.Connection | null = null;
 
 export async function connectDB(): Promise<void> {
@@ -13,8 +12,10 @@ export async function connectDB(): Promise<void> {
 
     if (!uri) {
       console.log('No MONGODB_URI provided in environment. Initializing MongoMemoryServer for development/testing...');
+      const memoryPkg = 'mongodb-memory-server';
+      const { MongoMemoryServer } = require(memoryPkg);
       mongod = await MongoMemoryServer.create();
-      uri = mongod.getUri();
+      uri = mongod!.getUri();
       console.log(`MongoMemoryServer running at: ${uri}`);
     } else {
       if (uri && uri.endsWith('/')) {

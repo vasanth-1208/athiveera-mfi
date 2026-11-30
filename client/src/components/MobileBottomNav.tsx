@@ -16,8 +16,7 @@ import {
   Sliders,
   Database,
   Building2,
-  UserCheck,
-  Upload
+  UserCheck
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSidebar } from '../context/SidebarContext';
@@ -36,7 +35,7 @@ const ALL_NAV_ITEMS: Record<string, NavItemConfig> = {
   groups: { key: 'groups', path: '/groups', label: 'Routes', icon: FolderTree },
   enquiries: { key: 'enquiries', path: '/enquiries', label: 'Loan Enquiry', icon: ClipboardList },
   loans: { key: 'loans', path: '/loans', label: 'Loans', icon: HandCoins },
-  customers: { key: 'customers', path: '/customers', label: 'Borrowers', icon: Users },
+  customers: { key: 'customers', path: '/customers', label: 'Customers', icon: Users },
   cashbook: { key: 'cashbook', path: '/cashbook', label: 'Cashbook', icon: BookOpen },
   expenses: { key: 'expenses', path: '/expenses', label: 'Expenses', icon: TrendingDown },
   transfers: { key: 'transfers', path: '/transfers', label: 'Transfers', icon: ArrowLeftRight },
@@ -45,8 +44,7 @@ const ALL_NAV_ITEMS: Record<string, NavItemConfig> = {
   'loan-tiers': { key: 'loan-tiers', path: '/loan-tiers', label: 'Loan Tiers', icon: Sliders },
   'master-data': { key: 'master-data', path: '/master-data', label: 'Master Data', icon: Database },
   branches: { key: 'branches', path: '/branches', label: 'Branches', icon: Building2 },
-  staff: { key: 'staff', path: '/staff', label: 'Staff', icon: UserCheck },
-  import: { key: 'import', path: '/import', label: 'Import', icon: Upload }
+  staff: { key: 'staff', path: '/staff', label: 'Staff', icon: UserCheck }
 };
 
 const STAFF_PRIORITY = ['collections', 'groups', 'enquiries', 'loans', 'customers', 'cashbook', 'expenses'];
@@ -65,8 +63,7 @@ const MANAGER_ADMIN_PRIORITY = [
   'loan-tiers',
   'master-data',
   'branches',
-  'staff',
-  'import'
+  'staff'
 ];
 
 export const MobileBottomNav: React.FC = () => {
@@ -97,28 +94,28 @@ export const MobileBottomNav: React.FC = () => {
   }, [user, priorityOrder]);
 
   const baseTabClass =
-    'flex flex-col items-center justify-center flex-1 py-1.5 px-1 rounded-xl text-[10px] font-bold transition select-none cursor-pointer';
+    'flex flex-col items-center justify-center flex-1 py-1 px-1 rounded-xl text-[10px] font-bold transition select-none cursor-pointer';
 
   const getTabClass = (path: string) => {
     const isActive = location.pathname === path || (path !== '/' && location.pathname.startsWith(path));
     return `${baseTabClass} ${
       isActive
-        ? 'text-amber-500 dark:text-amber-400 bg-amber-500/10'
-        : 'text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200'
+        ? 'bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 text-stone-950 font-bold shadow-md shadow-amber-900/40'
+        : 'text-stone-300 hover:text-amber-200 hover:bg-[#251b14]'
     }`;
   };
 
   return (
     <nav
       aria-label="Mobile Navigation"
-      className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#fffdfa]/95 dark:bg-[#18120e]/95 backdrop-blur-md border-t border-[#ece3d4] dark:border-[#382d24] px-2 py-1 flex items-center justify-around shadow-lg no-print pb-safe"
+      className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#18120e] text-stone-200 border-t border-amber-950/80 shadow-[0_-4px_24px_rgba(0,0,0,0.5)] px-2 py-1 flex items-center justify-around no-print pb-safe"
     >
       {visibleItems.map((item) => {
         const IconComponent = item.icon;
         return (
           <NavLink key={item.key} to={item.path} className={getTabClass(item.path)}>
             <IconComponent className="w-5 h-5 mb-0.5 shrink-0" />
-            <span className="truncate max-w-[64px] text-center">{item.label}</span>
+            <span className="truncate max-w-[64px] text-center font-bold">{item.label}</span>
           </NavLink>
         );
       })}
@@ -127,11 +124,11 @@ export const MobileBottomNav: React.FC = () => {
       <button
         type="button"
         onClick={toggleMobile}
-        className={`${baseTabClass} text-stone-500 dark:text-stone-400 hover:text-amber-600`}
+        className={`${baseTabClass} text-stone-300 hover:text-amber-200 hover:bg-[#251b14]`}
         title="Open Full Menu"
       >
         <Menu className="w-5 h-5 mb-0.5 shrink-0" />
-        <span>Menu</span>
+        <span className="font-bold">Menu</span>
       </button>
     </nav>
   );

@@ -1,14 +1,52 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Clock, Phone, MessageSquare, CheckCircle, Search, Filter, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
+import { 
+  Phone, 
+  MessageSquare, 
+  Search, 
+  Filter, 
+  ArrowUp, 
+  ArrowDown, 
+  ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight
+} from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
 import { useDebounce } from '../hooks/useDebounce';
+import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
+import { useProgressiveRender } from '../utils/useProgressiveRender';
 
 const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
 
+const GlassPendingTableSkeleton: React.FC = () => (
+  <>
+    {[1, 2, 3, 4, 5, 6].map((rowIdx) => (
+      <tr key={rowIdx} className="border-b border-[#ece3d4]/70 dark:border-amber-900/20 animate-pulse">
+        <td colSpan={12} className="px-4 py-3.5">
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="h-3.5 w-28 bg-stone-300 dark:bg-stone-700 rounded-md" />
+              <div className="h-2.5 w-20 bg-stone-200 dark:bg-stone-800 rounded" />
+            </div>
+            <div className="h-3.5 w-24 bg-stone-200 dark:bg-stone-800 rounded-md" />
+            <div className="h-6 w-20 bg-stone-200 dark:bg-stone-800 rounded-lg hidden md:block" />
+            <div className="h-4 w-16 bg-rose-500/20 rounded-md" />
+            <div className="h-4 w-16 bg-emerald-500/20 rounded-md" />
+            <div className="h-4 w-20 bg-amber-500/20 rounded-md" />
+            <div className="h-6 w-16 bg-stone-200 dark:bg-stone-800 rounded-lg" />
+            <div className="h-7 w-20 bg-amber-500/20 rounded-xl" />
+          </div>
+        </td>
+      </tr>
+    ))}
+  </>
+);
+
 export const Pending: React.FC = () => {
-  const { selectedBranchId } = useBranch();
+  const { selectedBranchId, isReadOnlyBranch } = useBranch();
   const queryClient = useQueryClient();
   const [selectedDay, setSelectedDay] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'OVERDUE' | 'BAD_DEBT'>('ALL');
@@ -143,6 +181,18 @@ export const Pending: React.FC = () => {
         const cmp = (a.staffName || '').localeCompare(b.staffName || '');
         return sortDir === 'asc' ? cmp : -cmp;
       }
+      if (sortCol === 'customerPhone') {
+        const cmp = (a.customerPhone || '').localeCompare(b.customerPhone || '', undefined, { numeric: true });
+        return sortDir === 'asc' ? cmp : -cmp;
+      }
+      if (sortCol === 'nomineePhone') {
+        const cmp = (a.nomineePhone || '').localeCompare(b.nomineePhone || '', undefined, { numeric: true });
+        return sortDir === 'asc' ? cmp : -cmp;
+      }
+      if (sortCol === 'remarks') {
+        const cmp = (a.remarks || '').localeCompare(b.remarks || '');
+        return sortDir === 'asc' ? cmp : -cmp;
+      }
       return 0;
     });
   }, [followUps, sortCol, sortDir]);
@@ -156,6 +206,12 @@ export const Pending: React.FC = () => {
     if (pageSize === 'ALL') return sortedFollowUps;
     return sortedFollowUps.slice(startIndex, endIndex);
   }, [sortedFollowUps, startIndex, endIndex, pageSize]);
+
+  const visiblePendingCount = useProgressiveRender(pagedFollowUps.length, 15, 25, Boolean(debouncedSearch.trim()));
+  const renderedFollowUps = useMemo(
+    () => pagedFollowUps.slice(0, visiblePendingCount),
+    [pagedFollowUps, visiblePendingCount]
+  );
 
   return (
     <div className="space-y-6">
@@ -176,8 +232,8 @@ export const Pending: React.FC = () => {
             key={day}
             onClick={() => setSelectedDay(day)}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${selectedDay === day
-                ? 'bg-slate-900 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                ? 'bg-[#251b14] dark:bg-amber-600 text-amber-300 dark:text-white shadow-xs border border-amber-800/60 dark:border-amber-500'
+                : 'bg-white dark:bg-[#23160e] border border-slate-200 dark:border-[#442a1b] text-slate-600 dark:text-stone-300 hover:bg-slate-50 dark:hover:bg-[#2c1c12]'
               }`}
           >
             {day === 'ALL' ? 'All Weekdays' : `${day} Route`}
@@ -227,51 +283,76 @@ export const Pending: React.FC = () => {
           </button>
         </div>
 
-        {/* Search Bar */}
-        <div className="relative max-w-xs w-full">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search borrower, phone, group..."
-            className="w-full pl-9 pr-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:outline-none focus:border-amber-600 shadow-xs"
-          />
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          {/* Page Size Selector */}
+          <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+            <span className="text-[11px] text-stone-500 font-bold uppercase tracking-wider">Per Page:</span>
+            {([50, 100, 200, 'ALL'] as (number | 'ALL')[]).map((size) => (
+              <button
+                key={size}
+                type="button"
+                onClick={() => { setPageSize(size); setCurrentPage(1); }}
+                className={`px-2.5 py-1 text-xs font-bold rounded-lg transition cursor-pointer ${
+                  pageSize === size
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'bg-white text-stone-700 border border-[#ded3be] hover:bg-stone-100'
+                }`}
+              >
+                {size === 'ALL' ? `All (${totalCount})` : size}
+              </button>
+            ))}
+          </div>
+
+          {/* Search Bar */}
+          <div className="relative max-w-xs w-full">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search borrower, phone, group..."
+              className="w-full pl-9 pr-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:outline-none focus:border-amber-600 shadow-xs"
+            />
+          </div>
         </div>
       </div>
 
-      {/* KPI Overdue & Bad Debts Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Actual Pending</p>
-          <p className="text-xl font-black text-rose-600 mt-1">₹{Number(summary.totalActualPending || 0).toLocaleString('en-IN')}</p>
-          <p className="text-[10px] text-slate-400 mt-0.5">Calculated system outstanding</p>
+      {/* KPI Overdue & Bad Debts Summary Cards with Frosted Glass Effect */}
+      {isLoading ? (
+        <GlassStatCardSkeleton count={4} />
+      ) : (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="glass-card p-4 rounded-2xl">
+            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Actual Pending</p>
+            <p className="text-xl font-black text-rose-600 mt-1">₹{Number(summary.totalActualPending || 0).toLocaleString('en-IN')}</p>
+            <p className="text-[10px] text-slate-400 mt-0.5">Calculated system outstanding</p>
+          </div>
+          <div className="glass-card p-4 rounded-2xl">
+            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Savings</p>
+            <p className="text-xl font-black text-emerald-600 mt-1">₹{Number(summary.totalSavings || 0).toLocaleString('en-IN')}</p>
+            <p className="text-[10px] text-slate-400 mt-0.5">Held security deposits</p>
+          </div>
+          <div className="glass-card p-4 rounded-2xl">
+            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Net Balance Pending</p>
+            <p className="text-xl font-black text-amber-800 mt-1">₹{Number(summary.totalBalancePending || 0).toLocaleString('en-IN')}</p>
+            <p className="text-[10px] text-slate-400 mt-0.5">Actual minus savings</p>
+          </div>
+          <div className="glass-card p-4 rounded-2xl">
+            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+              {statusFilter === 'BAD_DEBT' ? 'Bad Debts Accounts' : statusFilter === 'OVERDUE' ? 'Delinquent Borrowers' : 'Overdue & Bad Debts'}
+            </p>
+            <p className={`text-xl font-black mt-1 ${statusFilter === 'BAD_DEBT' ? 'text-purple-700' : 'text-amber-600'}`}>
+              {statusFilter === 'BAD_DEBT' ? (summary.totalBadDebtsCount || 0) : statusFilter === 'OVERDUE' ? (summary.totalOverdueCount ?? summary.totalRecords ?? 0) : (summary.totalRecords || 0)}
+            </p>
+            <p className="text-[10px] text-slate-400 mt-0.5">
+              {statusFilter === 'BAD_DEBT' ? 'Unrecoverable / non-accruing' : statusFilter === 'OVERDUE' ? 'Accounts requiring field visits' : `${summary.totalOverdueCount || 0} Overdue • ${summary.totalBadDebtsCount || 0} Bad Debts`}
+            </p>
+          </div>
         </div>
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Savings</p>
-          <p className="text-xl font-black text-emerald-600 mt-1">₹{Number(summary.totalSavings || 0).toLocaleString('en-IN')}</p>
-          <p className="text-[10px] text-slate-400 mt-0.5">Held security deposits</p>
-        </div>
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Net Balance Pending</p>
-          <p className="text-xl font-black text-amber-800 mt-1">₹{Number(summary.totalBalancePending || 0).toLocaleString('en-IN')}</p>
-          <p className="text-[10px] text-slate-400 mt-0.5">Actual minus savings</p>
-        </div>
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-            {statusFilter === 'BAD_DEBT' ? 'Bad Debts Accounts' : statusFilter === 'OVERDUE' ? 'Delinquent Borrowers' : 'Overdue & Bad Debts'}
-          </p>
-          <p className={`text-xl font-black mt-1 ${statusFilter === 'BAD_DEBT' ? 'text-purple-700' : 'text-amber-600'}`}>
-            {statusFilter === 'BAD_DEBT' ? (summary.totalBadDebtsCount || 0) : statusFilter === 'OVERDUE' ? (summary.totalOverdueCount ?? summary.totalRecords ?? 0) : (summary.totalRecords || 0)}
-          </p>
-          <p className="text-[10px] text-slate-400 mt-0.5">
-            {statusFilter === 'BAD_DEBT' ? 'Unrecoverable / non-accruing' : statusFilter === 'OVERDUE' ? 'Accounts requiring field visits' : `${summary.totalOverdueCount || 0} Overdue • ${summary.totalBadDebtsCount || 0} Bad Debts`}
-          </p>
-        </div>
-      </div>
+      )}
 
       {/* Overdue Table */}
-      <div className="bg-[#fffdfa] dark:bg-[#23160e] rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs overflow-hidden">
+      <div className="glass-card rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
@@ -296,8 +377,26 @@ export const Pending: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="px-4 py-3">Customer Phone</th>
-                <th className="px-4 py-3">Nominee Phone</th>
+                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('customerPhone')}>
+                  <div className="flex items-center gap-1">
+                    <span>Customer Phone</span>
+                    {sortCol === 'customerPhone' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
+                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('nomineePhone')}>
+                  <div className="flex items-center gap-1">
+                    <span>Nominee Phone</span>
+                    {sortCol === 'nomineePhone' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
                 <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('status')}>
                   <div className="flex items-center gap-1">
                     <span>Status</span>
@@ -358,19 +457,24 @@ export const Pending: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="px-4 py-3">Remarks / Action</th>
+                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('remarks')}>
+                  <div className="flex items-center gap-1">
+                    <span>Remarks / Action</span>
+                    {sortCol === 'remarks' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
                 <th className="px-4 py-3 text-right">Update</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
               {isLoading ? (
-                <tr>
-                  <td colSpan={12} className="text-center py-10 text-stone-400 font-medium">
-                    Loading overdue & bad debt collection records...
-                  </td>
-                </tr>
-              ) : pagedFollowUps.length > 0 ? (
-                pagedFollowUps.map((f: any) => (
+                <GlassPendingTableSkeleton />
+              ) : renderedFollowUps.length > 0 ? (
+                renderedFollowUps.map((f: any) => (
                   <tr key={f._id} className="hover:bg-slate-50/80 transition">
                     <td className="px-4 py-3 font-semibold text-slate-900">{f.customerName}</td>
                     <td className="px-4 py-3 text-slate-700 font-medium">
@@ -437,15 +541,19 @@ export const Pending: React.FC = () => {
                       )}
                     </td>
                     <td className="px-4 py-3 text-slate-700 font-medium">{f.staffName || 'Staff'}</td>
-                    <td className="px-4 py-3 text-slate-600 italic max-w-xs truncate">{f.remarks || 'No notes'}</td>
+                    <td className="px-4 py-3 text-slate-600 italic min-w-[180px] whitespace-normal break-words">{f.remarks || 'No notes'}</td>
                     <td className="px-4 py-3 text-right">
-                      <button
-                        onClick={() => handleOpenFollowUp(f)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition cursor-pointer"
-                      >
-                        <MessageSquare className="w-3.5 h-3.5" />
-                        <span>Log Action</span>
-                      </button>
+                      {isReadOnlyBranch ? (
+                        <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
+                      ) : (
+                        <button
+                          onClick={() => handleOpenFollowUp(f)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition cursor-pointer"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>Log Action</span>
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -460,71 +568,64 @@ export const Pending: React.FC = () => {
           </table>
         </div>
 
-        {/* Pagination Toolbar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#f6f0e4] border-t border-[#ded3be] text-xs">
-          {/* Per Page Selector */}
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-amber-950">Per Page:</span>
-            <div className="inline-flex items-center gap-1 bg-white p-1 rounded-xl border border-[#ded3be] shadow-2xs">
-              {[50, 100, 200].map((size) => (
-                <button
-                  key={size}
-                  type="button"
-                  onClick={() => { setPageSize(size); setCurrentPage(1); }}
-                  className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
-                    pageSize === size
-                      ? 'bg-[#251b14] text-amber-300 shadow-xs'
-                      : 'text-stone-600 hover:text-stone-900 hover:bg-[#faf6ee]'
-                  }`}
-                >
-                  {size}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => { setPageSize('ALL'); setCurrentPage(1); }}
-                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
-                  pageSize === 'ALL'
-                    ? 'bg-[#251b14] text-amber-300 shadow-xs'
-                    : 'text-stone-600 hover:text-stone-900 hover:bg-[#faf6ee]'
-                }`}
-              >
-                All ({totalCount})
-              </button>
-            </div>
-          </div>
-
-          {/* Showing X to Y of Z */}
+        {/* Pagination Footer (matching Customers.tsx) */}
+        <div className="px-4 py-3 bg-[#fbf7f0] border-t border-[#ded3be] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
           <div className="text-stone-600 font-medium">
-            Showing <span className="font-bold text-stone-900">{totalCount > 0 ? startIndex + 1 : 0}</span> to{' '}
-            <span className="font-bold text-stone-900">{endIndex}</span> of{' '}
-            <span className="font-bold text-stone-900">{totalCount}</span> accounts
+            Showing{' '}
+            <span className="font-bold text-stone-900">
+              {totalCount === 0 ? 0 : startIndex + 1}
+            </span>
+            {' '}–{' '}
+            <span className="font-bold text-stone-900">
+              {endIndex}
+            </span>
+            {' '}of{' '}
+            <span className="font-bold text-amber-900">{totalCount}</span> {statusFilter === 'BAD_DEBT' ? 'Bad Debts Accounts' : 'Overdue Accounts'}
           </div>
 
-          {/* Navigation Controls */}
-          {totalPages > 1 && (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={currentPage <= 1}
-                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                className="px-3 py-1.5 rounded-xl font-bold bg-white border border-[#ded3be] text-stone-700 hover:bg-[#faf6ee] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
-              >
-                Previous
-              </button>
-              <span className="px-2 font-bold text-stone-700">
-                Page {currentPage} of {totalPages}
-              </span>
-              <button
-                type="button"
-                disabled={currentPage >= totalPages}
-                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                className="px-3 py-1.5 rounded-xl font-bold bg-white border border-[#ded3be] text-stone-700 hover:bg-[#faf6ee] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
-              >
-                Next
-              </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCurrentPage(1)}
+              disabled={currentPage <= 1}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="First Page"
+            >
+              <ChevronsLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+              disabled={currentPage <= 1}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Previous Page"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <div className="px-3 py-1 bg-white border border-[#ded3be] rounded-lg font-bold text-stone-900 text-xs">
+              Page {currentPage} of {Math.max(1, totalPages)}
             </div>
-          )}
+
+            <button
+              type="button"
+              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+              disabled={currentPage >= totalPages}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Next Page"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setCurrentPage(totalPages)}
+              disabled={currentPage >= totalPages}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Last Page"
+            >
+              <ChevronsRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
 

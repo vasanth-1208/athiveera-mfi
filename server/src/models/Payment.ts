@@ -14,6 +14,7 @@ export interface IPaymentAllocation {
 
 export interface IPayment extends Document {
   receiptNumber: string;
+  clientMutationId?: string;
   loanId: mongoose.Types.ObjectId;
   customerId: mongoose.Types.ObjectId;
   groupId: mongoose.Types.ObjectId;
@@ -36,6 +37,7 @@ export interface IPayment extends Document {
 const PaymentSchema: Schema = new Schema(
   {
     receiptNumber: { type: String, required: true, unique: true, uppercase: true },
+    clientMutationId: { type: String, unique: true, sparse: true },
     loanId: { type: Schema.Types.ObjectId, ref: 'Loan', required: true },
     customerId: { type: Schema.Types.ObjectId, ref: 'Customer', required: true },
     groupId: { type: Schema.Types.ObjectId, ref: 'Group', required: true },

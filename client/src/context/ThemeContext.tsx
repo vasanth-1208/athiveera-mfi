@@ -11,32 +11,44 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
+const applyThemeToDom = (targetTheme: Theme) => {
+  try {
+    const root = document.documentElement;
+    if (targetTheme === 'dark') {
+      root.classList.add('dark');
+      root.classList.remove('light');
+      root.style.colorScheme = 'dark';
+      root.style.backgroundColor = '#170f09';
+    } else {
+      root.classList.remove('dark');
+      root.classList.add('light');
+      root.style.colorScheme = 'light';
+      root.style.backgroundColor = '#fbf9f5';
+    }
+    const targetColor = targetTheme === 'dark' ? '#18120e' : '#251b14';
+    document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+      meta.setAttribute('content', targetColor);
+    });
+  } catch {
+    // ignore
+  }
+};
+
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<Theme>(() => {
     try {
       const saved = localStorage.getItem('athiveera_theme');
-      if (saved === 'dark' || saved === 'light') return saved;
-      return 'light';
+      const initial: Theme = saved === 'dark' ? 'dark' : 'light';
+      applyThemeToDom(initial);
+      return initial;
     } catch {
       return 'light';
     }
   });
 
   useEffect(() => {
+    applyThemeToDom(theme);
     try {
-      const root = document.documentElement;
-      if (theme === 'dark') {
-        root.classList.add('dark');
-        root.classList.remove('light');
-      } else {
-        root.classList.remove('dark');
-        root.classList.add('light');
-      }
-      const targetColor = theme === 'dark' ? '#18120e' : '#251b14';
-      const metaThemes = document.querySelectorAll('meta[name="theme-color"]');
-      metaThemes.forEach((meta) => {
-        meta.setAttribute('content', targetColor);
-      });
       localStorage.setItem('athiveera_theme', theme);
     } catch {
       // ignore

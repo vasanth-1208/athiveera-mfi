@@ -3,10 +3,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { 
   ArrowLeft, 
-  HandCoins, 
-  Coins, 
   Phone, 
-  User, 
   Clock, 
   Calculator, 
   CheckCircle2, 
@@ -19,16 +16,22 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useBranch } from '../context/BranchContext';
 import { formatProductTierName } from './Loans';
+import { getLocalDateString } from '../utils/dateUtils';
+import { SortableTh } from '../components/SortableTh';
+import { useTableSort } from '../utils/tableSort';
 
 export const LoanDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { user, isAdmin, isManager } = useAuth();
-  const isManagerOrAdmin = isAdmin || isManager;
+  const { isReadOnlyBranch } = useBranch();
+  const { user, isAdmin, isBranchAdmin, isManager } = useAuth();
+  const isManagerOrAdmin = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const canDelete = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
   const queryClient = useQueryClient();
   const [isSettleModalOpen, setIsSettleModalOpen] = useState(false);
-  const [settleDate, setSettleDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [settleDate, setSettleDate] = useState<string>(getLocalDateString());
   const [settleMethod, setSettleMethod] = useState<'CASH' | 'UPI' | 'BANK_TRANSFER'>('CASH');
   const [settleRemarks, setSettleRemarks] = useState('');
   const [manualDiscount, setManualDiscount] = useState<number>(0);
@@ -85,7 +88,7 @@ export const LoanDetail: React.FC = () => {
   const { data: quoteData } = useQuery({
     queryKey: ['settlementQuote', id],
     queryFn: () => api.getSettlementQuote(id!),
-    enabled: !!id && data?.loan?.status === 'ACTIVE'
+    enabled: !!id && (data?.loan?.status === 'ACTIVE' || data?.loan?.status === 'OVERDUE')
   });
 
   const disburseMutation = useMutation({
@@ -188,6 +191,30 @@ export const LoanDetail: React.FC = () => {
     }
   };
 
+  const rawInstallments = data?.installments || [];
+  const rawPayments = data?.payments || [];
+
+  const { sortState: instSortState, toggleSort: toggleInstSort, sortedRows: sortedInstallments } = useTableSort(rawInstallments, {
+    installmentNumber: (i: any) => Number(i.installmentNumber || 0),
+    dueDate: (i: any) => i.dueDate || '',
+    expectedAmount: (i: any) => Number(i.expectedAmount || 0),
+    allocatedPrincipal: (i: any) => Number(i.allocatedPrincipal || 0),
+    allocatedInterest: (i: any) => Number(i.allocatedInterest || 0),
+    allocatedSavings: (i: any) => Number(i.allocatedSavings || 0),
+    paidAmount: (i: any) => Number(i.paidAmount || 0),
+    balanceAmount: (i: any) => Number(i.balanceAmount || 0),
+    status: (i: any) => i.status || ''
+  });
+
+  const { sortState: paySortState, toggleSort: togglePaySort, sortedRows: sortedPayments } = useTableSort(rawPayments, {
+    paymentDate: (p: any) => p.paymentDate || p.createdAt || '',
+    amount: (p: any) => Number(p.amount || 0),
+    paymentMethod: (p: any) => p.paymentMethod || '',
+    receiptNumber: (p: any) => p.receiptNumber || '',
+    collector: (p: any) => p.collectorId?.name || p.collectorName || 'Branch Staff',
+    remarks: (p: any) => (p.isReversed ? 'REVERSED' : p.remarks || 'Master Ledger Repayment')
+  });
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center min-h-[300px]">
@@ -197,8 +224,8 @@ export const LoanDetail: React.FC = () => {
   }
 
   const loan = data?.loan;
-  const installments = data?.installments || [];
-  const payments = data?.payments || [];
+  const installments = sortedInstallments;
+  const payments = sortedPayments;
   const quote = quoteData?.quote;
 
   const totalPaid = (loan?.status === 'SETTLED' || loan?.status === 'CLOSED')
@@ -248,7 +275,7 @@ export const LoanDetail: React.FC = () => {
             </button>
           )}
 
-          {isAdmin && (
+          {canDelete && (
             <button
               onClick={handleDeleteLoan}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs border border-rose-300 transition cursor-pointer shadow-xs"
@@ -356,7 +383,7 @@ export const LoanDetail: React.FC = () => {
             </>
           )}
 
-          {loan.status === 'APPROVED' && (
+          {isManagerOrAdmin && loan.status === 'APPROVED' && (
             <button
               onClick={() => disburseMutation.mutate()}
               disabled={disburseMutation.isPending}
@@ -372,7 +399,7 @@ export const LoanDetail: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer"
             >
               <Calculator className="w-4 h-4" />
-              <span>Early Loan Payoff Quote</span>
+              <span>{isReadOnlyBranch ? 'View Payoff Quote' : 'Early Loan Payoff Quote'}</span>
             </button>
           )}
         </div>
@@ -478,15 +505,15 @@ export const LoanDetail: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-100 sticky top-0 text-slate-600 font-semibold uppercase tracking-wider border-b border-slate-200">
               <tr>
-                <th className="px-4 py-2.5">Week</th>
-                <th className="px-4 py-2.5">Due Date</th>
-                <th className="px-4 py-2.5">Expected</th>
-                <th className="px-4 py-2.5">Principal</th>
-                <th className="px-4 py-2.5">Interest</th>
-                <th className="px-4 py-2.5">Savings</th>
-                <th className="px-4 py-2.5">Paid</th>
-                <th className="px-4 py-2.5">Balance</th>
-                <th className="px-4 py-2.5 text-right">Status</th>
+                <SortableTh label="Week" sortKey="installmentNumber" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" />
+                <SortableTh label="Due Date" sortKey="dueDate" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" />
+                <SortableTh label="Expected" sortKey="expectedAmount" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Principal" sortKey="allocatedPrincipal" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Interest" sortKey="allocatedInterest" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Savings" sortKey="allocatedSavings" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Paid" sortKey="paidAmount" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Balance" sortKey="balanceAmount" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Status" sortKey="status" sortState={instSortState} onSort={toggleInstSort} align="right" className="py-2.5" />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -535,12 +562,12 @@ export const LoanDetail: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-[#fbf7f0] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
               <tr>
-                <th className="px-4 py-2.5">Date & Time</th>
-                <th className="px-4 py-2.5">Amount Collected</th>
-                <th className="px-4 py-2.5">Method</th>
-                <th className="px-4 py-2.5">Receipt #</th>
-                <th className="px-4 py-2.5">Collector</th>
-                <th className="px-4 py-2.5">Notes / Status</th>
+                <SortableTh label="Date & Time" sortKey="paymentDate" sortState={paySortState} onSort={togglePaySort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Amount Collected" sortKey="amount" sortState={paySortState} onSort={togglePaySort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Method" sortKey="paymentMethod" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
+                <SortableTh label="Receipt #" sortKey="receiptNumber" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
+                <SortableTh label="Collector" sortKey="collector" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
+                <SortableTh label="Notes / Status" sortKey="remarks" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
@@ -591,9 +618,9 @@ export const LoanDetail: React.FC = () => {
 
       {/* Early Settlement Modal with Manual Discount Entry & Savings Refund Breakdown */}
       {isSettleModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
-          <div className="bg-[#fffdfa] rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-amber-900/30">
-            <div className="flex items-center justify-between border-b border-[#ded3be] pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#fffdfa] rounded-2xl max-w-lg w-full max-h-[92vh] flex flex-col p-6 shadow-2xl border border-amber-900/30 my-auto">
+            <div className="flex items-center justify-between border-b border-[#ded3be] pb-3 shrink-0">
               <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                 <Calculator className="w-5 h-5 text-amber-700" />
                 <span>Early Loan Settlement & Account Closure</span>
@@ -607,8 +634,10 @@ export const LoanDetail: React.FC = () => {
               </button>
             </div>
 
-            {/* Financial Overview Card */}
-            <div className="bg-[#fcf9f2] border border-[#ded3be] rounded-xl p-4 space-y-3.5 text-xs">
+            {/* Scrollable Modal Content */}
+            <div className="overflow-y-auto space-y-4 my-2 pr-1">
+              {/* Financial Overview Card */}
+              <div className="bg-[#fcf9f2] border border-[#ded3be] rounded-xl p-4 space-y-3.5 text-xs">
               <div className="flex items-center justify-between border-b border-[#ece3d4] pb-2">
                 <span className="text-stone-600 font-bold">Elapsed Duration:</span>
                 <span className="font-bold text-stone-900 font-mono">
@@ -747,85 +776,96 @@ export const LoanDetail: React.FC = () => {
                 />
               </div>
             </div>
+          </div>
 
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be] text-xs">
+            {/* Sticky Modal Footer */}
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be] text-xs shrink-0">
               <button
                 onClick={() => setIsSettleModalOpen(false)}
                 className="px-4 py-2 border border-[#ded3be] rounded-xl font-bold text-stone-700 hover:bg-[#faf6ee] cursor-pointer"
               >
                 Cancel
               </button>
-              <button
-                onClick={() => {
-                  const totalBalance = quote?.outstandingTotal ?? outstandingTotal ?? 0;
-                  const savingsRefund = loan?.savingsAmount ?? quote?.savingsAmount ?? 0;
-                  const discountVal = Math.max(0, manualDiscount || 0);
-                  const netPayoffAmount = Math.max(0, totalBalance - discountVal - (deductSavings ? savingsRefund : 0));
+              {!isReadOnlyBranch ? (
+                <button
+                  onClick={() => {
+                    const totalBalance = quote?.outstandingTotal ?? outstandingTotal ?? 0;
+                    const savingsRefund = loan?.savingsAmount ?? quote?.savingsAmount ?? 0;
+                    const discountVal = Math.max(0, manualDiscount || 0);
+                    const netPayoffAmount = Math.max(0, totalBalance - discountVal - (deductSavings ? savingsRefund : 0));
 
-                  settleMutation.mutate({
-                    paymentMethod: settleMethod,
-                    remarks: settleRemarks,
-                    discountAmount: discountVal,
-                    deductSavings,
-                    settlementAmount: netPayoffAmount,
-                    settlementDate: settleDate
-                  });
-                }}
-                disabled={settleMutation.isPending}
-                className="px-5 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl font-bold shadow-md shadow-amber-900/20 cursor-pointer disabled:opacity-50"
-              >
-                {settleMutation.isPending ? 'Closing Loan...' : 'Confirm Early Settlement & Close Loan'}
-              </button>
+                    settleMutation.mutate({
+                      paymentMethod: settleMethod,
+                      remarks: settleRemarks,
+                      discountAmount: discountVal,
+                      deductSavings,
+                      settlementAmount: netPayoffAmount,
+                      settlementDate: settleDate
+                    });
+                  }}
+                  disabled={settleMutation.isPending}
+                  className="px-5 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl font-bold shadow-md shadow-amber-900/20 cursor-pointer disabled:opacity-50"
+                >
+                  {settleMutation.isPending ? 'Closing Loan...' : 'Confirm Early Settlement & Close Loan'}
+                </button>
+              ) : (
+                <div className="px-3 py-1.5 bg-amber-50 border border-amber-300 rounded-xl font-bold text-amber-800 text-xs">
+                  🔒 Read-Only Inspection: Settlement execution is locked outside your assigned branch.
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* Transfer Staff Modal */}
+      {/* Assign / Transfer Staff Modal */}
       {isAssignModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-slate-200">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <UserCheck className="w-5 h-5 text-amber-600" />
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#fffdfa] dark:bg-[#1f1610] rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl border border-[#ded3be] dark:border-[#38251b] my-auto">
+            <div className="flex items-center justify-between border-b border-[#ded3be] dark:border-[#38251b] pb-3">
+              <h3 className="text-base font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                <UserCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />
                 <span>Transfer / Assign Collection Staff</span>
               </h3>
               <button
                 onClick={() => setIsAssignModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 text-xl font-bold cursor-pointer"
+                className="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 text-xl font-bold cursor-pointer"
               >
                 &times;
               </button>
             </div>
 
             <div className="text-xs space-y-3">
-              <div className="bg-amber-50/70 p-3 rounded-xl border border-amber-200/60">
-                <p className="font-bold text-slate-900">{loan.customerId?.name}</p>
-                <p className="text-slate-600">Account #{loan.loanNumber} • ₹{loan.principal?.toLocaleString('en-IN')}</p>
-                <p className="text-[11px] text-amber-900 font-bold mt-1">Currently assigned: {loan.assignedStaffName || 'Branch Manager'}</p>
+              <div className="bg-amber-50/80 dark:bg-amber-950/40 p-3.5 rounded-xl border border-amber-200/70 dark:border-amber-800/60 shadow-xs">
+                <p className="font-black text-stone-900 dark:text-amber-100 text-sm">{loan.customerId?.name}</p>
+                <p className="text-stone-600 dark:text-stone-400 font-medium mt-0.5">Account #{loan.loanNumber} • ₹{loan.principal?.toLocaleString('en-IN')}</p>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100/90 dark:bg-amber-900/60 border border-amber-300 dark:border-amber-700/80 text-[11px] font-bold text-amber-950 dark:text-amber-200 mt-2">
+                  <span>Currently assigned:</span>
+                  <span className="font-black text-amber-900 dark:text-amber-100">{loan.assignedStaffName || 'Branch Manager'}</span>
+                </div>
               </div>
 
               <div>
-                <label className="block font-bold text-slate-800 mb-1">Select Field Collection Staff *</label>
+                <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">Select Field Collection Staff *</label>
                 <select
                   value={selectedStaffId}
                   onChange={(e) => setSelectedStaffId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-bold focus:outline-none focus:border-amber-600 shadow-xs"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-[#140e0a] border border-slate-200 dark:border-[#442a1b] rounded-xl text-stone-900 dark:text-stone-100 font-bold focus:outline-none focus:border-amber-600 shadow-xs cursor-pointer"
                 >
-                  <option value="MANAGER">-- Assign to Branch Manager (Self) --</option>
+                  <option value="MANAGER" className="dark:bg-[#140e0a]">-- Assign to Branch Manager (Self) --</option>
                   {staffUsers.map((st: any) => (
-                    <option key={st._id} value={st._id}>
+                    <option key={st._id} value={st._id} className="dark:bg-[#140e0a]">
                       {st.name} ({st.phone || st.username})
                     </option>
                   ))}
                 </select>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be] dark:border-[#38251b]">
                 <button
                   type="button"
                   onClick={() => setIsAssignModalOpen(false)}
-                  className="px-3.5 py-2 border border-slate-200 rounded-xl text-slate-700 font-bold hover:bg-slate-50 cursor-pointer"
+                  className="px-3.5 py-2 border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-stone-700 dark:text-stone-300 font-bold hover:bg-[#faf6ee] dark:hover:bg-[#251b14] transition cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -929,7 +969,7 @@ export const LoanDetail: React.FC = () => {
                       type="text"
                       value={editLoanForm.assignedStaffName}
                       onChange={(e) => setEditLoanForm({ ...editLoanForm, assignedStaffName: e.target.value })}
-                      placeholder="e.g. Chandra Sekar"
+                      placeholder="Enter assigned staff name"
                       className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-amber-600"
                     />
                   </div>
@@ -963,11 +1003,12 @@ export const LoanDetail: React.FC = () => {
                       onChange={(e) => {
                         const p = parseFloat(e.target.value) || 0;
                         const i = editLoanForm.interestAmount;
+                        const s = editLoanForm.savingsAmount || 0;
                         setEditLoanForm({
                           ...editLoanForm,
                           principal: p,
-                          totalPayable: p + i,
-                          outstandingTotal: (p + i) - editLoanForm.totalPaid
+                          totalPayable: p + i + s,
+                          outstandingTotal: (p + i + s) - editLoanForm.totalPaid
                         });
                       }}
                       className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-amber-600"
@@ -983,11 +1024,12 @@ export const LoanDetail: React.FC = () => {
                       onChange={(e) => {
                         const i = parseFloat(e.target.value) || 0;
                         const p = editLoanForm.principal;
+                        const s = editLoanForm.savingsAmount || 0;
                         setEditLoanForm({
                           ...editLoanForm,
                           interestAmount: i,
-                          totalPayable: p + i,
-                          outstandingTotal: (p + i) - editLoanForm.totalPaid
+                          totalPayable: p + i + s,
+                          outstandingTotal: (p + i + s) - editLoanForm.totalPaid
                         });
                       }}
                       className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-amber-600"

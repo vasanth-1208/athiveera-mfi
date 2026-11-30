@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -14,16 +14,39 @@ import {
   Coins,
   Calendar,
   Edit3,
-  Trash2
+  Trash2,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
+import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
+import { getLocalDateString } from '../utils/dateUtils';
+import { SortableTh } from '../components/SortableTh';
+import { useTableSort } from '../utils/tableSort';
+
+const GlassTransferTableSkeleton: React.FC<{ columnsCount: number }> = ({ columnsCount }) => (
+  <>
+    {[...Array(5)].map((_, i) => (
+      <tr key={`tr-skel-${i}`} className="animate-pulse border-b border-[#ece3d4]/50">
+        {[...Array(columnsCount)].map((_, j) => (
+          <td key={`cell-${j}`} className="px-4 py-3.5">
+            <div className={`h-4 bg-stone-200/70 dark:bg-amber-900/20 rounded-md ${j === 0 ? 'w-24' : j === 1 ? 'w-20' : j === 7 ? 'w-16' : 'w-28'}`} />
+          </td>
+        ))}
+      </tr>
+    ))}
+  </>
+);
 
 export const Transfers: React.FC = () => {
-  const { selectedBranchId, selectedBranch, branches } = useBranch();
-  const { isAdmin, isManager } = useAuth();
-  const isManagerOrAdmin = isAdmin || isManager;
+  const { selectedBranchId, selectedBranch, branches, isReadOnlyBranch } = useBranch();
+  const { isAdmin, isBranchAdmin, isManager } = useAuth();
+  const canAct = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const canDelete = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlDate = searchParams.get('date');
@@ -43,7 +66,7 @@ export const Transfers: React.FC = () => {
     amount: '',
     accountType: 'CASH' as 'CASH' | 'BANK',
     purpose: '',
-    transferDate: new Date().toISOString().split('T')[0]
+    transferDate: getLocalDateString()
   });
 
   // Edit Transfer State (Manager & Admin)
@@ -54,7 +77,7 @@ export const Transfers: React.FC = () => {
     amount: '',
     accountType: 'CASH' as 'CASH' | 'BANK',
     purpose: '',
-    transferDate: new Date().toISOString().split('T')[0],
+    transferDate: getLocalDateString(),
     status: 'COMPLETED' as 'COMPLETED' | 'PENDING' | 'CANCELLED'
   });
   const [editTransferError, setEditTransferError] = useState('');
@@ -64,12 +87,19 @@ export const Transfers: React.FC = () => {
     queryFn: () => api.getTransfers({ branchId: selectedBranchId })
   });
 
+  const invalidateTransferCaches = () => {
+    queryClient.invalidateQueries({ queryKey: ['transfers'] });
+    queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+    queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+    queryClient.invalidateQueries({ queryKey: ['denominations'] });
+    queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+    queryClient.invalidateQueries({ queryKey: ['branches'] });
+  };
+
   const transferMutation = useMutation({
     mutationFn: (newTrf: any) => api.createTransfer(newTrf),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['transfers'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
+      invalidateTransferCaches();
       setIsModalOpen(false);
       setFormData({
         sourceBranchId: '',
@@ -77,17 +107,18 @@ export const Transfers: React.FC = () => {
         amount: '',
         accountType: 'CASH',
         purpose: '',
-        transferDate: new Date().toISOString().split('T')[0]
+        transferDate: getLocalDateString()
       });
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to create branch transfer');
     }
   });
 
   const updateTransferMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateTransfer(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['transfers'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
+      invalidateTransferCaches();
       setEditingTransfer(null);
       setEditTransferError('');
     },
@@ -99,9 +130,7 @@ export const Transfers: React.FC = () => {
   const deleteTransferMutation = useMutation({
     mutationFn: (id: string) => api.deleteTransfer(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['transfers'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
+      invalidateTransferCaches();
     },
     onError: (err: any) => {
       alert(err.message || 'Failed to delete branch transfer');
@@ -116,7 +145,7 @@ export const Transfers: React.FC = () => {
       amount: String(t.amount || 0),
       accountType: t.accountType || 'CASH',
       purpose: t.purpose || '',
-      transferDate: t.transferDate ? t.transferDate.split('T')[0] : new Date().toISOString().split('T')[0],
+      transferDate: t.transferDate ? getLocalDateString(t.transferDate) : getLocalDateString(),
       status: t.status || 'COMPLETED'
     });
     setEditTransferError('');
@@ -175,50 +204,87 @@ export const Transfers: React.FC = () => {
 
   const transfers = data?.transfers || [];
 
-  // Determine active branch perspective dynamically (supports any number of current and future branches)
-  const activeBranch = selectedBranch || branches[0];
+  // Determine active branch perspective dynamically (supports All Branches or any single branch)
+  const isConsolidated = !selectedBranchId;
+  const activeBranch = selectedBranch;
   const targetId = activeBranch?._id;
   const targetCode = activeBranch?.code;
-  const targetName = activeBranch?.name || 'Selected Branch';
+  const targetName = activeBranch?.name || 'All Branches';
 
-  // Dynamic aggregates
-  const receivedList = transfers.filter((t: any) => 
-    (t.destinationBranchId?._id && targetId && String(t.destinationBranchId._id) === String(targetId)) ||
-    t.destinationBranchId?.code === targetCode
-  );
+  // Dynamic aggregates (only COMPLETED transfers count toward settled inter-branch totals)
+  const completedTransfers = transfers.filter((t: any) => t.status === 'COMPLETED' || !t.status);
+  const receivedList = isConsolidated
+    ? completedTransfers
+    : completedTransfers.filter((t: any) =>
+        (t.destinationBranchId?._id && targetId && String(t.destinationBranchId._id) === String(targetId)) ||
+        t.destinationBranchId?.code === targetCode
+      );
   const totalReceived = receivedList.reduce((s: number, t: any) => s + (t.amount || 0), 0);
   const receivedCount = receivedList.length;
 
-  const paidList = transfers.filter((t: any) => 
-    (t.sourceBranchId?._id && targetId && String(t.sourceBranchId._id) === String(targetId)) ||
-    t.sourceBranchId?.code === targetCode
-  );
+  const paidList = isConsolidated
+    ? completedTransfers
+    : completedTransfers.filter((t: any) =>
+        (t.sourceBranchId?._id && targetId && String(t.sourceBranchId._id) === String(targetId)) ||
+        t.sourceBranchId?.code === targetCode
+      );
   const totalPaid = paidList.reduce((s: number, t: any) => s + (t.amount || 0), 0);
   const paidCount = paidList.length;
 
-  const netBalance = totalReceived - totalPaid;
+  const netBalance = isConsolidated ? totalReceived : (totalReceived - totalPaid);
 
-  const filteredTransfers = transfers.filter((t: any) => {
-    const isReceived = (t.destinationBranchId?._id && targetId && String(t.destinationBranchId._id) === String(targetId)) ||
-      t.destinationBranchId?.code === targetCode;
-    if (directionFilter === 'RECEIVED' && !isReceived) return false;
-    if (directionFilter === 'PAID' && isReceived) return false;
+  const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
+  const [currentPage, setCurrentPage] = useState<number>(1);
 
-    if (dateFilter) {
-      const d = (t.transferDate || t.createdAt || '').split('T')[0];
-      if (d !== dateFilter) return false;
-    }
+  const filteredTransfers = useMemo(() => {
+    return transfers.filter((t: any) => {
+      const isReceived = (t.destinationBranchId?._id && targetId && String(t.destinationBranchId._id) === String(targetId)) ||
+        t.destinationBranchId?.code === targetCode;
+      if (directionFilter === 'RECEIVED' && !isReceived) return false;
+      if (directionFilter === 'PAID' && isReceived) return false;
 
-    if (!search.trim()) return true;
-    const s = search.toLowerCase();
-    return (
-      t.transferNumber?.toLowerCase().includes(s) ||
-      t.purpose?.toLowerCase().includes(s) ||
-      String(t.amount).includes(s) ||
-      t.sourceBranchId?.name?.toLowerCase().includes(s) ||
-      t.destinationBranchId?.name?.toLowerCase().includes(s)
-    );
+      if (dateFilter) {
+        const d = (t.transferDate || t.createdAt || '').split('T')[0];
+        if (d !== dateFilter) return false;
+      }
+
+      if (!search.trim()) return true;
+      const s = search.toLowerCase();
+      return (
+        t.transferNumber?.toLowerCase().includes(s) ||
+        t.purpose?.toLowerCase().includes(s) ||
+        String(t.amount).includes(s) ||
+        t.sourceBranchId?.name?.toLowerCase().includes(s) ||
+        t.destinationBranchId?.name?.toLowerCase().includes(s)
+      );
+    });
+  }, [transfers, targetId, targetCode, directionFilter, dateFilter, search]);
+
+  const { sortState: trfSortState, toggleSort: toggleTrfSort, sortedRows: sortedTransfers } = useTableSort(filteredTransfers, {
+    transferNumber: (t: any) => t.transferNumber || '',
+    transferDate: (t: any) => t.transferDate || t.createdAt || '',
+    direction: (t: any) => {
+      const isRecv = (t.destinationBranchId?._id && targetId && String(t.destinationBranchId._id) === String(targetId)) ||
+        t.destinationBranchId?.code === targetCode;
+      return isRecv ? 'INFLOW' : 'OUTFLOW';
+    },
+    status: (t: any) => t.status || '',
+    sourceBranch: (t: any) => t.sourceBranchId?.name || '',
+    destBranch: (t: any) => t.destinationBranchId?.name || '',
+    accountType: (t: any) => t.accountType || '',
+    amount: (t: any) => Number(t.amount || 0),
+    purpose: (t: any) => t.purpose || ''
   });
+
+  const totalCount = sortedTransfers.length;
+  const totalPages = pageSize === 'ALL' ? 1 : Math.ceil(totalCount / (typeof pageSize === 'number' ? pageSize : 50));
+  const startIndex = pageSize === 'ALL' ? 0 : (currentPage - 1) * pageSize;
+  const endIndex = pageSize === 'ALL' ? totalCount : Math.min(startIndex + pageSize, totalCount);
+
+  const pagedTransfers = useMemo(() => {
+    if (pageSize === 'ALL') return sortedTransfers;
+    return sortedTransfers.slice(startIndex, endIndex);
+  }, [sortedTransfers, pageSize, startIndex, endIndex]);
 
   return (
     <div className="space-y-6">
@@ -233,74 +299,101 @@ export const Transfers: React.FC = () => {
             Canonical CASH TRANSFER register: verified liquidity movements and inter-branch settlement records across branch offices.
           </p>
         </div>
-        <button
-          onClick={() => {
-            const otherBranch = branches.find((b: any) => String(b._id) !== String(activeBranch?._id)) || branches[0];
-            setIsModalOpen(true);
-            setFormData({
-              ...formData,
-              sourceBranchId: activeBranch?._id || '',
-              destinationBranchId: otherBranch?._id || ''
-            });
-          }}
-          className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Record Branch Transfer</span>
-        </button>
+        {!isReadOnlyBranch && (
+          <button
+            onClick={() => {
+              const otherBranch = branches.find((b: any) => String(b._id) !== String(activeBranch?._id)) || branches[0];
+              setIsModalOpen(true);
+              setFormData({
+                ...formData,
+                sourceBranchId: activeBranch?._id || '',
+                destinationBranchId: otherBranch?._id || ''
+              });
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Record Branch Transfer</span>
+          </button>
+        )}
       </div>
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/15 flex items-center justify-center text-amber-800 shrink-0">
-            <FileSpreadsheet className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500">Total Transfers</p>
-            <p className="text-xl font-black text-stone-900 mt-0.5">{transfers.length}</p>
-            <p className="text-[10px] text-stone-500 font-medium">Audited Ledger Movements</p>
-          </div>
-        </div>
+        {isLoading ? (
+          <GlassStatCardSkeleton count={4} />
+        ) : (
+          <>
+            <div className="glass-card p-4 rounded-2xl flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 flex items-center justify-center text-amber-800 shrink-0">
+                <FileSpreadsheet className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-300">Total Transfers</p>
+                <p className="text-xl font-black text-stone-900 dark:text-white mt-0.5">{transfers.length}</p>
+                <p className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">Audited Ledger Movements</p>
+              </div>
+            </div>
 
-        <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 flex items-center justify-center text-emerald-700 shrink-0">
-            <ArrowDownLeft className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">Received by Branch</p>
-            <p className="text-xl font-black text-emerald-800 mt-0.5">₹{totalReceived.toLocaleString('en-IN')}</p>
-            <p className="text-[10px] text-stone-500 font-medium">{receivedCount} Inflow Transactions ({targetName})</p>
-          </div>
-        </div>
+            <div className="glass-card p-4 rounded-2xl flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/15 flex items-center justify-center text-emerald-700 shrink-0">
+                <ArrowDownLeft className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                  {isConsolidated ? 'Completed Volume' : 'Received by Branch'}
+                </p>
+                <p className="text-xl font-black text-emerald-800 dark:text-emerald-400 mt-0.5">₹{totalReceived.toLocaleString('en-IN')}</p>
+                <p className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">
+                  {receivedCount} {isConsolidated ? 'Completed Transfers' : `Inflow Transactions (${targetName})`}
+                </p>
+              </div>
+            </div>
 
-        <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-rose-500/15 flex items-center justify-center text-rose-700 shrink-0">
-            <ArrowUpRight className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-wider text-rose-800">Transferred Out</p>
-            <p className="text-xl font-black text-rose-800 mt-0.5">₹{totalPaid.toLocaleString('en-IN')}</p>
-            <p className="text-[10px] text-stone-500 font-medium">{paidCount} Outflow Transactions ({targetName})</p>
-          </div>
-        </div>
+            <div className="glass-card p-4 rounded-2xl flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 flex items-center justify-center text-rose-700 shrink-0">
+                <ArrowUpRight className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-rose-800 dark:text-rose-300">
+                  {isConsolidated ? 'Pending / Cancelled' : 'Transferred Out'}
+                </p>
+                <p className="text-xl font-black text-rose-800 dark:text-rose-400 mt-0.5">
+                  ₹{(isConsolidated
+                    ? transfers.filter((t: any) => t.status && t.status !== 'COMPLETED').reduce((s: number, t: any) => s + (t.amount || 0), 0)
+                    : totalPaid
+                  ).toLocaleString('en-IN')}
+                </p>
+                <p className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">
+                  {isConsolidated
+                    ? `${transfers.filter((t: any) => t.status && t.status !== 'COMPLETED').length} Non-Completed (${targetName})`
+                    : `${paidCount} Outflow Transactions (${targetName})`}
+                </p>
+              </div>
+            </div>
 
-        <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-700/15 flex items-center justify-center text-amber-900 shrink-0">
-            <Coins className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-wider text-amber-900">Net Balance ({targetName})</p>
-            <p className="text-xl font-black text-amber-900 mt-0.5">₹{Math.abs(netBalance).toLocaleString('en-IN')}</p>
-            <p className="text-[10px] text-stone-500 font-medium">
-              {netBalance >= 0 ? `Net Funds Received by ${targetName}` : `Net Transferred Out from ${targetName}`}
-            </p>
-          </div>
-        </div>
+            <div className="glass-card p-4 rounded-2xl flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-700/15 flex items-center justify-center text-amber-900 shrink-0">
+                <Coins className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300">Net Balance ({targetName})</p>
+                <p className="text-xl font-black text-amber-900 dark:text-amber-400 mt-0.5">
+                  ₹{(isConsolidated ? 0 : Math.abs(netBalance)).toLocaleString('en-IN')}
+                </p>
+                <p className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">
+                  {isConsolidated
+                    ? 'Inter-Branch Settled Across All Branches'
+                    : (netBalance >= 0 ? `Net Funds Received by ${targetName}` : `Net Transferred Out from ${targetName}`)}
+                </p>
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Filter Bar */}
-      <div className="bg-[#fffdfa] p-3 rounded-2xl border border-[#ded3be] shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+      <div className="glass-card p-3 rounded-2xl flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2 flex-1">
           <div className="relative flex-1 max-w-md">
             <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
@@ -355,8 +448,23 @@ export const Transfers: React.FC = () => {
           </div>
         </div>
 
-        <div className="text-xs text-stone-500 font-bold self-end sm:self-center">
-          Showing {filteredTransfers.length} of {transfers.length} Records
+        {/* Page Size Selector */}
+        <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+          <span className="text-[11px] text-stone-500 font-bold uppercase tracking-wider">Per Page:</span>
+          {([50, 100, 200, 'ALL'] as (number | 'ALL')[]).map((size) => (
+            <button
+              key={size}
+              type="button"
+              onClick={() => { setPageSize(size); setCurrentPage(1); }}
+              className={`px-2.5 py-1 text-xs font-bold rounded-lg transition cursor-pointer ${
+                pageSize === size
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'bg-white text-stone-700 border border-[#ded3be] hover:bg-stone-100'
+              }`}
+            >
+              {size === 'ALL' ? `All (${totalCount})` : size}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -388,35 +496,32 @@ export const Transfers: React.FC = () => {
       )}
 
       {/* Transfers Table */}
-      <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
+      <div className="glass-card rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
               <tr>
-                <th className="px-4 py-3">Transfer Ref #</th>
-                <th className="px-4 py-3">Transfer Date</th>
-                <th className="px-4 py-3">Direction</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Sending Branch</th>
-                <th className="px-4 py-3">Receiving Branch</th>
-                <th className="px-4 py-3">Account</th>
-                <th className="px-4 py-3">Transfer Amount</th>
-                <th className="px-4 py-3">Purpose & Ledger Remarks</th>
-                {isManagerOrAdmin && (
+                <SortableTh label="Transfer Ref #" sortKey="transferNumber" sortState={trfSortState} onSort={toggleTrfSort} />
+                <SortableTh label="Transfer Date" sortKey="transferDate" sortState={trfSortState} onSort={toggleTrfSort} defaultDir="desc" />
+                <SortableTh label="Direction" sortKey="direction" sortState={trfSortState} onSort={toggleTrfSort} />
+                <SortableTh label="Status" sortKey="status" sortState={trfSortState} onSort={toggleTrfSort} />
+                <SortableTh label="Sending Branch" sortKey="sourceBranch" sortState={trfSortState} onSort={toggleTrfSort} />
+                <SortableTh label="Receiving Branch" sortKey="destBranch" sortState={trfSortState} onSort={toggleTrfSort} />
+                <SortableTh label="Account" sortKey="accountType" sortState={trfSortState} onSort={toggleTrfSort} />
+                <SortableTh label="Transfer Amount" sortKey="amount" sortState={trfSortState} onSort={toggleTrfSort} defaultDir="desc" />
+                <SortableTh label="Purpose & Ledger Remarks" sortKey="purpose" sortState={trfSortState} onSort={toggleTrfSort} />
+                {canAct && (
                   <th className="px-4 py-3 text-right">Actions</th>
                 )}
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
               {isLoading ? (
-                <tr>
-                  <td colSpan={isManagerOrAdmin ? 10 : 9} className="text-center py-12 text-stone-400 font-medium">
-                    Loading branch transfers...
-                  </td>
-                </tr>
-              ) : filteredTransfers.length > 0 ? (
-                filteredTransfers.map((t: any) => {
-                  const isReceived = t.destinationBranchId?.code === targetCode;
+                <GlassTransferTableSkeleton columnsCount={canAct ? 10 : 9} />
+              ) : pagedTransfers.length > 0 ? (
+                pagedTransfers.map((t: any) => {
+                  const isReceived = (t.destinationBranchId?._id && targetId && String(t.destinationBranchId._id) === String(targetId)) ||
+                    t.destinationBranchId?.code === targetCode;
 
                   return (
                     <tr key={t._id} className="hover:bg-[#fbf7f0] transition">
@@ -464,7 +569,7 @@ export const Transfers: React.FC = () => {
                           {t.purpose || '-'}
                         </span>
                       </td>
-                      {isManagerOrAdmin && (
+                      {canAct && (
                         <td className="px-4 py-3.5 text-right">
                           <div className="flex items-center justify-end gap-1.5">
                             <button
@@ -476,7 +581,7 @@ export const Transfers: React.FC = () => {
                               <span>Edit</span>
                             </button>
 
-                            {isAdmin && (
+                            {canDelete && (
                               <button
                                 onClick={() => handleDeleteTransfer(t)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[11px] border border-rose-300 transition cursor-pointer"
@@ -494,13 +599,69 @@ export const Transfers: React.FC = () => {
                 })
               ) : (
                 <tr>
-                  <td colSpan={isManagerOrAdmin ? 10 : 9} className="text-center py-12 text-stone-400 font-medium">
+                  <td colSpan={canAct ? 10 : 9} className="text-center py-12 text-stone-400 font-medium">
                     No branch transfers found matching filter.
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Pagination Footer */}
+        <div className="px-4 py-3 bg-[#fbf7f0] border-t border-[#ded3be] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+          <div className="text-stone-600 font-medium">
+            Showing{' '}
+            <span className="font-bold text-stone-900">
+              {totalCount === 0 ? 0 : startIndex + 1}
+            </span>
+            {' '}–{' '}
+            <span className="font-bold text-stone-900">
+              {endIndex}
+            </span>
+            {' '}of{' '}
+            <span className="font-bold text-amber-900">{totalCount}</span> Branch Transfers
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => setCurrentPage(1)}
+              disabled={currentPage <= 1}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="First Page"
+            >
+              <ChevronsLeft className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+              disabled={currentPage <= 1}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Previous Page"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <div className="px-3 py-1 bg-white border border-[#ded3be] rounded-lg font-bold text-stone-900 text-xs">
+              Page {currentPage} of {Math.max(1, totalPages)}
+            </div>
+
+            <button
+              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+              disabled={currentPage >= totalPages}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Next Page"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setCurrentPage(totalPages)}
+              disabled={currentPage >= totalPages}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Last Page"
+            >
+              <ChevronsRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -596,7 +757,7 @@ export const Transfers: React.FC = () => {
                   required
                   value={formData.purpose}
                   onChange={(e) => setFormData({ ...formData, purpose: e.target.value })}
-                  placeholder="e.g. VIGNESH SALARY, OFFICE RENT, LOAN ISSUE PURPOSE"
+                  placeholder="e.g. STAFF SALARY, OFFICE RENT, LOAN ISSUE PURPOSE"
                   className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-amber-600"
                 />
               </div>
@@ -746,7 +907,7 @@ export const Transfers: React.FC = () => {
                   required
                   value={editTransferForm.purpose}
                   onChange={(e) => setEditTransferForm({ ...editTransferForm, purpose: e.target.value })}
-                  placeholder="e.g. VIGNESH SALARY, OFFICE RENT, LOAN ISSUE PURPOSE"
+                  placeholder="e.g. STAFF SALARY, OFFICE RENT, LOAN ISSUE PURPOSE"
                   className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-amber-600"
                 />
               </div>

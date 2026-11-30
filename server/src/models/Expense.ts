@@ -10,7 +10,7 @@ export interface IExpense extends Document {
   billRef: string;
   description: string;
   travelKM: number;
-  fuelRate: number; // default 2.16
+  fuelRate: number; // per km rate
   staffId: mongoose.Types.ObjectId | null;
   staffName: string;
   paymentMethod: 'CASH' | 'BANK';
@@ -30,7 +30,7 @@ const ExpenseSchema: Schema = new Schema(
     billRef: { type: String, default: '' },
     description: { type: String, default: '' },
     travelKM: { type: Number, default: 0 },
-    fuelRate: { type: Number, default: 2.16 },
+    fuelRate: { type: Number, default: 0 },
     staffId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     staffName: { type: String, default: '' },
     paymentMethod: { type: String, enum: ['CASH', 'BANK'], default: 'CASH' },
@@ -41,6 +41,7 @@ const ExpenseSchema: Schema = new Schema(
 );
 
 ExpenseSchema.index({ branchId: 1, expenseDate: 1 });
+ExpenseSchema.index({ branchId: 1, status: 1, expenseDate: 1 });
 ExpenseSchema.index({ category: 1 });
 ExpenseSchema.index({ voucherNumber: 1 });
 

@@ -2,13 +2,16 @@ import { Router, Request, Response } from 'express';
 import { LoanTier, expandSlabsToSchedule, IAmortizationSlab } from '../models/LoanTier';
 import { LOAN_PRODUCT_PRESETS } from '../constants/loanProducts';
 import { authenticate } from '../middleware/auth';
-import { requireRole } from '../middleware/roles';
+import { requirePageAccess, requireRole } from '../middleware/roles';
 
 const router = Router();
 router.use(authenticate);
 
+let defaultTiersSeeded = false;
+
 // Auto-seed helper: ensure all default weekly and monthly tiers exist
 async function ensureDefaultTiers() {
+  if (defaultTiersSeeded) return;
   const oldCodes = ['MONTHLY_10K_5M', 'MONTHLY_20K_10M', 'MONTHLY_25K_10M', 'MONTHLY_30K_10M', 'MONTHLY_50K_10M'];
   await LoanTier.deleteMany({ code: { $in: oldCodes } });
 
@@ -34,6 +37,7 @@ async function ensureDefaultTiers() {
       });
     }
   }
+  defaultTiersSeeded = true;
 }
 
 // GET /api/loan-tiers - Fetch all configured loan product tiers
@@ -52,7 +56,7 @@ router.get('/', async (req: Request, res: Response) => {
 });
 
 // POST /api/loan-tiers - Create a new loan product tier
-router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), requirePageAccess('loan-tiers'), async (req: Request, res: Response) => {
   try {
     const {
       code,
@@ -73,6 +77,13 @@ router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Reques
       return;
     }
 
+    for (const s of slabs) {
+      if (Number(s.fromWeek) > Number(s.toWeek) || Number(s.fromWeek) < 1 || Number(s.principal) < 0 || Number(s.interest) < 0 || Number(s.savings || 0) < 0) {
+        res.status(400).json({ success: false, message: 'Invalid amortization slab range or negative values.' });
+        return;
+      }
+    }
+
     const cleanCode = String(code).trim().toUpperCase();
     const existing = await LoanTier.findOne({ code: cleanCode });
     if (existing) {
@@ -84,6 +95,13 @@ router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Reques
     const schedule = expandSlabsToSchedule(slabs);
     const tenureWeeks = schedule.length;
     const totalPrincipal = schedule.reduce((sum, item) => sum + (Number(item.principal) || 0), 0);
+    if (totalPrincipal !== Number(principal)) {
+      res.status(400).json({
+        success: false,
+        message: `Slab principal sum (₹${totalPrincipal}) must match Loan Principal (₹${Number(principal)}).`
+      });
+      return;
+    }
     const totalInterest = schedule.reduce((sum, item) => sum + (Number(item.interest) || 0), 0);
     const totalSavings = schedule.reduce((sum, item) => sum + (Number(item.savings) || 0), 0);
     const totalPayable = schedule.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
@@ -116,7 +134,7 @@ router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Reques
 });
 
 // PUT /api/loan-tiers/:id - Modify an existing loan product tier
-router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), requirePageAccess('loan-tiers'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const {
@@ -158,8 +176,23 @@ router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Requ
     if (sortOrder !== undefined) tier.sortOrder = Number(sortOrder);
 
     if (slabs && Array.isArray(slabs) && slabs.length > 0) {
-      tier.slabs = slabs;
+      for (const s of slabs) {
+        if (Number(s.fromWeek) > Number(s.toWeek) || Number(s.fromWeek) < 1 || Number(s.principal) < 0 || Number(s.interest) < 0 || Number(s.savings || 0) < 0) {
+          res.status(400).json({ success: false, message: 'Invalid amortization slab range or negative values.' });
+          return;
+        }
+      }
       const schedule = expandSlabsToSchedule(slabs);
+      const totalPrincipal = schedule.reduce((sum, item) => sum + (Number(item.principal) || 0), 0);
+      const targetPrincipal = principal !== undefined ? Number(principal) : tier.principal;
+      if (totalPrincipal !== targetPrincipal) {
+        res.status(400).json({
+          success: false,
+          message: `Slab principal sum (₹${totalPrincipal}) must match Loan Principal (₹${targetPrincipal}).`
+        });
+        return;
+      }
+      tier.slabs = slabs;
       tier.schedule = schedule;
       tier.tenureWeeks = schedule.length;
       tier.interestAmount = schedule.reduce((sum, item) => sum + (Number(item.interest) || 0), 0);

@@ -1,4 +1,36 @@
 import { authStorage } from '../utils/authStorage';
+import { clearQueryCacheStore } from '../utils/offlineDb';
+
+export class ApiError extends Error {
+  status?: number;
+  isNetworkError: boolean;
+
+  constructor(message: string, status?: number, isNetworkError = false) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.isNetworkError = isNetworkError;
+  }
+}
+
+export function isOfflineOrNetworkError(err: any): boolean {
+  if (!err) return !navigator.onLine;
+  if (err instanceof ApiError && err.isNetworkError) return true;
+  if (!navigator.onLine) return true;
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    err?.name === 'AbortError' ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('you are currently offline') ||
+    msg.includes('server is starting up') ||
+    msg.includes('cannot reach backend api') ||
+    msg.includes('502') ||
+    msg.includes('503') ||
+    msg.includes('504')
+  );
+}
 
 function getApiBase(): string {
   const envUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
@@ -10,6 +42,21 @@ function getApiBase(): string {
 }
 
 const API_BASE = getApiBase();
+
+let forceRefreshDepth = 0;
+
+/**
+ * Runs an async callback (e.g. top Refresh / pull-to-refresh) while signaling
+ * the backend to bypass short-lived in-memory TTL caches and query live DB.
+ */
+export async function withForceRefresh<T>(fn: () => Promise<T>): Promise<T> {
+  forceRefreshDepth++;
+  try {
+    return await fn();
+  } finally {
+    forceRefreshDepth = Math.max(0, forceRefreshDepth - 1);
+  }
+}
 
 export async function apiRequest<T = any>(
   endpoint: string,
@@ -23,6 +70,10 @@ export async function apiRequest<T = any>(
     ...(options.headers as Record<string, string>)
   };
 
+  if (forceRefreshDepth > 0) {
+    headers['X-Force-Refresh'] = '1';
+  }
+
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
@@ -31,34 +82,64 @@ export async function apiRequest<T = any>(
     headers['X-Branch-Id'] = selectedBranchId;
   }
 
-  const res = await fetch(`${API_BASE}${endpoint}`, {
-    ...options,
-    headers
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${endpoint}`, {
+      ...options,
+      headers
+    });
+  } catch {
+    throw new ApiError(
+      navigator.onLine
+        ? 'Network connection interrupted. Working offline or retrying shortly.'
+        : 'You are currently offline.',
+      undefined,
+      true
+    );
+  }
 
   if (res.status === 401) {
-    authStorage.clearAuth();
-    if (!window.location.pathname.includes('/login')) {
-      window.location.href = '/login';
+    if (endpoint !== '/auth/login') {
+      authStorage.clearAuth();
+      try {
+        localStorage.removeItem('athiveera_selected_branch');
+        localStorage.removeItem('athiveera_branch_explicit');
+        localStorage.removeItem('athiveera_cached_branches');
+      } catch {
+        // ignore storage failures
+      }
+      void clearQueryCacheStore();
+      if (!window.location.pathname.includes('/login')) {
+        window.location.href = '/login';
+      }
     }
+    throw new ApiError('Invalid credentials or session expired', 401, false);
   }
 
   if (res.status === 502 || res.status === 504 || res.status === 503) {
-    throw new Error(`Server is starting up (Status ${res.status}). Please wait a few seconds.`);
+    let offlineMsg = `Server is starting up (Status ${res.status}). Please wait a few seconds.`;
+    try {
+      const cloned = res.clone();
+      const body = await cloned.json();
+      if (body?.message) offlineMsg = body.message;
+    } catch {
+      // ignore non-json 502/503
+    }
+    throw new ApiError(offlineMsg, res.status, true);
   }
 
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
     const text = await res.text();
     if (text.startsWith('<!DOCTYPE') || text.includes('<html')) {
-      throw new Error(`Cannot reach Backend API at ${API_BASE}. Server may be waking up.`);
+      throw new ApiError(`Cannot reach Backend API at ${API_BASE}. Server may be waking up.`, res.status, true);
     }
-    throw new Error(text || `Request failed with status ${res.status}`);
+    throw new ApiError(text || `Request failed with status ${res.status}`, res.status, false);
   }
 
   const data = await res.json();
   if (!res.ok) {
-    throw new Error(data.message || `Request failed with status ${res.status}`);
+    throw new ApiError(data.message || `Request failed with status ${res.status}`, res.status, false);
   }
 
   return data;
@@ -166,6 +247,7 @@ export const api = {
   getStaffList: (params?: any) => apiRequest(`/collections/staff-list${cleanQuery(params)}`),
   recordCollection: (data: any) => apiRequest('/collections/record', { method: 'POST', body: JSON.stringify(data) }),
   recordGroupCollection: (data: any) => apiRequest('/collections/record-group', { method: 'POST', body: JSON.stringify(data) }),
+  syncOfflineCollectionsBatch: (data: { items: any[] }) => apiRequest('/collections/sync-batch', { method: 'POST', body: JSON.stringify(data) }),
   getReceipt: (receiptNumber: string) => apiRequest(`/collections/receipt/${receiptNumber}`),
   reversePayment: (id: string, reason: string) => apiRequest(`/collections/reverse/${id}`, { method: 'POST', body: JSON.stringify({ reason }) }),
 
@@ -182,6 +264,9 @@ export const api = {
 
   // Expenses
   getExpenses: (params?: any) => apiRequest(`/expenses${cleanQuery(params)}`),
+  getExpenseCategories: () => apiRequest('/expenses/categories'),
+  createExpenseCategory: (name: string) => apiRequest('/expenses/categories', { method: 'POST', body: JSON.stringify({ name }) }),
+  deleteExpenseCategory: (name: string) => apiRequest('/expenses/categories', { method: 'DELETE', body: JSON.stringify({ name }) }),
   createExpense: (data: any) => apiRequest('/expenses', { method: 'POST', body: JSON.stringify(data) }),
   updateExpense: (id: string, data: any) => apiRequest(`/expenses/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteExpense: (id: string) => apiRequest(`/expenses/${id}`, { method: 'DELETE' }),
@@ -205,17 +290,6 @@ export const api = {
   getDashboardMetrics: (params?: any) => apiRequest(`/dashboard/metrics${cleanQuery(params)}`),
   getDashboardCharts: (params?: any) => apiRequest(`/dashboard/charts${cleanQuery(params)}`),
 
-  // Import
-  getImportPreview: () => apiRequest('/import/preview'),
-  executeImport: () => apiRequest('/import/execute', { method: 'POST' }),
-
-  // Audit
-  getAuditLogs: (params?: any) => apiRequest(`/audit${cleanQuery(params)}`),
-
-  // Settings
-  getSettings: () => apiRequest('/settings'),
-  updateSettings: (data: any) => apiRequest('/settings', { method: 'PUT', body: JSON.stringify(data) }),
-
   // Master Database & Ledger Management
   getMasterDataStats: (params?: any) => apiRequest(`/master-data/stats${cleanQuery(params)}`),
   getMasterCustomers: (params?: any) => apiRequest(`/master-data/customers${cleanQuery(params)}`),
@@ -230,6 +304,11 @@ export const api = {
   realignLoanScheduleDates: (loanId: string) => apiRequest(`/master-data/loans/${loanId}/realign-schedule-dates`, { method: 'POST' }),
   getMasterGroups: (params?: any) => apiRequest(`/master-data/groups${cleanQuery(params)}`),
   updateMasterGroup: (id: string, data: any) => apiRequest(`/master-data/groups/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  getMasterPayments: (params?: any) => apiRequest(`/master-data/payments${cleanQuery(params)}`),
+  deleteMasterPayment: (id: string) => apiRequest(`/master-data/payments/${id}`, { method: 'DELETE' }),
+  getMasterCashTransactions: (params?: any) => apiRequest(`/master-data/cash-transactions${cleanQuery(params)}`),
+  updateMasterCashTransaction: (id: string, data: any) => apiRequest(`/master-data/cash-transactions/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteMasterCashTransaction: (id: string) => apiRequest(`/master-data/cash-transactions/${id}`, { method: 'DELETE' }),
 
   // Health Check
   pingHealth: () => fetch(`${API_BASE}/health`).then(r => r.json()).catch(() => null)

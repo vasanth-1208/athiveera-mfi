@@ -4,7 +4,6 @@ import {
   UserCheck, 
   Plus, 
   ShieldCheck, 
-  Phone, 
   CheckCircle2, 
   XCircle, 
   Edit3, 
@@ -23,13 +22,26 @@ import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
 import { ALL_PAGE_PERMISSIONS, getDefaultPagesForRole } from '../utils/permissions';
 
+const extractId = (val: any): string => {
+  if (!val) return '';
+  if (typeof val === 'object') {
+    const id = val._id || val.id;
+    return id ? String(id).trim() : '';
+  }
+  const str = String(val).trim();
+  if (str === '[object Object]' || str === 'undefined' || str === 'null') return '';
+  return str;
+};
+
 export const Staff: React.FC = () => {
-  const { branches } = useBranch();
-  const { user, isAdmin, isManager, updateUserLocally, refreshUser } = useAuth();
+  const { branches, isReadOnlyBranch } = useBranch();
+  const { user, isAdmin, isBranchAdmin, isManager, updateUserLocally, refreshUser } = useAuth();
+  const currentUserId = extractId(user?._id || (user as any)?.id);
+  const myBranchId = extractId(user?.branchId) || extractId((user as any)?.branch);
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'ALL' | 'MAIN_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF'>('ALL');
+  const [roleFilter, setRoleFilter] = useState<'ALL' | 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF'>('ALL');
   const [sortCol, setSortCol] = useState<string>('name');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
@@ -48,7 +60,7 @@ export const Staff: React.FC = () => {
     username: '',
     password: '',
     name: '',
-    role: 'COLLECTION_STAFF' as 'MAIN_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF',
+    role: 'COLLECTION_STAFF' as 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF',
     branchId: '',
     phone: ''
   });
@@ -57,7 +69,7 @@ export const Staff: React.FC = () => {
   const [editingUser, setEditingUser] = useState<any | null>(null);
   const [editForm, setEditForm] = useState({
     name: '',
-    role: 'COLLECTION_STAFF' as 'MAIN_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF',
+    role: 'COLLECTION_STAFF' as 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF',
     branchId: '',
     phone: '',
     password: '',
@@ -70,30 +82,42 @@ export const Staff: React.FC = () => {
   const [applyToAllRole, setApplyToAllRole] = useState<boolean>(false);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['staffList'],
+    queryKey: ['usersDirectory'],
     queryFn: () => api.getUsers({ includeInactive: true })
   });
 
   const createUserMutation = useMutation({
     mutationFn: (newU: any) => api.createUser(newU),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
       queryClient.invalidateQueries({ queryKey: ['staffList'] });
       setIsCreateOpen(false);
       setCreateForm({ username: '', password: '', name: '', role: 'COLLECTION_STAFF', branchId: '', phone: '' });
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to create staff account');
     }
   });
 
   const updateUserMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateUser(id, data),
-    onSuccess: () => {
+    onSuccess: (_res, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
       queryClient.invalidateQueries({ queryKey: ['staffList'] });
+      if (currentUserId && String(variables.id) === String(currentUserId)) {
+        refreshUser();
+      }
       setEditingUser(null);
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to update staff account');
     }
   });
 
   const deleteUserMutation = useMutation({
     mutationFn: (id: string) => api.deleteUser(id),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
       queryClient.invalidateQueries({ queryKey: ['staffList'] });
     },
     onError: (err: any) => {
@@ -104,7 +128,14 @@ export const Staff: React.FC = () => {
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!createForm.username || !createForm.password || !createForm.name) return;
-    createUserMutation.mutate(createForm);
+    const effectiveBranchId = isAdmin
+      ? (createForm.role === 'MAIN_ADMIN' ? null : createForm.branchId)
+      : myBranchId;
+    if (isAdmin && createForm.role !== 'MAIN_ADMIN' && !effectiveBranchId) {
+      alert('Please select a branch for this staff account.');
+      return;
+    }
+    createUserMutation.mutate({ ...createForm, branchId: effectiveBranchId });
   };
 
   const handleOpenEdit = (user: any) => {
@@ -122,10 +153,16 @@ export const Staff: React.FC = () => {
   const handleEditSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
+    const effectiveRole = isAdmin ? editForm.role : editingUser.role;
+    const effectiveBranchId = isAdmin ? (effectiveRole === 'MAIN_ADMIN' ? null : editForm.branchId) : (editingUser.branchId?._id || editingUser.branchId);
+    if (isAdmin && effectiveRole !== 'MAIN_ADMIN' && !effectiveBranchId) {
+      alert('Please select a branch for this staff account.');
+      return;
+    }
     const payload: any = {
       name: editForm.name,
-      role: editForm.role,
-      branchId: editForm.role === 'MAIN_ADMIN' ? null : editForm.branchId,
+      role: effectiveRole,
+      branchId: effectiveBranchId,
       phone: editForm.phone,
       active: editForm.active
     };
@@ -139,7 +176,7 @@ export const Staff: React.FC = () => {
     setPermissionsUser(u);
     setApplyToAllRole(false);
     const pages = Array.isArray(u.allowedPages) && u.allowedPages.length > 0
-      ? [...u.allowedPages]
+      ? (u.allowedPages.includes('__NONE__') ? [] : [...u.allowedPages])
       : getDefaultPagesForRole(u.role);
     setSelectedPages(pages);
   };
@@ -155,15 +192,16 @@ export const Staff: React.FC = () => {
   const savePermissionsMutation = useMutation({
     mutationFn: async () => {
       if (!permissionsUser) return;
+      const payloadPages = selectedPages.length === 0 ? ['__NONE__'] : selectedPages;
       if (applyToAllRole) {
         return api.updateRolePermissions({
           role: permissionsUser.role,
-          allowedPages: selectedPages,
-          branchId: permissionsUser.branchId?._id || permissionsUser.branchId
+          allowedPages: payloadPages,
+          ...(isAdmin ? {} : { branchId: permissionsUser.branchId?._id || permissionsUser.branchId })
         });
       } else {
         return api.updateUser(permissionsUser._id, {
-          allowedPages: selectedPages
+          allowedPages: payloadPages
         });
       }
     },
@@ -179,7 +217,7 @@ export const Staff: React.FC = () => {
         }
         refreshUser();
       }
-      queryClient.invalidateQueries({ queryKey: ['staffList'] });
+      queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
       queryClient.invalidateQueries({ queryKey: ['users'] });
       setPermissionsUser(null);
       alert(res?.message || 'Permissions updated successfully!');
@@ -205,6 +243,7 @@ export const Staff: React.FC = () => {
   // Role stats
   const totalUsers = users.length;
   const adminCount = users.filter(u => u.role === 'MAIN_ADMIN').length;
+  const branchAdminCount = users.filter(u => u.role === 'BRANCH_ADMIN').length;
   const managerCount = users.filter(u => u.role === 'BRANCH_MANAGER').length;
   const staffCount = users.filter(u => u.role === 'COLLECTION_STAFF').length;
 
@@ -239,71 +278,81 @@ export const Staff: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-black text-slate-900 tracking-tight">User Management & Staff Roles</h2>
-          <p className="text-xs text-slate-500">
+          <h2 className="text-2xl font-black text-slate-900 dark:text-stone-100 tracking-tight">User Management & Staff Roles</h2>
+          <p className="text-xs text-slate-500 dark:text-stone-400">
             Create, manage, and configure role-based permissions and passwords for all administrators, managers, and field staff
           </p>
         </div>
-        <button
-          onClick={() => setIsCreateOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Create New User</span>
-        </button>
+        {(isAdmin || isBranchAdmin || isManager) && !isReadOnlyBranch && (
+          <button
+            onClick={() => setIsCreateOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Create New User</span>
+          </button>
+        )}
       </div>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="bg-[#fffdfa] dark:bg-[#23160e] p-4 rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs">
+          <div className="flex items-center justify-between text-stone-500 dark:text-stone-400">
             <span className="text-[11px] font-semibold uppercase">Total Users</span>
-            <Users className="w-4 h-4 text-brand-600" />
+            <Users className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
-          <p className="text-2xl font-black text-slate-900 mt-1">{totalUsers}</p>
-          <p className="text-[10px] text-slate-400">All registered accounts</p>
+          <p className="text-2xl font-black text-slate-900 dark:text-stone-100 mt-1">{totalUsers}</p>
+          <p className="text-[10px] text-slate-400 dark:text-stone-500">All registered accounts</p>
         </div>
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-purple-600">
+        <div className="bg-[#fffdfa] dark:bg-[#23160e] p-4 rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs">
+          <div className="flex items-center justify-between text-purple-600 dark:text-purple-400">
             <span className="text-[11px] font-semibold uppercase">Main Admins</span>
             <ShieldCheck className="w-4 h-4" />
           </div>
-          <p className="text-2xl font-black text-purple-900 mt-1">{adminCount}</p>
-          <p className="text-[10px] text-slate-400">Cross-branch & approvals</p>
+          <p className="text-2xl font-black text-purple-900 dark:text-purple-200 mt-1">{adminCount}</p>
+          <p className="text-[10px] text-slate-400 dark:text-stone-500">Cross-branch & approvals</p>
         </div>
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-blue-600">
+        <div className="bg-[#fffdfa] dark:bg-[#23160e] p-4 rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs">
+          <div className="flex items-center justify-between text-indigo-600 dark:text-indigo-400">
+            <span className="text-[11px] font-semibold uppercase">Branch Admins</span>
+            <ShieldCheck className="w-4 h-4" />
+          </div>
+          <p className="text-2xl font-black text-indigo-900 dark:text-indigo-200 mt-1">{branchAdminCount}</p>
+          <p className="text-[10px] text-slate-400 dark:text-stone-500">Branch admins & controls</p>
+        </div>
+        <div className="bg-[#fffdfa] dark:bg-[#23160e] p-4 rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs">
+          <div className="flex items-center justify-between text-blue-600 dark:text-blue-400">
             <span className="text-[11px] font-semibold uppercase">Branch Managers</span>
             <Building2 className="w-4 h-4" />
           </div>
-          <p className="text-2xl font-black text-blue-900 mt-1">{managerCount}</p>
-          <p className="text-[10px] text-slate-400">Branch operations heads</p>
+          <p className="text-2xl font-black text-blue-900 dark:text-blue-200 mt-1">{managerCount}</p>
+          <p className="text-[10px] text-slate-400 dark:text-stone-500">Branch operations heads</p>
         </div>
-        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-teal-600">
+        <div className="bg-[#fffdfa] dark:bg-[#23160e] p-4 rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs col-span-2 sm:col-span-1">
+          <div className="flex items-center justify-between text-teal-600 dark:text-teal-400">
             <span className="text-[11px] font-semibold uppercase">Collection Staff</span>
             <UserCheck className="w-4 h-4" />
           </div>
-          <p className="text-2xl font-black text-teal-900 mt-1">{staffCount}</p>
-          <p className="text-[10px] text-slate-400">Route field officers</p>
+          <p className="text-2xl font-black text-teal-900 dark:text-teal-200 mt-1">{staffCount}</p>
+          <p className="text-[10px] text-slate-400 dark:text-stone-500">Route field officers</p>
         </div>
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <div className="bg-[#fffdfa] dark:bg-[#23160e] p-3.5 sm:p-4 rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="text-slate-400 font-semibold mr-1 flex items-center gap-1">
+          <span className="text-stone-500 dark:text-stone-400 font-semibold mr-1 flex items-center gap-1">
             <Filter className="w-3.5 h-3.5" />
             <span>Role:</span>
           </span>
-          {(['ALL', 'MAIN_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF'] as const).map((r) => (
+          {(['ALL', 'MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF'] as const).map((r) => (
             <button
               key={r}
               onClick={() => setRoleFilter(r)}
-              className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer text-xs ${
+              className={`px-3 py-1.5 rounded-xl font-semibold transition cursor-pointer text-xs ${
                 roleFilter === r
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  ? 'bg-[#251b14] dark:bg-amber-500 text-amber-300 dark:text-stone-950 font-bold shadow-xs border border-amber-800/60 dark:border-amber-400'
+                  : 'bg-[#f6f0e4] dark:bg-[#2d1c12] text-stone-700 dark:text-stone-300 hover:bg-[#ece2d0] dark:hover:bg-[#382317] border border-[#ded3be] dark:border-[#442a1b]'
               }`}
             >
               {r === 'ALL' ? 'All Roles' : r.replace('_', ' ')}
@@ -312,13 +361,13 @@ export const Staff: React.FC = () => {
         </div>
 
         <div className="relative w-full md:w-64">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+          <Search className="w-4 h-4 text-stone-400 dark:text-stone-500 absolute left-3 top-2.5" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by name, username..."
-            className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-9 pr-3 py-2 text-xs focus:outline-none focus:border-brand-500"
+            className="w-full bg-[#fcfaf7] dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl pl-9 pr-3 py-2 text-xs focus:outline-none focus:border-amber-500"
           />
         </div>
       </div>
@@ -327,13 +376,13 @@ export const Staff: React.FC = () => {
       <div className="bg-[#fffdfa] dark:bg-[#23160e] rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
+            <thead className="bg-[#f6f0e4] dark:bg-[#2c1d12] text-amber-950 dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#ded3be] dark:border-[#442a1b]">
               <tr>
                 <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('name')}>
                   <div className="flex items-center gap-1">
                     <span>Full Name</span>
                     {sortCol === 'name' ? (
-                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
                     ) : (
                       <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
                     )}
@@ -343,7 +392,7 @@ export const Staff: React.FC = () => {
                   <div className="flex items-center gap-1">
                     <span>Username</span>
                     {sortCol === 'username' ? (
-                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
                     ) : (
                       <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
                     )}
@@ -353,7 +402,7 @@ export const Staff: React.FC = () => {
                   <div className="flex items-center gap-1">
                     <span>Role</span>
                     {sortCol === 'role' ? (
-                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
                     ) : (
                       <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
                     )}
@@ -363,7 +412,7 @@ export const Staff: React.FC = () => {
                   <div className="flex items-center gap-1">
                     <span>Assigned Branch</span>
                     {sortCol === 'branch' ? (
-                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
                     ) : (
                       <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
                     )}
@@ -373,7 +422,7 @@ export const Staff: React.FC = () => {
                   <div className="flex items-center gap-1">
                     <span>Phone</span>
                     {sortCol === 'phone' ? (
-                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
                     ) : (
                       <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
                     )}
@@ -383,7 +432,7 @@ export const Staff: React.FC = () => {
                   <div className="flex items-center justify-center gap-1">
                     <span>Status</span>
                     {sortCol === 'status' ? (
-                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
                     ) : (
                       <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
                     )}
@@ -392,79 +441,109 @@ export const Staff: React.FC = () => {
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#ece3d4]">
+            <tbody className="divide-y divide-[#ece3d4] dark:divide-[#3d2719]">
               {isLoading ? (
                 <tr>
-                  <td colSpan={7} className="text-center py-10 text-stone-400 font-medium">Loading user accounts...</td>
+                  <td colSpan={7} className="text-center py-10 text-stone-400 dark:text-stone-500 font-medium">Loading user accounts...</td>
                 </tr>
               ) : sortedUsers.length > 0 ? (
-                sortedUsers.map((u: any) => (
-                  <tr key={u._id} className="hover:bg-slate-50/80 transition">
-                    <td className="px-4 py-3 font-semibold text-slate-900">{u.name}</td>
-                    <td className="px-4 py-3 font-mono text-slate-600">{u.username}</td>
-                    <td className="px-4 py-3">
-                      <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                        u.role === 'MAIN_ADMIN' ? 'bg-purple-100 text-purple-800' :
-                        u.role === 'BRANCH_MANAGER' ? 'bg-blue-100 text-blue-800' :
-                        'bg-teal-100 text-teal-800'
-                      }`}>
-                        <ShieldCheck className="w-3 h-3" />
-                        <span>{u.role?.replace('_', ' ')}</span>
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-slate-700 font-medium">
-                      {u.branchId ? u.branchId.name : <span className="text-slate-400 font-mono italic">Global (All Branches)</span>}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-slate-600">{u.phone || '-'}</td>
-                    <td className="px-4 py-3 text-center">
-                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        u.active ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-                      }`}>
-                        {u.active ? <CheckCircle2 className="w-2.5 h-2.5" /> : <XCircle className="w-2.5 h-2.5" />}
-                        <span>{u.active ? 'ACTIVE' : 'INACTIVE'}</span>
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        {/* Dynamic Permissions button: Admin can configure all; Manager can configure Collection Staff */}
-                        {(isAdmin || (isManager && u.role === 'COLLECTION_STAFF')) && (
-                          <button
-                            onClick={() => handleOpenPermissions(u)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg text-xs font-bold transition cursor-pointer"
-                            title="Configure Dynamic Page Access Permissions"
-                          >
-                            <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
-                            <span>Permissions</span>
-                          </button>
+                sortedUsers.map((u: any) => {
+                  const targetUserId = extractId(u._id || u.id);
+                  const isSelf = Boolean(currentUserId && targetUserId && currentUserId === targetUserId);
+                  const targetBranchId = extractId(u.branchId) || extractId(u.branch);
+                  const isOwnBranchStaff = Boolean(myBranchId && targetBranchId && myBranchId === targetBranchId);
+
+                  const canConfigurePermissions = !isReadOnlyBranch && (
+                    isAdmin
+                    || ((isBranchAdmin || isManager) && !isSelf && isOwnBranchStaff && u.role !== 'MAIN_ADMIN' && u.role !== 'BRANCH_ADMIN')
+                  );
+
+                  const canEditUser = !isReadOnlyBranch && (
+                    isAdmin
+                    || ((isBranchAdmin || isManager) && (isSelf || (isOwnBranchStaff && u.role !== 'MAIN_ADMIN' && u.role !== 'BRANCH_ADMIN')))
+                  );
+
+                  const canDeleteUser = !isReadOnlyBranch && !isSelf && u.role !== 'MAIN_ADMIN' && (
+                    isAdmin
+                    || ((isBranchAdmin || isManager) && isOwnBranchStaff && u.role !== 'BRANCH_ADMIN')
+                  );
+
+                  const hasAnyAction = canConfigurePermissions || canEditUser || canDeleteUser;
+
+                  return (
+                    <tr key={u._id} className="hover:bg-[#faf6ee] dark:hover:bg-[#2c1d12] transition">
+                      <td className="px-4 py-3 font-semibold text-slate-900 dark:text-stone-100">{u.name}</td>
+                      <td className="px-4 py-3 font-mono text-slate-600 dark:text-stone-300">{u.username}</td>
+                      <td className="px-4 py-3">
+                        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                          u.role === 'MAIN_ADMIN' ? 'bg-purple-100 dark:bg-purple-950/70 text-purple-800 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60' :
+                          u.role === 'BRANCH_ADMIN' ? 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60' :
+                          u.role === 'BRANCH_MANAGER' ? 'bg-blue-100 dark:bg-blue-950/70 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-800/60' :
+                          'bg-teal-100 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800/60'
+                        }`}>
+                          <ShieldCheck className="w-3 h-3" />
+                          <span>{u.role?.replace('_', ' ')}</span>
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-slate-700 dark:text-stone-300 font-medium">
+                        {u.branchId ? u.branchId.name : <span className="text-slate-400 dark:text-stone-500 font-mono italic">Global (All Branches)</span>}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-slate-600 dark:text-stone-400">{u.phone || '-'}</td>
+                      <td className="px-4 py-3 text-center">
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          u.active ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800/60' : 'bg-rose-100 dark:bg-rose-950/70 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-800/60'
+                        }`}>
+                          {u.active ? <CheckCircle2 className="w-2.5 h-2.5" /> : <XCircle className="w-2.5 h-2.5" />}
+                          <span>{u.active ? 'ACTIVE' : 'INACTIVE'}</span>
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {!hasAnyAction ? (
+                          <span className="text-stone-400 dark:text-stone-500 font-mono text-[11px]">Read-Only</span>
+                        ) : (
+                          <div className="flex items-center justify-end gap-1.5">
+                            {canConfigurePermissions && (
+                              <button
+                                onClick={() => handleOpenPermissions(u)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700/60 rounded-xl text-xs font-bold transition cursor-pointer"
+                                title="Configure Dynamic Page Access Permissions"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                                <span>Permissions</span>
+                              </button>
+                            )}
+                            {canEditUser && (
+                              <button
+                                onClick={() => handleOpenEdit(u)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#f6f0e4] dark:bg-[#2c1d12] hover:bg-[#ece2d0] dark:hover:bg-[#382317] text-stone-700 dark:text-stone-200 border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-xs font-semibold transition cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400" />
+                                <span>Edit / Reset</span>
+                              </button>
+                            )}
+                            {canDeleteUser && (
+                              <button
+                                onClick={() => {
+                                  if (window.confirm(`Are you sure you want to permanently delete user account "${u.name}" (${u.username})? This action cannot be undone.`)) {
+                                    deleteUserMutation.mutate(u._id);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 font-bold rounded-xl text-xs border border-rose-300 dark:border-rose-800/60 transition cursor-pointer"
+                                title="Delete User Account"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                                <span>Delete</span>
+                              </button>
+                            )}
+                          </div>
                         )}
-                        <button
-                          onClick={() => handleOpenEdit(u)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5 text-slate-500" />
-                          <span>Edit / Reset</span>
-                        </button>
-                        {isAdmin && u.role !== 'MAIN_ADMIN' && (
-                          <button
-                            onClick={() => {
-                              if (window.confirm(`Are you sure you want to permanently delete user account "${u.name}" (${u.username})? This action cannot be undone.`)) {
-                                deleteUserMutation.mutate(u._id);
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-xs border border-rose-300 transition cursor-pointer"
-                            title="Delete User Account (Admin Only)"
-                          >
-                            <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                            <span>Delete</span>
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                    </tr>
+                  );
+                })
               ) : (
                 <tr>
-                  <td colSpan={7} className="text-center py-10 text-slate-400">
+                  <td colSpan={7} className="text-center py-10 text-slate-400 dark:text-stone-500">
                     No matching users found
                   </td>
                 </tr>
@@ -476,75 +555,76 @@ export const Staff: React.FC = () => {
 
       {/* CREATE USER MODAL */}
       {isCreateOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-slate-200">
-            <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-              <UserCheck className="w-5 h-5 text-brand-600" />
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4 backdrop-blur-xs">
+          <div className="bg-[#fffdfa] dark:bg-[#1f1610] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#ded3be] dark:border-[#442a1b]">
+            <h3 className="text-lg font-black text-slate-900 dark:text-stone-100 flex items-center gap-2">
+              <UserCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />
               <span>Create New User Account</span>
             </h3>
 
             <form onSubmit={handleCreateSubmit} className="space-y-3.5 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Full Name *</label>
                 <input
                   type="text"
                   required
                   value={createForm.name}
                   onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
-                  placeholder="e.g. Vignesh P"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-500"
+                  placeholder="Enter staff full name"
+                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-amber-500"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Username *</label>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Username *</label>
                   <input
                     type="text"
                     required
                     value={createForm.username}
                     onChange={(e) => setCreateForm({ ...createForm, username: e.target.value.toLowerCase() })}
-                    placeholder="e.g. vignesh"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-500 lowercase font-mono"
+                    placeholder="Enter login username"
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-amber-500 lowercase font-mono"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Password *</label>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Password *</label>
                   <input
                     type="password"
                     required
                     value={createForm.password}
                     onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })}
                     placeholder="Enter password"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-500"
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-amber-500"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">System Role *</label>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">System Role *</label>
                   <select
                     value={createForm.role}
                     onChange={(e) => setCreateForm({ ...createForm, role: e.target.value as any })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold focus:outline-none focus:border-brand-500"
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-amber-500"
                   >
-                    <option value="COLLECTION_STAFF">Collection Staff</option>
-                    <option value="BRANCH_MANAGER">Branch Manager</option>
-                    <option value="MAIN_ADMIN">Main Administrator</option>
+                    <option value="COLLECTION_STAFF" className="dark:bg-[#1f1610]">Collection Staff</option>
+                    <option value="BRANCH_MANAGER" className="dark:bg-[#1f1610]">Branch Manager</option>
+                    {isAdmin && <option value="BRANCH_ADMIN" className="dark:bg-[#1f1610]">Branch Administrator</option>}
+                    {isAdmin && <option value="MAIN_ADMIN" className="dark:bg-[#1f1610]">Main Administrator</option>}
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Assigned Branch</label>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Assigned Branch</label>
                   <select
-                    disabled={createForm.role === 'MAIN_ADMIN'}
-                    value={createForm.branchId}
+                    disabled={!isAdmin || createForm.role === 'MAIN_ADMIN'}
+                    value={isAdmin ? createForm.branchId : (myBranchId || createForm.branchId)}
                     onChange={(e) => setCreateForm({ ...createForm, branchId: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold focus:outline-none focus:border-brand-500 disabled:opacity-50"
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-amber-500 disabled:opacity-50"
                   >
-                    <option value="">-- Choose Branch --</option>
+                    <option value="" className="dark:bg-[#1f1610]">-- Choose Branch --</option>
                     {branches.map((b) => (
-                      <option key={b._id} value={b._id}>
+                      <option key={b._id} value={b._id} className="dark:bg-[#1f1610]">
                         {b.name}
                       </option>
                     ))}
@@ -553,21 +633,21 @@ export const Staff: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Contact Phone</label>
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Contact Phone</label>
                 <input
                   type="text"
                   value={createForm.phone}
                   onChange={(e) => setCreateForm({ ...createForm, phone: e.target.value })}
                   placeholder="+91 9500485596"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono focus:outline-none focus:border-brand-500"
+                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl font-mono focus:outline-none focus:border-amber-500"
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be] dark:border-[#442a1b]">
                 <button
                   type="button"
                   onClick={() => setIsCreateOpen(false)}
-                  className="px-4 py-2 border border-slate-200 rounded-lg font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  className="px-4 py-2 border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-semibold text-slate-600 dark:text-stone-300 hover:bg-[#f6f0e4] dark:hover:bg-[#2c1c12] cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -586,49 +666,51 @@ export const Staff: React.FC = () => {
 
       {/* EDIT USER & RESET PASSWORD MODAL */}
       {editingUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl border border-slate-200">
-            <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-              <KeyRound className="w-5 h-5 text-brand-600" />
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4 backdrop-blur-xs">
+          <div className="bg-[#fffdfa] dark:bg-[#1f1610] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#ded3be] dark:border-[#442a1b]">
+            <h3 className="text-lg font-black text-slate-900 dark:text-stone-100 flex items-center gap-2">
+              <KeyRound className="w-5 h-5 text-amber-600 dark:text-amber-400" />
               <span>Edit User: {editingUser.username}</span>
             </h3>
 
             <form onSubmit={handleEditSubmit} className="space-y-3.5 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Full Name *</label>
                 <input
                   type="text"
                   required
                   value={editForm.name}
                   onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-500"
+                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 rounded-xl focus:outline-none focus:border-amber-500"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">System Role *</label>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">System Role *</label>
                   <select
+                    disabled={!isAdmin}
                     value={editForm.role}
                     onChange={(e) => setEditForm({ ...editForm, role: e.target.value as any })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold focus:outline-none focus:border-brand-500"
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-amber-500 disabled:opacity-50"
                   >
-                    <option value="COLLECTION_STAFF">Collection Staff</option>
-                    <option value="BRANCH_MANAGER">Branch Manager</option>
-                    <option value="MAIN_ADMIN">Main Administrator</option>
+                    <option value="COLLECTION_STAFF" className="dark:bg-[#1f1610]">Collection Staff</option>
+                    <option value="BRANCH_MANAGER" className="dark:bg-[#1f1610]">Branch Manager</option>
+                    {isAdmin && <option value="BRANCH_ADMIN" className="dark:bg-[#1f1610]">Branch Administrator</option>}
+                    {isAdmin && <option value="MAIN_ADMIN" className="dark:bg-[#1f1610]">Main Administrator</option>}
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Assigned Branch</label>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Assigned Branch</label>
                   <select
-                    disabled={editForm.role === 'MAIN_ADMIN'}
+                    disabled={!isAdmin || editForm.role === 'MAIN_ADMIN'}
                     value={editForm.branchId}
                     onChange={(e) => setEditForm({ ...editForm, branchId: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-semibold focus:outline-none focus:border-brand-500 disabled:opacity-50"
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-amber-500 disabled:opacity-50"
                   >
-                    <option value="">-- Choose Branch --</option>
+                    <option value="" className="dark:bg-[#1f1610]">-- Choose Branch --</option>
                     {branches.map((b) => (
-                      <option key={b._id} value={b._id}>
+                      <option key={b._id} value={b._id} className="dark:bg-[#1f1610]">
                         {b.name}
                       </option>
                     ))}
@@ -637,18 +719,18 @@ export const Staff: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Contact Phone</label>
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Contact Phone</label>
                 <input
                   type="text"
                   value={editForm.phone}
                   onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg font-mono focus:outline-none focus:border-brand-500"
+                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 rounded-xl font-mono focus:outline-none focus:border-amber-500"
                 />
               </div>
 
-              <div className="pt-2 border-t border-slate-100">
-                <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+              <div className="pt-2 border-t border-[#ded3be] dark:border-[#442a1b]">
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1 flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                   <span>Reset Password (leave empty to keep current password)</span>
                 </label>
                 <input
@@ -656,7 +738,7 @@ export const Staff: React.FC = () => {
                   value={editForm.password}
                   onChange={(e) => setEditForm({ ...editForm, password: e.target.value })}
                   placeholder="Enter new password to reset"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-500"
+                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-amber-500"
                 />
               </div>
 
@@ -666,25 +748,25 @@ export const Staff: React.FC = () => {
                   id="userActiveToggle"
                   checked={editForm.active}
                   onChange={(e) => setEditForm({ ...editForm, active: e.target.checked })}
-                  className="rounded text-brand-600 focus:ring-brand-500 w-4 h-4 cursor-pointer"
+                  className="rounded text-amber-600 focus:ring-amber-500 accent-amber-600 w-4 h-4 cursor-pointer"
                 />
-                <label htmlFor="userActiveToggle" className="font-semibold text-slate-700 cursor-pointer">
+                <label htmlFor="userActiveToggle" className="font-semibold text-slate-700 dark:text-stone-300 cursor-pointer">
                   Account is Active (uncheck to deactivate access)
                 </label>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be] dark:border-[#442a1b]">
                 <button
                   type="button"
                   onClick={() => setEditingUser(null)}
-                  className="px-4 py-2 border border-slate-200 rounded-lg font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  className="px-4 py-2 border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-semibold text-slate-600 dark:text-stone-300 hover:bg-[#f6f0e4] dark:hover:bg-[#2c1c12] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={updateUserMutation.isPending}
-                  className="px-4 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg font-semibold disabled:opacity-50 cursor-pointer"
+                  className="px-4 py-2 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl font-bold shadow-md shadow-amber-900/20 disabled:opacity-50 cursor-pointer"
                 >
                   {updateUserMutation.isPending ? 'Updating...' : 'Save Changes'}
                 </button>

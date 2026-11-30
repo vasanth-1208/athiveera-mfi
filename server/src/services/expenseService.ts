@@ -27,10 +27,10 @@ async function ensureVoucherCounterInitialized(bCode: string) {
       }
     }
 
-    await Counter.findByIdAndUpdate(
-      counterId,
-      { $set: { seq: maxSeq } },
-      { upsert: true, new: true }
+    await Counter.updateOne(
+      { _id: counterId },
+      { $setOnInsert: { seq: maxSeq } },
+      { upsert: true }
     );
   }
 

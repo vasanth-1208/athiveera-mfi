@@ -1,6 +1,7 @@
 import { Loan } from '../models/Loan';
 import { Installment } from '../models/Installment';
 import { FollowUp } from '../models/FollowUp';
+import { tenantContext } from '../config/tenantContext';
 import '../models/Customer';
 import '../models/Group';
 import '../models/User';
@@ -37,19 +38,21 @@ export interface PendingOverdueResult {
  * Used identically by both /api/pending and /api/dashboard to guarantee
  * that metrics, cards, and priority follow-ups match across all views.
  */
-let lastOverdueSyncTime = 0;
+const lastOverdueSyncMap = new Map<string, number>();
 const SYNC_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes throttle for write-on-read
 
 export async function getPendingOverdueRegister(params: PendingOverdueFilter): Promise<PendingOverdueResult> {
   const { branchId, weekday, status = 'ALL', search } = params;
 
-  const todayStart = new Date();
-  todayStart.setHours(0, 0, 0, 0);
+  const todayStart = new Date(`${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0]}T00:00:00.000Z`);
 
-  // Auto-mark past due installments as OVERDUE with 5-minute interval throttle to eliminate Atlas write-lock storms
+  // Auto-mark past due installments as OVERDUE per-tenant with 5-minute throttle
+  const store = tenantContext.getStore();
+  const tenantKey = store?.isMadathukulam ? 'MD' : (branchId ? String(branchId) : 'PL');
   const nowMs = Date.now();
-  if (nowMs - lastOverdueSyncTime > SYNC_INTERVAL_MS) {
-    lastOverdueSyncTime = nowMs;
+  const lastSync = lastOverdueSyncMap.get(tenantKey) || 0;
+  if (nowMs - lastSync > SYNC_INTERVAL_MS) {
+    lastOverdueSyncMap.set(tenantKey, nowMs);
     try {
       await Installment.updateMany(
         {
@@ -135,10 +138,10 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
   };
 
   if (params.startDate && params.endDate) {
-    sDate = new Date(params.startDate);
-    sDate.setHours(0, 0, 0, 0);
-    eDate = new Date(params.endDate);
-    eDate.setHours(23, 59, 59, 999);
+    const startKey = String(params.startDate).trim().slice(0, 10);
+    const endKey = String(params.endDate).trim().slice(0, 10);
+    sDate = /^\d{4}-\d{2}-\d{2}$/.test(startKey) ? new Date(`${startKey}T00:00:00.000Z`) : new Date(params.startDate);
+    eDate = /^\d{4}-\d{2}-\d{2}$/.test(endKey) ? new Date(`${endKey}T23:59:59.999Z`) : new Date(params.endDate);
     batchInstQuery.dueDate = { $gte: sDate, $lte: eDate };
   }
 
@@ -254,7 +257,8 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
     }
 
     if (search) {
-      const reg = new RegExp(String(search), 'i');
+      const escapedSearch = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const reg = new RegExp(escapedSearch, 'i');
       const match = reg.test(item.customerName) ||
                     reg.test(item.groupName) ||
                     reg.test(item.customerPhone) ||
@@ -322,4 +326,123 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
       summaryByDay
     }
   };
+}
+
+/**
+ * Lightweight overdue summary strictly for Dashboard metrics (no populate, no FollowUp row construction).
+ * Matches getPendingOverdueRegister totalActualPending & totalBalancePending calculation.
+ */
+export async function getPendingOverdueSummary(branchId?: any): Promise<{ totalActualPending: number; totalBalancePending: number }> {
+  const todayStart = new Date(`${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0]}T00:00:00.000Z`);
+
+  const baseBranchFilter: any = {};
+  if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
+    baseBranchFilter.branchId = branchId;
+  }
+
+  const [explicitLoans, overdueInstLoanIds, activeFollowUps] = await Promise.all([
+    Loan.find({ status: { $in: ['OVERDUE', 'BAD_DEBT'] }, ...baseBranchFilter }).select('_id').lean(),
+    Installment.distinct('loanId', {
+      ...baseBranchFilter,
+      balanceAmount: { $gt: 0 },
+      $or: [
+        { status: { $in: ['OVERDUE', 'BAD_DEBT'] } },
+        { dueDate: { $lt: todayStart } }
+      ]
+    }),
+    FollowUp.find({
+      ...baseBranchFilter,
+      status: { $in: ['PENDING', 'OVERDUE', 'PARTIAL', 'BAD_DEBT'] },
+      actualPending: { $gt: 0 }
+    }).select('loanId customerId actualPending').lean()
+  ]);
+
+  const targetLoanIdSet = new Set<string>(explicitLoans.map(l => String(l._id)));
+  for (const lid of overdueInstLoanIds) {
+    if (lid) targetLoanIdSet.add(String(lid));
+  }
+  for (const f of activeFollowUps) {
+    if (f.loanId) targetLoanIdSet.add(String(f.loanId));
+  }
+
+  if (targetLoanIdSet.size === 0) {
+    return { totalActualPending: 0, totalBalancePending: 0 };
+  }
+
+  const candidateLoans = await Loan.find({
+    _id: { $in: Array.from(targetLoanIdSet) },
+    ...baseBranchFilter,
+    status: { $nin: ['CLOSED', 'SETTLED'] },
+    outstandingTotal: { $gt: 0 }
+  })
+    .select('_id customerId savingsAmount savingsTotal')
+    .lean();
+
+  if (candidateLoans.length === 0) {
+    return { totalActualPending: 0, totalBalancePending: 0 };
+  }
+
+  const candidateLoanIds = candidateLoans.map(l => l._id);
+  const candidateCustIds = candidateLoans.map(l => l.customerId).filter(Boolean);
+
+  const [instTotalsAgg, batchFollowUps] = await Promise.all([
+    Installment.aggregate([
+      {
+        $match: {
+          loanId: { $in: candidateLoanIds },
+          $or: [
+            { status: { $in: ['OVERDUE', 'BAD_DEBT'] } },
+            { dueDate: { $lt: todayStart }, balanceAmount: { $gt: 0 } }
+          ]
+        }
+      },
+      {
+        $group: {
+          _id: '$loanId',
+          actualPending: { $sum: { $ifNull: ['$balanceAmount', 0] } }
+        }
+      }
+    ]),
+    FollowUp.find({
+      $or: [
+        { loanId: { $in: candidateLoanIds } },
+        { customerId: { $in: candidateCustIds } }
+      ]
+    })
+      .select('loanId customerId actualPending')
+      .lean()
+  ]);
+
+  const instPendingByLoan = new Map<string, number>();
+  for (const row of instTotalsAgg) {
+    instPendingByLoan.set(String(row._id), row.actualPending || 0);
+  }
+
+  const followUpByLoanId = new Map<string, any>();
+  const followUpByCustId = new Map<string, any>();
+  for (const f of batchFollowUps) {
+    if (f.loanId) followUpByLoanId.set(String(f.loanId), f);
+    if (f.customerId) followUpByCustId.set(String(f.customerId), f);
+  }
+
+  let totalActualPending = 0;
+  let totalBalancePending = 0;
+
+  for (const ol of candidateLoans) {
+    const lid = String(ol._id);
+    let actualPending = instPendingByLoan.get(lid) || 0;
+    if (actualPending === 0) {
+      const f = followUpByLoanId.get(lid) || (ol.customerId ? followUpByCustId.get(String(ol.customerId)) : null);
+      if (f?.actualPending && f.actualPending > 0) {
+        actualPending = f.actualPending;
+      } else {
+        continue;
+      }
+    }
+    const totalSavings = (ol as any).savingsAmount || (ol as any).savingsTotal || 0;
+    totalActualPending += actualPending;
+    totalBalancePending += Math.max(0, actualPending - totalSavings);
+  }
+
+  return { totalActualPending, totalBalancePending };
 }

@@ -9,21 +9,24 @@ import { Payment } from '../models/Payment';
 import { recordCashbookEntry } from '../services/cashbookService';
 import { getNextReceiptNumber } from '../services/receiptService';
 import { getPendingOverdueRegister, PendingOverdueSummary } from '../services/pendingService';
+import { invalidateLedgerCache } from './cashbookRoutes';
+import { invalidateDashboardCache } from './dashboardRoutes';
 import { withTenant } from '../config/tenantContext';
 import { authenticate } from '../middleware/auth';
-import { enforceBranchScope } from '../middleware/roles';
+import { assertOwnBranch, enforceBranchScope, requirePageAccess, requireRole } from '../middleware/roles';
 
 const router = Router();
 
 router.use(authenticate);
 router.use(enforceBranchScope);
+router.use(requirePageAccess('pending'));
 
 // Get pending overdue register
 router.get('/', async (req: Request, res: Response) => {
   try {
     const { weekday, branchId, status = 'PENDING', search } = req.query;
 
-    const targetBranchId = req.user?.role !== 'MAIN_ADMIN'
+    const targetBranchId = (req.user?.role !== 'MAIN_ADMIN' && req.user?.role !== 'BRANCH_ADMIN')
       ? req.user?.branchId
       : (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL' ? branchId : undefined);
 
@@ -93,7 +96,7 @@ router.get('/', async (req: Request, res: Response) => {
 });
 
 // Record follow-up remark, promise date, payment recovery, and status update
-router.post('/follow-up', async (req: Request, res: Response) => {
+router.post('/follow-up', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF'), async (req: Request, res: Response) => {
   try {
     const { id, remarks, nextFollowUpDate, status = 'OVERDUE', actionTaken, amountPaidNow = 0, paymentMethod = 'CASH' } = req.body;
     if (!id || !remarks) {
@@ -113,10 +116,14 @@ router.post('/follow-up', async (req: Request, res: Response) => {
       loan = await Loan.findById(id).populate('customerId').populate('groupId');
     }
 
+    if (loan && !assertOwnBranch(req, res, loan.branchId)) return;
+    if (!loan && (followUp as any)?.branchId && !assertOwnBranch(req, res, (followUp as any).branchId)) return;
+
     if (!followUp && loan) {
       const c: any = loan.customerId;
       const g: any = loan.groupId;
       followUp = new FollowUp({
+        branchId: loan.branchId,
         loanId: loan._id,
         customerId: c?._id,
         customerName: c?.name || 'Borrower',
@@ -144,16 +151,19 @@ router.post('/follow-up', async (req: Request, res: Response) => {
       // Find overdue / pending installments in sequence
       const targetInsts = await Installment.find({
         loanId: loan._id,
-        status: { $in: ['OVERDUE', 'PARTIAL', 'PENDING'] }
+        status: { $in: ['OVERDUE', 'PARTIAL', 'PENDING', 'BAD_DEBT'] }
       }).sort({ installmentNumber: 1 });
 
       let rem = payAmt;
       const allocations: any[] = [];
+      let totalAllocatedP = 0;
+      let totalAllocatedI = 0;
 
       for (const inst of targetInsts) {
         if (rem <= 0) break;
         const due = inst.balanceAmount;
         const alloc = Math.min(rem, due);
+        const prevPaid = inst.paidAmount || 0;
         inst.paidAmount += alloc;
         inst.balanceAmount -= alloc;
         rem -= alloc;
@@ -166,10 +176,32 @@ router.post('/follow-up', async (req: Request, res: Response) => {
         }
         await inst.save();
 
+        const prevP = Math.min(prevPaid, inst.allocatedPrincipal || 0);
+        const prevI = Math.min(Math.max(0, prevPaid - prevP), inst.allocatedInterest || 0);
+        const prevS = Math.min(Math.max(0, prevPaid - prevP - prevI), inst.allocatedSavings || 0);
+
+        const capP = Math.max(0, (inst.allocatedPrincipal || 0) - prevP);
+        const capI = Math.max(0, (inst.allocatedInterest || 0) - prevI);
+        const capS = Math.max(0, (inst.allocatedSavings || 0) - prevS);
+
+        let principalPortion = Math.min(alloc, capP);
+        let r = alloc - principalPortion;
+        const interestPortion = Math.min(r, capI);
+        r -= interestPortion;
+        const savingsPortion = Math.min(r, capS);
+        r -= savingsPortion;
+        if (r > 0) principalPortion += r;
+
+        totalAllocatedP += principalPortion;
+        totalAllocatedI += interestPortion;
+
         allocations.push({
           installmentId: inst._id,
           installmentNumber: inst.installmentNumber,
-          amount: alloc
+          amount: alloc,
+          principalPortion,
+          interestPortion,
+          savingsPortion
         });
       }
 
@@ -202,13 +234,11 @@ router.post('/follow-up', async (req: Request, res: Response) => {
         }
       }
 
-      // Update loan balance
+      // Update loan balance using waterfall-allocated Principal & Interest
       loan.totalPaid += payAmt;
       loan.outstandingTotal = Math.max(0, loan.outstandingTotal - payAmt);
-      const interestPortion = Math.round((payAmt * loan.interestAmount) / loan.totalPayable);
-      const principalPortion = payAmt - interestPortion;
-      loan.outstandingInterest = Math.max(0, loan.outstandingInterest - interestPortion);
-      loan.outstandingPrincipal = Math.max(0, loan.outstandingPrincipal - principalPortion);
+      loan.outstandingInterest = Math.max(0, loan.outstandingInterest - totalAllocatedI);
+      loan.outstandingPrincipal = Math.max(0, loan.outstandingPrincipal - totalAllocatedP);
 
       const remainingOverdueCount = await Installment.countDocuments({
         loanId: loan._id,
@@ -232,11 +262,13 @@ router.post('/follow-up', async (req: Request, res: Response) => {
         accountType: paymentMethod === 'CASH' ? 'CASH' : 'BANK',
         category: `${followUp.groupName || 'OVERDUE'} RECOVERY RECEIVED`,
         amount: payAmt,
+        vNo: paymentRecord.receiptNumber,
         relatedEntityType: 'COLLECTION',
         relatedEntityId: paymentRecord._id,
         description: `Delinquency recovery receipt ${paymentRecord.receiptNumber} (${paymentMethod}). Remarks: ${remarks}`,
         createdById: req.user?.id
       });
+      invalidateLedgerCache(loan.branchId, paymentDate);
 
       // Reduce follow-up actualPending
       if (followUp.actualPending) {
@@ -288,6 +320,7 @@ router.post('/follow-up', async (req: Request, res: Response) => {
     });
 
     await followUp.save();
+    invalidateDashboardCache(loan?.branchId || (followUp as any)?.branchId);
 
     res.json({
       success: true,

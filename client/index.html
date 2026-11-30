@@ -6,6 +6,35 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
     <meta name="description" content="Athiveera Microfinance Management System - Core Banking, Collections, Loan Amortization, and Ledger" />
     <title>Athiveera Microfinance | Core Banking System</title>
+    <script>
+      (function () {
+        try {
+          var theme = localStorage.getItem('athiveera_theme');
+          var root = document.documentElement;
+          if (theme === 'dark') {
+            root.classList.add('dark');
+            root.classList.remove('light');
+            root.style.colorScheme = 'dark';
+            root.style.backgroundColor = '#170f09';
+          } else {
+            root.classList.remove('dark');
+            root.classList.add('light');
+            root.style.colorScheme = 'light';
+            root.style.backgroundColor = '#fbf9f5';
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <style>
+      html.dark, html.dark body {
+        background-color: #170f09;
+        color: #ffffff;
+      }
+      html.light, html.light body {
+        background-color: #fbf9f5;
+        color: #1c1917;
+      }
+    </style>
     
     <!-- PWA Web App Manifest & Mobile Capability Tags -->
     <link rel="manifest" href="/manifest.json" />

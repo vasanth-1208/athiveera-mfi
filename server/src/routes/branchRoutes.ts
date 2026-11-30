@@ -1,7 +1,12 @@
 import { Router, Request, Response } from 'express';
 import { Branch } from '../models/Branch';
+import { User } from '../models/User';
+import { Loan } from '../models/Loan';
+import { Customer } from '../models/Customer';
 import { authenticate } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
+import { invalidateDashboardCache } from './dashboardRoutes';
+import { withTenant } from '../config/tenantContext';
 
 const router = Router();
 
@@ -33,6 +38,7 @@ router.post('/', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) 
   try {
     const { code, name, address, phone } = req.body;
     const branch = await Branch.create({ code, name, address, phone });
+    invalidateDashboardCache();
     res.status(201).json({ success: true, branch });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -42,7 +48,7 @@ router.post('/', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) 
 // Update branch (MAIN_ADMIN only)
 router.put('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) => {
   try {
-    const { code, name, address, phone } = req.body;
+    const { code, name, address, phone, cashBalance, bankBalance, active } = req.body;
     const branch = await Branch.findById(req.params.id);
     if (!branch) {
       res.status(404).json({ success: false, message: 'Branch not found' });
@@ -53,8 +59,18 @@ router.put('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Response
     if (name) branch.name = name;
     if (address !== undefined) branch.address = address;
     if (phone !== undefined) branch.phone = phone;
+    if (cashBalance !== undefined && Number.isFinite(Number(cashBalance))) {
+      branch.cashBalance = Number(cashBalance);
+    }
+    if (bankBalance !== undefined && Number.isFinite(Number(bankBalance))) {
+      branch.bankBalance = Number(bankBalance);
+    }
+    if (active !== undefined) {
+      branch.active = Boolean(active);
+    }
 
     await branch.save();
+    invalidateDashboardCache(branch._id);
     res.json({ success: true, branch, message: 'Branch updated successfully' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -70,7 +86,21 @@ router.delete('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Respo
       return;
     }
 
+    const userCount = await User.countDocuments({ branchId: branch._id });
+    const [loanCount, custCount] = await withTenant(String(branch._id), () => Promise.all([
+      Loan.countDocuments({ branchId: branch._id }),
+      Customer.countDocuments({ branchId: branch._id })
+    ]));
+    if (userCount > 0 || loanCount > 0 || custCount > 0) {
+      res.status(400).json({
+        success: false,
+        message: `Cannot delete branch ${branch.name}: ${userCount} staff, ${loanCount} loans, and ${custCount} customers are still linked to it. Set it to INACTIVE instead.`
+      });
+      return;
+    }
+
     await Branch.findByIdAndDelete(req.params.id);
+    invalidateDashboardCache();
     res.json({ success: true, message: `Branch ${branch.name} (${branch.code}) deleted successfully` });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

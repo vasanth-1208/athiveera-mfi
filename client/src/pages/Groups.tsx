@@ -1,17 +1,19 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { FolderTree, Plus, Search, Calendar, MapPin, UserCheck, ArrowUpRight, Phone, Info, Edit3, Trash2, X, Eye, EyeOff } from 'lucide-react';
+import { FolderTree, Plus, Search, Calendar, MapPin, UserCheck, ArrowUpRight, Phone, Edit3, Trash2, X, Eye, EyeOff } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
+import { useProgressiveRender } from '../utils/useProgressiveRender';
 
 const WEEKDAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
 
 export const Groups: React.FC = () => {
-  const { user, isStaff, isManager, isAdmin } = useAuth();
-  const isManagerOrAdmin = isAdmin || isManager;
-  const { selectedBranchId, selectedBranch } = useBranch();
+  const { user, isStaff, isManager, isAdmin, isBranchAdmin } = useAuth();
+  const { selectedBranchId, selectedBranch, isReadOnlyBranch } = useBranch();
+  const isManagerOrAdmin = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const canDelete = !isReadOnlyBranch && isAdmin;
   const queryClient = useQueryClient();
   const [selectedDay, setSelectedDay] = useState('ALL');
   const [search, setSearch] = useState('');
@@ -41,7 +43,7 @@ export const Groups: React.FC = () => {
   });
   const [editGroupError, setEditGroupError] = useState('');
 
-  const todayWeekday = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'][new Date().getDay()];
+  const todayWeekday = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'][new Date(Date.now() + 5.5 * 3600 * 1000).getUTCDay()];
 
   const { data, isLoading } = useQuery({
     queryKey: ['groups', selectedBranchId, selectedDay, search, user?.role, user?.username],
@@ -151,15 +153,20 @@ export const Groups: React.FC = () => {
     return true;
   });
 
-  const totalClosedCount = filteredGroups.filter((g: any) => g.status === 'CLOSED').length;
+  const { totalClosedCount, groups } = useMemo(() => {
+    const closedCount = filteredGroups.filter((g: any) => g.status === 'CLOSED').length;
+    const list = showClosed
+      ? [...filteredGroups].sort((a: any, b: any) => {
+          const aClosed = a.status === 'CLOSED' ? 1 : 0;
+          const bClosed = b.status === 'CLOSED' ? 1 : 0;
+          return bClosed - aClosed;
+        })
+      : filteredGroups.filter((g: any) => g.status !== 'CLOSED');
+    return { totalClosedCount: closedCount, groups: list };
+  }, [filteredGroups, showClosed]);
 
-  const groups = showClosed
-    ? [...filteredGroups].sort((a: any, b: any) => {
-        const aClosed = a.status === 'CLOSED' ? 1 : 0;
-        const bClosed = b.status === 'CLOSED' ? 1 : 0;
-        return bClosed - aClosed; // Closed at top, live below
-      })
-    : filteredGroups.filter((g: any) => g.status !== 'CLOSED'); // Closed hidden, live at top
+  const visibleGroupCount = useProgressiveRender(groups.length, 12, 18, Boolean(search.trim()));
+  const renderedGroups = useMemo(() => groups.slice(0, visibleGroupCount), [groups, visibleGroupCount]);
 
   return (
     <div className="space-y-6">
@@ -200,7 +207,7 @@ export const Groups: React.FC = () => {
           )}
 
           {/* Create Group Button - Only for Manager and Admin */}
-          {!isStaff && (
+          {!isReadOnlyBranch && !isStaff && (
             <button
               onClick={() => setIsModalOpen(true)}
               className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
@@ -257,14 +264,14 @@ export const Groups: React.FC = () => {
       {/* Grid of Groups */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {isLoading ? (
-          <div className="col-span-full py-12 text-center text-xs text-stone-400 font-medium bg-[#fffdfa] rounded-2xl border border-[#ded3be]">
+          <div className="col-span-full py-12 text-center text-xs text-stone-400 font-medium glass-skeleton rounded-2xl">
             Loading assigned groups...
           </div>
-        ) : groups.length > 0 ? (
-          groups.map((g: any) => (
+        ) : renderedGroups.length > 0 ? (
+          renderedGroups.map((g: any) => (
             <div
               key={g._id}
-              className="bg-[#fffdfa] p-5 rounded-2xl border border-[#ded3be] shadow-xs hover:shadow-md transition space-y-3"
+              className="glass-card perf-list-card p-5 rounded-2xl space-y-3"
             >
               <div className="flex items-start justify-between">
                 <div>
@@ -352,7 +359,7 @@ export const Groups: React.FC = () => {
                     </button>
                   )}
 
-                  {isAdmin && (
+                  {canDelete && (
                     <button
                       onClick={() => handleDeleteGroup(g)}
                       className="inline-flex items-center gap-1 px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-xs border border-rose-300 transition cursor-pointer"
@@ -367,7 +374,7 @@ export const Groups: React.FC = () => {
             </div>
           ))
         ) : (
-          <div className="col-span-full py-12 text-center text-xs text-stone-400 font-medium bg-[#fffdfa] rounded-2xl border border-[#ded3be]">
+          <div className="col-span-full py-12 text-center text-xs text-stone-400 font-medium bg-white/70 dark:bg-[#201712]/70 backdrop-blur-xs rounded-2xl border border-[#ded3be]/80 dark:border-amber-900/40 shadow-xs">
             {isStaff
               ? 'No active groups currently assigned to you matching this filter.'
               : 'No groups found matching filter.'}
@@ -397,7 +404,7 @@ export const Groups: React.FC = () => {
                   required
                   value={formData.name}
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  placeholder="e.g. BALA MURUGAN GROUP - 99"
+                  placeholder="Enter group name and number"
                   className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-amber-600"
                 />
               </div>
@@ -449,7 +456,7 @@ export const Groups: React.FC = () => {
                   type="text"
                   value={formData.staffName}
                   onChange={(e) => setFormData({ ...formData, staffName: e.target.value })}
-                  placeholder="e.g. VIGNESH, SEKAR, RASEETH"
+                  placeholder="Enter assigned collector name"
                   className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-amber-600"
                 />
               </div>
@@ -583,7 +590,7 @@ export const Groups: React.FC = () => {
                     type="text"
                     value={editGroupForm.staffName}
                     onChange={(e) => setEditGroupForm({ ...editGroupForm, staffName: e.target.value })}
-                    placeholder="e.g. Chandra Sekar"
+                    placeholder="Enter staff collector name"
                     className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-amber-600"
                   />
                 </div>

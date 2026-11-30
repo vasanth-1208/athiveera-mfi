@@ -32,52 +32,45 @@ export async function recordCashbookEntry(input: RecordCashbookEntryInput): Prom
     createdById = null
   } = input;
 
-  if (amount <= 0) {
-    throw new Error('Transaction amount must be greater than zero');
+  const numAmount = Number(amount);
+  if (!Number.isFinite(numAmount) || numAmount <= 0) {
+    throw new Error('Transaction amount must be a positive number');
+  }
+  if (type !== 'CREDIT' && type !== 'DEBIT') {
+    throw new Error(`Invalid cashbook entry type: ${type}`);
   }
 
-  const branch = await Branch.findById(branchId);
-  if (!branch) {
-    throw new Error(`Branch with ID ${branchId} not found`);
-  }
-
-  // Update branch balance
-  let newBalance = accountType === 'CASH' ? branch.cashBalance : branch.bankBalance;
-  if (type === 'CREDIT') {
-    // Inflow
-    newBalance += amount;
-  } else {
-    // Outflow (DEBIT)
-    newBalance -= amount;
-  }
-
-  if (accountType === 'CASH') {
-    branch.cashBalance = newBalance;
-  } else {
-    branch.bankBalance = newBalance;
-  }
-  await branch.save();
-
-  // Create transaction entry scoped to the target branch cluster
-  return withTenant(String(branchId), async () => {
+  // Create transaction entry scoped to the target branch cluster first
+  const savedTx = await withTenant(String(branchId), async () => {
     const transaction = new CashTransaction({
       branchId,
       transactionDate,
       type,
       accountType,
       category,
-      amount,
+      amount: numAmount,
       vNo,
       relatedEntityType,
       relatedEntityId,
       description,
-      runningBalance: newBalance,
       createdById
     });
-
-    await transaction.save();
-    return transaction;
+    return await transaction.save();
   });
+
+  // Atomically update branch balance
+  const delta = type === 'CREDIT' ? numAmount : -numAmount;
+  const incField = accountType === 'CASH' ? 'cashBalance' : 'bankBalance';
+  const branch = await Branch.findByIdAndUpdate(
+    branchId,
+    { $inc: { [incField]: delta } },
+    { new: true }
+  );
+  if (!branch) {
+    throw new Error(`Branch with ID ${branchId} not found`);
+  }
+
+  return savedTx;
 }
 
 export async function recordBranchTransferTransactions(
@@ -88,7 +81,8 @@ export async function recordBranchTransferTransactions(
   transferId: string | mongoose.Types.ObjectId,
   createdById: string | mongoose.Types.ObjectId | null,
   purpose: string,
-  transactionDate?: Date
+  transactionDate?: Date,
+  transferNumber?: string
 ): Promise<void> {
   const sourceBranch = await Branch.findById(sourceBranchId);
   const destBranch = await Branch.findById(destinationBranchId);
@@ -107,6 +101,7 @@ export async function recordBranchTransferTransactions(
     accountType,
     category: `BRANCH TRANSFER TO ${destBranch.name.toUpperCase()}`,
     amount,
+    vNo: transferNumber || '',
     relatedEntityType: 'BRANCH_TRANSFER',
     relatedEntityId: transferId,
     description: `Transfer to ${destBranch.name}. Purpose: ${purpose || 'Inter-branch funding'}`,
@@ -121,6 +116,7 @@ export async function recordBranchTransferTransactions(
     accountType,
     category: `BRANCH TRANSFER FROM ${sourceBranch.name.toUpperCase()}`,
     amount,
+    vNo: transferNumber || '',
     relatedEntityType: 'BRANCH_TRANSFER',
     relatedEntityId: transferId,
     description: `Transfer from ${sourceBranch.name}. Purpose: ${purpose || 'Inter-branch funding'}`,

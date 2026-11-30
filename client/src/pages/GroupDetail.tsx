@@ -1,16 +1,21 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Users, Calendar, MapPin, UserCheck, Phone, HandCoins, ArrowUpRight, Edit3, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Users, Calendar, MapPin, UserCheck, Phone, ArrowUpRight, Edit3, Trash2, X } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useBranch } from '../context/BranchContext';
+import { SortableTh } from '../components/SortableTh';
+import { useTableSort } from '../utils/tableSort';
 
 export const GroupDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { isAdmin, isManager } = useAuth();
-  const isManagerOrAdmin = isAdmin || isManager;
+  const { isReadOnlyBranch } = useBranch();
+  const { isAdmin, isBranchAdmin, isManager } = useAuth();
+  const isManagerOrAdmin = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const canDelete = !isReadOnlyBranch && isAdmin;
 
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editGroupForm, setEditGroupForm] = useState({
@@ -90,6 +95,41 @@ export const GroupDetail: React.FC = () => {
     }
   };
 
+  const group = data?.group;
+  const loans = data?.loans || [];
+  const summary = data?.summary || {};
+
+  // Build unified member list paired with memberLoan before early returns so table hooks stay unconditional
+  const memberEntries = useMemo(() => {
+    const rawMembers = data?.members || [];
+    const memberMap = new Map<string, any>();
+    rawMembers.forEach((m: any) => {
+      if (m && m._id) memberMap.set(String(m._id), m);
+    });
+    (data?.loans || []).forEach((l: any) => {
+      if (l.customerId && typeof l.customerId === 'object' && l.customerId._id) {
+        const custIdStr = String(l.customerId._id);
+        if (!memberMap.has(custIdStr)) {
+          memberMap.set(custIdStr, l.customerId);
+        }
+      }
+    });
+    return Array.from(memberMap.values()).map((m: any) => ({
+      member: m,
+      memberLoan: (data?.loans || []).find((l: any) => String(l.customerId?._id) === String(m._id) || String(l.customerId) === String(m._id))
+    }));
+  }, [data]);
+
+  const { sortState: memberSortState, toggleSort: toggleMemberSort, sortedRows: sortedMemberEntries } = useTableSort(memberEntries, {
+    name: (r) => r.member?.name || '',
+    customerId: (r) => r.member?.customerId || '',
+    phone: (r) => r.member?.phone || '',
+    loanNumber: (r) => r.memberLoan?.loanNumber || '',
+    principal: (r) => Number(r.memberLoan?.principal || 0),
+    totalPaid: (r) => Number(r.memberLoan?.totalPaid || 0),
+    outstandingTotal: (r) => Number(r.memberLoan?.outstandingTotal || 0)
+  });
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center min-h-[300px]">
@@ -98,25 +138,7 @@ export const GroupDetail: React.FC = () => {
     );
   }
 
-  const group = data?.group;
-  const rawMembers = data?.members || [];
-  const loans = data?.loans || [];
-  const summary = data?.summary || {};
-
-  // Build unified member list (members + loan borrowers)
-  const memberMap = new Map<string, any>();
-  rawMembers.forEach((m: any) => {
-    if (m && m._id) memberMap.set(String(m._id), m);
-  });
-  loans.forEach((l: any) => {
-    if (l.customerId && typeof l.customerId === 'object' && l.customerId._id) {
-      const custIdStr = String(l.customerId._id);
-      if (!memberMap.has(custIdStr)) {
-        memberMap.set(custIdStr, l.customerId);
-      }
-    }
-  });
-  const members = Array.from(memberMap.values());
+  const members = memberEntries.map((r) => r.member);
 
   if (!group) {
     return (
@@ -153,7 +175,7 @@ export const GroupDetail: React.FC = () => {
             </button>
           )}
 
-          {isAdmin && (
+          {canDelete && (
             <button
               onClick={handleDeleteGroup}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs border border-rose-300 transition cursor-pointer shadow-xs"
@@ -241,20 +263,19 @@ export const GroupDetail: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-[#fcf9f2] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
               <tr>
-                <th className="px-4 py-3">Member Name</th>
-                <th className="px-4 py-3">Customer ID</th>
-                <th className="px-4 py-3">Contact</th>
-                <th className="px-4 py-3">Loan Account</th>
-                <th className="px-4 py-3">Principal</th>
-                <th className="px-4 py-3">Paid</th>
-                <th className="px-4 py-3">Outstanding</th>
+                <SortableTh label="Member Name" sortKey="name" sortState={memberSortState} onSort={toggleMemberSort} />
+                <SortableTh label="Customer ID" sortKey="customerId" sortState={memberSortState} onSort={toggleMemberSort} />
+                <SortableTh label="Contact" sortKey="phone" sortState={memberSortState} onSort={toggleMemberSort} />
+                <SortableTh label="Loan Account" sortKey="loanNumber" sortState={memberSortState} onSort={toggleMemberSort} />
+                <SortableTh label="Principal" sortKey="principal" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
+                <SortableTh label="Paid" sortKey="totalPaid" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
+                <SortableTh label="Outstanding" sortKey="outstandingTotal" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
                 <th className="px-4 py-3 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
-              {members.length > 0 ? (
-                members.map((m: any) => {
-                  const memberLoan = loans.find((l: any) => String(l.customerId?._id) === String(m._id) || String(l.customerId) === String(m._id));
+              {sortedMemberEntries.length > 0 ? (
+                sortedMemberEntries.map(({ member: m, memberLoan }) => {
                   return (
                     <tr key={m._id} className="hover:bg-[#fbf7f0] transition">
                       <td className="px-4 py-3.5 font-bold text-stone-900">{m.name}</td>
@@ -394,7 +415,7 @@ export const GroupDetail: React.FC = () => {
                     type="text"
                     value={editGroupForm.staffName}
                     onChange={(e) => setEditGroupForm({ ...editGroupForm, staffName: e.target.value })}
-                    placeholder="e.g. Chandra Sekar"
+                    placeholder="Enter assigned staff name"
                     className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-amber-600"
                   />
                 </div>

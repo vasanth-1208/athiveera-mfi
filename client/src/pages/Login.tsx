@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Lock, User, AlertCircle, ArrowRight, Eye, EyeOff, ShieldCheck, Loader2 } from 'lucide-react';
-import { api } from '../services/api';
+import { Lock, User, AlertCircle, ArrowRight, Eye, EyeOff, ShieldCheck, Loader2, WifiOff } from 'lucide-react';
+import { api, ApiError, isOfflineOrNetworkError } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { isPwa } from '../utils/authStorage';
+import { saveOfflineAuthCredential, verifyOfflineLogin } from '../utils/offlineDb';
 
 export const Login: React.FC = () => {
   const [username, setUsername] = useState('');
@@ -11,7 +12,7 @@ export const Login: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const { login, user, token, loading: authLoading } = useAuth();
+  const { login, user, token, loading: authLoading, isOnline } = useAuth();
   const navigate = useNavigate();
   const isPwaApp = isPwa();
 
@@ -22,8 +23,10 @@ export const Login: React.FC = () => {
   }, [authLoading, token, user, navigate]);
 
   useEffect(() => {
-    // Silently pre-warm cloud backend container on login screen load
-    api.pingHealth();
+    // Silently pre-warm cloud backend container on login screen load when online
+    if (navigator.onLine) {
+      api.pingHealth();
+    }
   }, []);
 
   if (authLoading || (token && user)) {
@@ -37,21 +40,43 @@ export const Login: React.FC = () => {
     );
   }
 
+  const handleOfflineFallback = async (uname: string, pwd: string): Promise<boolean> => {
+    const offRes = await verifyOfflineLogin(uname, pwd);
+    if (offRes.success && offRes.token && offRes.user) {
+      login(offRes.token, offRes.user, isPwaApp, true);
+      navigate(offRes.user.role === 'COLLECTION_STAFF' ? '/collections' : '/', { replace: true });
+      return true;
+    }
+    setError(offRes.message || 'Offline verification failed. First-time login requires internet.');
+    return false;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setLoading(true);
 
+    const cleanUsername = username.trim();
+
+    // If browser is offline, perform instant local cryptographic login for previously signed-in device users
+    if (!navigator.onLine) {
+      await handleOfflineFallback(cleanUsername, password);
+      setLoading(false);
+      return;
+    }
+
     let attempts = 0;
     while (attempts < 3) {
       try {
         const res = await api.login({
-          username: username.trim(),
+          username: cleanUsername,
           password,
           clientType: isPwaApp ? 'PWA' : 'BROWSER'
         });
         if (res.success && res.token && res.user) {
-          login(res.token, res.user, isPwaApp);
+          // Persist salted PBKDF2 offline verifier so this user can unlock even without internet later
+          await saveOfflineAuthCredential(cleanUsername, password, res.token, res.user);
+          login(res.token, res.user, isPwaApp, false);
           if (res.user.role === 'COLLECTION_STAFF') {
             navigate('/collections');
           } else {
@@ -60,33 +85,36 @@ export const Login: React.FC = () => {
           return;
         } else {
           setError(res.message || 'Login failed. Please check your credentials.');
+          setLoading(false);
           return;
         }
       } catch (err: any) {
-        const msg = String(err?.message || '');
-        const isColdStart =
-          msg.includes('502') ||
-          msg.includes('503') ||
-          msg.includes('504') ||
-          msg.includes('starting up') ||
-          msg.includes('waking up') ||
-          msg.includes('Cannot reach Backend API') ||
-          msg.includes('Failed to fetch') ||
-          msg.includes('NetworkError');
+        // Never fallback to offline login if the server explicitly rejected with 401
+        if (err instanceof ApiError && err.status === 401) {
+          setError('Invalid username or password');
+          setLoading(false);
+          return;
+        }
 
-        if (isColdStart && attempts < 2) {
+        const isNetErr = isOfflineOrNetworkError(err);
+        if (isNetErr && attempts < 1) {
           attempts++;
-          setError('Server is waking up (morning fresh start). Connecting automatically...');
-          await new Promise((r) => setTimeout(r, 3500));
+          setError('Connecting to server (checking network)...');
+          await new Promise((r) => setTimeout(r, 2500));
           continue;
         }
 
-        setError(err.message || 'Invalid username or password');
-        return;
-      } finally {
-        if (attempts >= 2) {
+        // Network unreachable / timeout: try local offline device login seamlessly
+        if (isNetErr) {
+          const unlocked = await handleOfflineFallback(cleanUsername, password);
+          if (unlocked) return;
           setLoading(false);
+          return;
         }
+
+        setError(err.message || 'Invalid username or password');
+        setLoading(false);
+        return;
       }
     }
     setLoading(false);
@@ -111,6 +139,16 @@ export const Login: React.FC = () => {
             </p>
           </div>
         </div>
+
+        {/* Offline Mode Banner */}
+        {!isOnline && (
+          <div className="flex items-center gap-2 p-3 bg-amber-500/15 border border-amber-500/30 text-amber-200 rounded-xl text-xs font-medium relative z-10">
+            <WifiOff className="w-4 h-4 shrink-0 text-amber-400" />
+            <span>
+              Offline Mode: Previously logged-in staff can unlock cached routes locally using their password.
+            </span>
+          </div>
+        )}
 
         {/* Error Alert */}
         {error && (

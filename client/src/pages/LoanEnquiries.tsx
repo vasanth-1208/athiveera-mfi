@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
 import { useDebounce } from '../hooks/useDebounce';
 import { 
   ClipboardList, 
@@ -15,16 +14,17 @@ import {
   XCircle, 
   ArrowRight, 
   ArrowLeft,
-  Eye, 
-  Filter,
   UserCheck,
   CreditCard,
   ShieldCheck,
-  FileCheck2,
   User,
   Heart,
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Trash2
 } from 'lucide-react';
 import { api } from '../services/api';
@@ -32,10 +32,30 @@ import { useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
 import { Enquiry, EnquiryMemberKYC } from '../types';
 
+const GlassEnquiryCardSkeleton: React.FC = () => (
+  <div className="glass-skeleton rounded-2xl p-5 space-y-4">
+    <div className="flex items-start justify-between gap-2 border-b border-[#ece3d4]/70 dark:border-amber-900/20 pb-3">
+      <div className="space-y-2">
+        <div className="h-4 w-20 bg-stone-300 dark:bg-stone-700 rounded-md" />
+        <div className="h-4 w-32 bg-stone-300 dark:bg-stone-700 rounded-md" />
+      </div>
+      <div className="h-6 w-24 bg-amber-500/20 rounded-full" />
+    </div>
+    <div className="space-y-2.5">
+      <div className="h-3.5 w-40 bg-stone-200 dark:bg-stone-800 rounded-md" />
+      <div className="h-3.5 w-32 bg-stone-200 dark:bg-stone-800 rounded-md" />
+      <div className="h-4 w-44 bg-stone-300 dark:bg-stone-700 rounded-md" />
+    </div>
+    <div className="pt-2 flex items-center justify-between border-t border-[#ece3d4]/70 dark:border-amber-900/20">
+      <div className="h-3 w-24 bg-stone-200 dark:bg-stone-800 rounded" />
+      <div className="h-8 w-28 bg-amber-500/20 rounded-xl" />
+    </div>
+  </div>
+);
+
 export const LoanEnquiries: React.FC = () => {
-  const { user } = useAuth();
-  const { selectedBranchId } = useBranch();
-  const navigate = useNavigate();
+  const { user, isAdmin, isBranchAdmin, isManager } = useAuth();
+  const { selectedBranchId, isReadOnlyBranch } = useBranch();
   const queryClient = useQueryClient();
 
   const [searchTerm, setSearchTerm] = useState('');
@@ -107,7 +127,7 @@ export const LoanEnquiries: React.FC = () => {
     managerRemarks: ''
   });
 
-  const isManagerOrAdmin = user?.role === 'MAIN_ADMIN' || user?.role === 'BRANCH_MANAGER';
+  const isManagerOrAdmin = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
 
   // Fetch enquiries
   const { data, isLoading } = useQuery({
@@ -140,6 +160,9 @@ export const LoanEnquiries: React.FC = () => {
         amount: 20000,
         remarks: ''
       });
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to create enquiry');
     }
   });
 
@@ -150,6 +173,9 @@ export const LoanEnquiries: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['enquiries'] });
       setReviewModalEnquiry(null);
       setReviewData({ status: 'APPROVED', managerRemarks: '' });
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to save review');
     }
   });
 
@@ -281,7 +307,7 @@ export const LoanEnquiries: React.FC = () => {
     const existingMembers = enquiry.kyc?.members || [];
 
     for (let i = 0; i < Math.max(targetCount, existingMembers.length); i++) {
-      const saved = existingMembers.find(m => m.memberIndex === i + 1) || existingMembers[i];
+      const saved = existingMembers.find(m => m.memberIndex === i + 1);
       if (saved) {
         initial.push({ ...saved, memberIndex: i + 1 });
       } else {
@@ -475,13 +501,15 @@ export const LoanEnquiries: React.FC = () => {
           </p>
         </div>
 
-        <button
-          onClick={() => setIsCreateModalOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>New Loan Enquiry</span>
-        </button>
+        {!isReadOnlyBranch && (
+          <button
+            onClick={() => setIsCreateModalOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>New Loan Enquiry</span>
+          </button>
+        )}
       </div>
 
       {/* Filter Tabs & Search */}
@@ -508,22 +536,45 @@ export const LoanEnquiries: React.FC = () => {
           ))}
         </div>
 
-        <div className="relative w-full sm:w-80">
-          <Search className="w-4 h-4 absolute left-3 top-2.5 text-stone-400" />
-          <input
-            type="text"
-            placeholder="Search by name, place, phone, enquiry #..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full bg-white border border-[#ded3be] rounded-xl pl-9 pr-3 py-2 text-xs text-stone-800 placeholder-stone-400 focus:outline-hidden focus:border-amber-600 shadow-xs"
-          />
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          {/* Page Size Selector (matching Customers.tsx) */}
+          <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+            <span className="text-[11px] text-stone-500 font-bold uppercase tracking-wider">Per Page:</span>
+            {([50, 100, 200, 'ALL'] as (number | 'ALL')[]).map((size) => (
+              <button
+                key={size}
+                type="button"
+                onClick={() => { setPageSize(size); setCurrentPage(1); }}
+                className={`px-2.5 py-1 text-xs font-bold rounded-lg transition cursor-pointer ${
+                  pageSize === size
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'bg-white text-stone-700 border border-[#ded3be] hover:bg-stone-100'
+                }`}
+              >
+                {size === 'ALL' ? `All (${totalCount})` : size}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-full sm:w-80">
+            <Search className="w-4 h-4 absolute left-3 top-2.5 text-stone-400" />
+            <input
+              type="text"
+              placeholder="Search by name, place, phone, enquiry #..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full bg-white border border-[#ded3be] rounded-xl pl-9 pr-3 py-2 text-xs text-stone-800 placeholder-stone-400 focus:outline-hidden focus:border-amber-600 shadow-xs"
+            />
+          </div>
         </div>
       </div>
 
       {/* Enquiries Grid / Table */}
       {isLoading ? (
-        <div className="flex justify-center py-16 text-amber-800 text-xs font-semibold">
-          Loading loan enquiries...
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1, 2, 3, 4, 5, 6].map((idx) => (
+            <GlassEnquiryCardSkeleton key={idx} />
+          ))}
         </div>
       ) : enquiries.length === 0 ? (
         <div className="bg-[#fffdfa] border border-[#ded3be] rounded-2xl p-12 text-center shadow-xs">
@@ -534,19 +585,21 @@ export const LoanEnquiries: React.FC = () => {
               ? `No enquiries matching status "${statusFilter}".` 
               : 'Collection staff can record a new loan enquiry using the button above.'}
           </p>
-          <button
-            onClick={() => setIsCreateModalOpen(true)}
-            className="mt-4 px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 text-stone-950 hover:from-amber-500 hover:to-yellow-500 transition cursor-pointer shadow-xs"
-          >
-            Create New Loan Enquiry
-          </button>
+          {!isReadOnlyBranch && (
+            <button
+              onClick={() => setIsCreateModalOpen(true)}
+              className="mt-4 px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 text-stone-950 hover:from-amber-500 hover:to-yellow-500 transition cursor-pointer shadow-xs"
+            >
+              Create New Loan Enquiry
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {pagedEnquiries.map((enquiry) => (
             <div
               key={enquiry._id}
-              className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] p-5 shadow-xs flex flex-col justify-between hover:border-amber-600/50 hover:shadow-md transition group"
+              className="glass-card rounded-2xl p-5 flex flex-col justify-between group"
             >
               <div>
                 {/* Card Header */}
@@ -868,72 +921,65 @@ export const LoanEnquiries: React.FC = () => {
         </div>
       )}
 
-      {/* Pagination Toolbar */}
+      {/* Pagination Toolbar (matching Customers.tsx) */}
       {!isLoading && enquiries.length > 0 && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#f6f0e4] border border-[#ded3be] rounded-2xl text-xs shadow-xs">
-          {/* Per Page Selector */}
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-amber-950">Per Page:</span>
-            <div className="inline-flex items-center gap-1 bg-white p-1 rounded-xl border border-[#ded3be] shadow-2xs">
-              {[50, 100, 200].map((size) => (
-                <button
-                  key={size}
-                  type="button"
-                  onClick={() => { setPageSize(size); setCurrentPage(1); }}
-                  className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
-                    pageSize === size
-                      ? 'bg-[#251b14] text-amber-300 shadow-xs'
-                      : 'text-stone-600 hover:text-stone-900 hover:bg-[#faf6ee]'
-                  }`}
-                >
-                  {size}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => { setPageSize('ALL'); setCurrentPage(1); }}
-                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
-                  pageSize === 'ALL'
-                    ? 'bg-[#251b14] text-amber-300 shadow-xs'
-                    : 'text-stone-600 hover:text-stone-900 hover:bg-[#faf6ee]'
-                }`}
-              >
-                All ({totalCount})
-              </button>
-            </div>
-          </div>
-
-          {/* Showing X to Y of Z */}
+        <div className="px-4 py-3 bg-[#fbf7f0] border border-[#ded3be] rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-xs shadow-xs">
           <div className="text-stone-600 font-medium">
-            Showing <span className="font-bold text-stone-900">{totalCount > 0 ? startIndex + 1 : 0}</span> to{' '}
-            <span className="font-bold text-stone-900">{endIndex}</span> of{' '}
-            <span className="font-bold text-stone-900">{totalCount}</span> enquiries
+            Showing{' '}
+            <span className="font-bold text-stone-900">
+              {totalCount === 0 ? 0 : startIndex + 1}
+            </span>
+            {' '}–{' '}
+            <span className="font-bold text-stone-900">
+              {endIndex}
+            </span>
+            {' '}of{' '}
+            <span className="font-bold text-amber-900">{totalCount}</span> Loan Enquiries
           </div>
 
-          {/* Navigation Controls */}
-          {totalPages > 1 && (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={currentPage <= 1}
-                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                className="px-3 py-1.5 rounded-xl font-bold bg-white border border-[#ded3be] text-stone-700 hover:bg-[#faf6ee] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
-              >
-                Previous
-              </button>
-              <span className="px-2 font-bold text-stone-700">
-                Page {currentPage} of {totalPages}
-              </span>
-              <button
-                type="button"
-                disabled={currentPage >= totalPages}
-                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                className="px-3 py-1.5 rounded-xl font-bold bg-white border border-[#ded3be] text-stone-700 hover:bg-[#faf6ee] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-2xs"
-              >
-                Next
-              </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCurrentPage(1)}
+              disabled={currentPage <= 1}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="First Page"
+            >
+              <ChevronsLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+              disabled={currentPage <= 1}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Previous Page"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <div className="px-3 py-1 bg-white border border-[#ded3be] rounded-lg font-bold text-stone-900 text-xs">
+              Page {currentPage} of {Math.max(1, totalPages)}
             </div>
-          )}
+
+            <button
+              type="button"
+              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+              disabled={currentPage >= totalPages}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Next Page"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setCurrentPage(totalPages)}
+              disabled={currentPage >= totalPages}
+              className="p-1.5 rounded-lg border border-[#ded3be] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+              title="Last Page"
+            >
+              <ChevronsRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1003,7 +1049,7 @@ export const LoanEnquiries: React.FC = () => {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Selvi, Murugan, Lakshmi..."
+                  placeholder="Enter applicant full name"
                   value={formData.name}
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                   className="w-full bg-white border border-[#ded3be] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-amber-600 font-medium"
@@ -1389,7 +1435,7 @@ export const LoanEnquiries: React.FC = () => {
                           <input
                             type="text"
                             required
-                            placeholder="e.g. Selvi, Murugammal..."
+                            placeholder="Enter member full name"
                             value={cur.memberName}
                             onChange={(e) => updateCurrentMember('memberName', e.target.value)}
                             className="w-full bg-white border border-[#ded3be] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-amber-600 font-bold"
@@ -1403,7 +1449,7 @@ export const LoanEnquiries: React.FC = () => {
                           <input
                             type="text"
                             required
-                            placeholder="e.g. Murugan, Ramasamy..."
+                            placeholder="Enter spouse or father name"
                             value={cur.spouseName}
                             onChange={(e) => updateCurrentMember('spouseName', e.target.value)}
                             className="w-full bg-white border border-[#ded3be] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-amber-600 font-medium"

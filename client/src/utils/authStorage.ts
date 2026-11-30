@@ -55,7 +55,7 @@ export const authStorage = {
    * Saves authentication session to both localStorage and sessionStorage.
    * Guarantees that opening links in new tabs keeps the user authenticated.
    */
-  saveAuth(token: string, user: User, isPwaClient?: boolean) {
+  saveAuth(token: string, user: User, _isPwaClient?: boolean) {
     const userStr = JSON.stringify(user);
     try {
       localStorage.setItem('athiveera_token', token);

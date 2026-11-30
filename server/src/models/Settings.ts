@@ -2,19 +2,21 @@ import mongoose, { Schema, Document } from 'mongoose';
 
 export interface ISettings extends Document {
   branchId: mongoose.Types.ObjectId | null; // null for organization-wide default
-  fuelPricePerLiter: number; // e.g. 108
-  fuelMileageKmPerLiter: number; // e.g. 50
-  fuelRatePerKm: number; // 2.16
+  fuelPricePerLiter: number;
+  fuelMileageKmPerLiter: number;
+  fuelRatePerKm: number;
   earlySettlementTiers: Array<{
     minWeeks: number;
     maxWeeks: number;
-    interestDiscountPercent: number; // e.g. 75, 50, 25, 0
-    balanceInterestPercent: number; // e.g. 25, 50, 75, 100
+    interestDiscountPercent: number;
+    balanceInterestPercent: number;
   }>;
   docChargesPercent: number; // e.g. 6.0
   companyName: string;
   phone: string;
   address: string;
+  expenseCategories?: string[];
+  expenseCategoriesInitialized?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -22,9 +24,9 @@ export interface ISettings extends Document {
 const SettingsSchema: Schema = new Schema(
   {
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', default: null },
-    fuelPricePerLiter: { type: Number, default: 108 },
-    fuelMileageKmPerLiter: { type: Number, default: 50 },
-    fuelRatePerKm: { type: Number, default: 2.16 },
+    fuelPricePerLiter: { type: Number, default: 0 },
+    fuelMileageKmPerLiter: { type: Number, default: 0 },
+    fuelRatePerKm: { type: Number, default: 0 },
     earlySettlementTiers: [
       {
         minWeeks: { type: Number },
@@ -36,7 +38,9 @@ const SettingsSchema: Schema = new Schema(
     docChargesPercent: { type: Number, default: 6.0 },
     companyName: { type: String, default: 'Athiveera Microfinance' },
     phone: { type: String, default: '+91 9500485596' },
-    address: { type: String, default: 'Pollachi & Madathukulam, Tamil Nadu' }
+    address: { type: String, default: 'Pollachi & Madathukulam, Tamil Nadu' },
+    expenseCategories: { type: [String], default: [] },
+    expenseCategoriesInitialized: { type: Boolean, default: false }
   },
   { timestamps: true }
 );

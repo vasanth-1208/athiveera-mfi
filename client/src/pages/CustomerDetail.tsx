@@ -8,12 +8,9 @@ import {
   MapPin, 
   Calendar, 
   HandCoins, 
-  Coins, 
   CheckCircle2, 
-  Clock, 
   AlertCircle,
   ShieldCheck,
-  Heart,
   Edit3,
   Trash2,
   X
@@ -21,13 +18,18 @@ import {
 import { api } from '../services/api';
 import { formatProductTierName } from './Loans';
 import { useAuth } from '../context/AuthContext';
+import { useBranch } from '../context/BranchContext';
+import { SortableTh } from '../components/SortableTh';
+import { useTableSort } from '../utils/tableSort';
 
 export const CustomerDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { isAdmin, isManager } = useAuth();
-  const isManagerOrAdmin = isAdmin || isManager;
+  const { isReadOnlyBranch } = useBranch();
+  const { isAdmin, isBranchAdmin, isManager } = useAuth();
+  const isManagerOrAdmin = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const canDelete = !isReadOnlyBranch && isAdmin;
 
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editFormData, setEditFormData] = useState({
@@ -50,6 +52,10 @@ export const CustomerDetail: React.FC = () => {
 
   const [selectedLoanId, setSelectedLoanId] = useState<string | null>(null);
 
+  React.useEffect(() => {
+    setSelectedLoanId(null);
+  }, [id]);
+
   const { data, isLoading } = useQuery({
     queryKey: ['customer', id],
     queryFn: () => api.getCustomer(id!),
@@ -63,6 +69,10 @@ export const CustomerDetail: React.FC = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['customer', id] });
       queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['customersList'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       setIsEditModalOpen(false);
       setEditFormError('');
     },
@@ -129,7 +139,7 @@ export const CustomerDetail: React.FC = () => {
   const effectiveLoanId = selectedLoanId || activeLoan?._id || loans[0]?._id;
 
   // Fetch full details, installments and payments for the selected cycle
-  const { data: loanDetailData, isLoading: isLoanDetailLoading } = useQuery({
+  const { data: loanDetailData } = useQuery({
     queryKey: ['loanDetails', effectiveLoanId],
     queryFn: () => api.getLoan(effectiveLoanId!),
     enabled: !!effectiveLoanId,
@@ -140,7 +150,25 @@ export const CustomerDetail: React.FC = () => {
   const currentLoan = loanDetailData?.loan || (loans.find((l: any) => l._id === effectiveLoanId) || activeLoan);
   const installments = loanDetailData?.installments || data?.installments || [];
   const payments = loanDetailData?.payments || data?.payments || [];
-  const followUps = data?.followUps || [];
+
+  const { sortState: instSortState, toggleSort: toggleInstSort, sortedRows: sortedInstallments } = useTableSort(installments, {
+    installmentNumber: (i: any) => Number(i.installmentNumber || 0),
+    dueDate: (i: any) => i.dueDate || '',
+    expectedAmount: (i: any) => Number(i.expectedAmount || 0),
+    allocatedPrincipal: (i: any) => Number(i.allocatedPrincipal || 0),
+    allocatedInterest: (i: any) => Number(i.allocatedInterest || 0),
+    allocatedSavings: (i: any) => Number(i.allocatedSavings || 0),
+    paidAmount: (i: any) => Number(i.paidAmount || 0),
+    balanceAmount: (i: any) => Number(i.balanceAmount || 0),
+    status: (i: any) => i.status || ''
+  });
+
+  const { sortState: paySortState, toggleSort: togglePaySort, sortedRows: sortedPayments } = useTableSort(payments, {
+    paymentDate: (p: any) => p.paymentDate || p.createdAt || '',
+    amount: (p: any) => Number(p.amount || 0),
+    paymentMethod: (p: any) => p.paymentMethod || '',
+    remarks: (p: any) => p.remarks || 'Regular payment'
+  });
 
   if (isLoading) {
     return (
@@ -186,7 +214,7 @@ export const CustomerDetail: React.FC = () => {
             </button>
           )}
 
-          {isAdmin && (
+          {canDelete && (
             <button
               onClick={handleDeleteCustomer}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs border border-rose-300 transition cursor-pointer shadow-xs"
@@ -211,7 +239,7 @@ export const CustomerDetail: React.FC = () => {
               <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-lg bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs">
                 {customer.customerId}
               </span>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${customer.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-rose-100 text-rose-800 border-rose-300'}`}>
                 {customer.status}
               </span>
             </div>
@@ -467,19 +495,19 @@ export const CustomerDetail: React.FC = () => {
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-100/70 text-slate-600 font-semibold uppercase tracking-wider sticky top-0 border-b border-slate-200">
                 <tr>
-                  <th className="px-4 py-2.5">#</th>
-                  <th className="px-4 py-2.5">Due Date</th>
-                  <th className="px-4 py-2.5">Expected</th>
-                  <th className="px-4 py-2.5">Principal</th>
-                  <th className="px-4 py-2.5">Interest</th>
-                  <th className="px-4 py-2.5">Savings</th>
-                  <th className="px-4 py-2.5">Paid</th>
-                  <th className="px-4 py-2.5">Balance</th>
-                  <th className="px-4 py-2.5 text-right">Status</th>
+                  <SortableTh label="#" sortKey="installmentNumber" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" />
+                  <SortableTh label="Due Date" sortKey="dueDate" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" />
+                  <SortableTh label="Expected" sortKey="expectedAmount" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
+                  <SortableTh label="Principal" sortKey="allocatedPrincipal" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
+                  <SortableTh label="Interest" sortKey="allocatedInterest" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
+                  <SortableTh label="Savings" sortKey="allocatedSavings" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
+                  <SortableTh label="Paid" sortKey="paidAmount" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
+                  <SortableTh label="Balance" sortKey="balanceAmount" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
+                  <SortableTh label="Status" sortKey="status" sortState={instSortState} onSort={toggleInstSort} align="right" className="py-2.5" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {installments.map((inst: any) => (
+                {sortedInstallments.map((inst: any) => (
                   <tr key={inst._id} className="hover:bg-slate-50/80 transition">
                     <td className="px-4 py-2 font-mono font-bold text-slate-700">W{inst.installmentNumber}</td>
                     <td className="px-4 py-2 text-slate-600 font-mono">
@@ -522,15 +550,15 @@ export const CustomerDetail: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-[#fbf7f0] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
               <tr>
-                <th className="px-4 py-2.5">Date & Time</th>
-                <th className="px-4 py-2.5">Amount Collected</th>
-                <th className="px-4 py-2.5">Method</th>
-                <th className="px-4 py-2.5">Notes / Status</th>
+                <SortableTh label="Date & Time" sortKey="paymentDate" sortState={paySortState} onSort={togglePaySort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Amount Collected" sortKey="amount" sortState={paySortState} onSort={togglePaySort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Method" sortKey="paymentMethod" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
+                <SortableTh label="Notes / Status" sortKey="remarks" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
-              {payments.length > 0 ? (
-                payments.map((p: any) => (
+              {sortedPayments.length > 0 ? (
+                sortedPayments.map((p: any) => (
                   <tr key={p._id} className="hover:bg-[#fbf7f0] transition">
                     <td className="px-4 py-2.5 text-stone-700 font-mono font-medium">
                       {new Date(p.paymentDate).toLocaleDateString('en-IN', {
@@ -752,7 +780,7 @@ export const CustomerDetail: React.FC = () => {
                     >
                       <option value="ACTIVE">ACTIVE</option>
                       <option value="INACTIVE">INACTIVE</option>
-                      <option value="BLACKLISTED">BLACKLISTED</option>
+                      <option value="BLOCKED">BLOCKED</option>
                     </select>
                   </div>
                   <div className="sm:col-span-2">

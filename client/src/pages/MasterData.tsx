@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from '../hooks/useDebounce';
 import {
@@ -27,13 +28,43 @@ import {
   ArrowDown,
   Loader2,
   ChevronDown,
-  ChevronRight
+  ChevronRight,
+  Trash2,
+  Receipt,
+  FileText,
+  CreditCard,
+  ArrowDownLeft,
+  ArrowUpRight
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
+import { getLocalDateString } from '../utils/dateUtils';
+import { SortableTh } from '../components/SortableTh';
+import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 
-type MasterTab = 'CUSTOMERS' | 'LOANS' | 'INSTALLMENTS' | 'GROUPS';
+type MasterTab = 'GROUPS' | 'INSTALLMENTS' | 'CUSTOMERS' | 'LOANS' | 'PAYMENTS' | 'CASH_TRANSACTIONS';
+
+const pathToTab: Record<string, MasterTab> = {
+  'groups': 'GROUPS',
+  'installments': 'INSTALLMENTS',
+  'schedules': 'INSTALLMENTS',
+  'customers': 'CUSTOMERS',
+  'loans': 'LOANS',
+  'payments': 'PAYMENTS',
+  'receipts': 'PAYMENTS',
+  'cash-transactions': 'CASH_TRANSACTIONS',
+  'transactions': 'CASH_TRANSACTIONS'
+};
+
+const tabToPath: Record<MasterTab, string> = {
+  'GROUPS': '/master-data/groups',
+  'INSTALLMENTS': '/master-data/installments',
+  'CUSTOMERS': '/master-data/customers',
+  'LOANS': '/master-data/loans',
+  'PAYMENTS': '/master-data/payments',
+  'CASH_TRANSACTIONS': '/master-data/cash-transactions'
+};
 
 // ==============================================================
 // REUSABLE INLINE EDITABLE CELL COMPONENTS
@@ -51,6 +82,8 @@ interface InlineTextCellProps {
   badgeClassName?: string;
   disabled?: boolean;
   title?: string;
+  wrap?: boolean;
+  nowrap?: boolean;
 }
 
 const InlineTextCell: React.FC<InlineTextCellProps> = ({
@@ -64,12 +97,18 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
   badge = false,
   badgeClassName = '',
   disabled = false,
-  title = 'Click to edit inline'
+  title = 'Click to edit inline',
+  wrap = false,
+  nowrap = false
 }) => {
+  const { isReadOnlyBranch } = useBranch();
+  const { isAdmin, isBranchAdmin, isManager } = useAuth();
+  const canModify = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const isDisabled = disabled || !canModify;
   const [isEditing, setIsEditing] = useState(false);
   const [currentVal, setCurrentVal] = useState(String(value ?? ''));
   const [isSaving, setIsSaving] = useState(false);
-  const inputRef = React.useRef<HTMLInputElement>(null);
+  const inputRef = React.useRef<HTMLInputElement | HTMLTextAreaElement>(null);
 
   React.useEffect(() => {
     if (!isEditing) {
@@ -85,7 +124,7 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
   }, [isEditing]);
 
   const handleCommit = async () => {
-    if (disabled || isSaving) return;
+    if (isDisabled || isSaving) return;
     const trimmed = currentVal.trim();
     if (trimmed === String(value ?? '').trim()) {
       setIsEditing(false);
@@ -113,28 +152,73 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
     }
   };
 
-  if (disabled) {
+  if (isDisabled) {
     return (
       <span className={className}>
-        {prefix}{value ?? placeholder}{suffix}
+        {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
       </span>
     );
   }
 
   if (isEditing) {
     return (
-      <div className="inline-flex items-center gap-1 relative z-10" onClick={(e) => e.stopPropagation()}>
-        <input
-          ref={inputRef}
-          type={type}
-          value={currentVal}
-          onChange={(e) => setCurrentVal(e.target.value)}
-          onBlur={handleCommit}
-          onKeyDown={handleKeyDown}
-          disabled={isSaving}
-          className="px-2 py-0.5 bg-white border-2 border-amber-600 rounded-lg text-xs font-bold text-stone-900 shadow-md outline-none min-w-[70px] max-w-[140px]"
-        />
+      <div className={`inline-flex items-center gap-1 relative z-10 ${wrap ? 'w-full max-w-full' : 'max-w-full'}`} onClick={(e) => e.stopPropagation()}>
+        {wrap ? (
+          <textarea
+            ref={inputRef as any}
+            value={currentVal}
+            onChange={(e) => setCurrentVal(e.target.value)}
+            onBlur={handleCommit}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleCommit();
+              } else if (e.key === 'Escape') {
+                setCurrentVal(String(value ?? ''));
+                setIsEditing(false);
+              }
+            }}
+            disabled={isSaving}
+            rows={2}
+            className="w-full px-2 py-1 bg-white border-2 border-amber-600 rounded-lg text-xs font-medium text-stone-900 shadow-md outline-none resize-y min-w-[200px]"
+          />
+        ) : (
+          <input
+            ref={inputRef as any}
+            type={type}
+            value={currentVal}
+            onChange={(e) => setCurrentVal(e.target.value)}
+            onBlur={handleCommit}
+            onKeyDown={handleKeyDown}
+            disabled={isSaving}
+            className="px-2 py-0.5 bg-white border-2 border-amber-600 rounded-lg text-xs font-bold text-stone-900 shadow-md outline-none min-w-[70px] max-w-[280px]"
+          />
+        )}
         {isSaving && <Loader2 className="w-3 h-3 text-amber-700 animate-spin shrink-0" />}
+      </div>
+    );
+  }
+
+  if (isDisabled) {
+    return (
+      <div className={`inline-flex ${wrap ? 'items-start whitespace-normal w-full' : 'items-center'} gap-1 max-w-full min-w-0 ${className}`}>
+        {badge ? (
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeClassName}`}>
+            {prefix}{value !== undefined && value !== null && value !== '' ? value : placeholder}{suffix}
+          </span>
+        ) : wrap ? (
+          <span className="whitespace-normal break-words leading-relaxed max-w-full">
+            {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
+          </span>
+        ) : nowrap ? (
+          <span className="whitespace-nowrap shrink-0">
+            {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
+          </span>
+        ) : (
+          <span className="whitespace-normal break-words">
+            {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
+          </span>
+        )}
       </div>
     );
   }
@@ -146,14 +230,22 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
         setIsEditing(true);
       }}
       title={title}
-      className={`group/inline inline-flex items-center gap-1 cursor-pointer hover:bg-amber-100/70 hover:text-amber-950 px-1.5 py-0.5 -mx-1.5 rounded-md transition border border-transparent hover:border-amber-300/80 ${className}`}
+      className={`group/inline inline-flex ${wrap ? 'items-start whitespace-normal w-full' : 'items-center'} gap-1 cursor-pointer hover:bg-amber-100/70 hover:text-amber-950 px-1.5 py-0.5 -mx-1.5 rounded-md transition border border-transparent hover:border-amber-300/80 max-w-full min-w-0 ${className}`}
     >
       {badge ? (
         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeClassName}`}>
           {prefix}{value !== undefined && value !== null && value !== '' ? value : placeholder}{suffix}
         </span>
+      ) : wrap ? (
+        <span className="whitespace-normal break-words leading-relaxed max-w-full">
+          {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
+        </span>
+      ) : nowrap ? (
+        <span className="whitespace-nowrap shrink-0">
+          {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
+        </span>
       ) : (
-        <span>
+        <span className="whitespace-normal break-words">
           {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
         </span>
       )}
@@ -177,6 +269,10 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
   badgeClassName,
   disabled = false
 }) => {
+  const { isReadOnlyBranch } = useBranch();
+  const { isAdmin, isBranchAdmin, isManager } = useAuth();
+  const canModify = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const isDisabled = disabled || !canModify;
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const selectRef = React.useRef<HTMLSelectElement>(null);
@@ -188,7 +284,7 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
   }, [isEditing]);
 
   const handleChange = async (newVal: string) => {
-    if (disabled || isSaving) return;
+    if (isDisabled || isSaving) return;
     if (newVal === value) {
       setIsEditing(false);
       return;
@@ -204,7 +300,7 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
     }
   };
 
-  if (disabled) {
+  if (isDisabled) {
     const badgeStyle = badgeClassName ? badgeClassName(value) : '';
     return <span className={badgeStyle}>{value}</span>;
   }
@@ -235,6 +331,14 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
     ? badgeClassName(value)
     : 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-200';
 
+  if (isDisabled) {
+    return (
+      <div className="inline-flex items-center gap-1">
+        <span className={badgeStyle}>{value}</span>
+      </div>
+    );
+  }
+
   return (
     <div
       onClick={(e) => {
@@ -261,6 +365,10 @@ const InlineDateCell: React.FC<InlineDateCellProps> = ({
   onSave,
   disabled = false
 }) => {
+  const { isReadOnlyBranch } = useBranch();
+  const { isAdmin, isBranchAdmin, isManager } = useAuth();
+  const canModify = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const isDisabled = disabled || !canModify;
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -268,9 +376,7 @@ const InlineDateCell: React.FC<InlineDateCellProps> = ({
   const getIsoDate = (d: any) => {
     if (!d) return '';
     try {
-      const dateObj = new Date(d);
-      if (isNaN(dateObj.getTime())) return '';
-      return dateObj.toISOString().split('T')[0];
+      return getLocalDateString(d);
     } catch {
       return '';
     }
@@ -292,7 +398,7 @@ const InlineDateCell: React.FC<InlineDateCellProps> = ({
 
   const handleCommit = async (valToSave?: string) => {
     const val = (valToSave !== undefined ? valToSave : dateStr).trim();
-    if (disabled || isSaving) return;
+    if (isDisabled || isSaving) return;
     const origIso = getIsoDate(value);
     if (!val || val === origIso) {
       setDateStr(origIso);
@@ -317,7 +423,7 @@ const InlineDateCell: React.FC<InlineDateCellProps> = ({
     }
   };
 
-  if (disabled) {
+  if (isDisabled) {
     return (
       <span className="font-mono font-bold text-stone-800">
         {value ? new Date(value).toLocaleDateString('en-GB') : '-'}
@@ -376,6 +482,14 @@ const InlineDateCell: React.FC<InlineDateCellProps> = ({
     );
   }
 
+  if (isDisabled) {
+    return (
+      <div className="inline-flex items-center gap-1 font-mono font-bold text-stone-800">
+        <span>{value ? new Date(value).toLocaleDateString('en-GB') : '-'}</span>
+      </div>
+    );
+  }
+
   return (
     <div
       onClick={(e) => {
@@ -396,10 +510,46 @@ const InlineDateCell: React.FC<InlineDateCellProps> = ({
 // ==============================================================
 
 export const MasterData: React.FC = () => {
-  const { isAdmin, isManager } = useAuth();
-  const { selectedBranchId } = useBranch();
+  const { subtab } = useParams<{ subtab?: string }>();
+  const navigate = useNavigate();
+  const { isAdmin, isBranchAdmin, isManager } = useAuth();
+  const { selectedBranchId, isReadOnlyBranch } = useBranch();
+  const canDelete = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const canEdit = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<MasterTab>('GROUPS');
+
+  const [masterSorts, setMasterSorts] = useState<Record<string, SortState | null>>({});
+  const toggleMasterSort = (tableKey: string, colKey: string, defaultDir: SortDirection = 'asc') => {
+    setMasterSorts((prev) => {
+      const cur = prev[tableKey];
+      return {
+        ...prev,
+        [tableKey]: cur && cur.key === colKey
+          ? { key: colKey, dir: cur.dir === 'asc' ? 'desc' : 'asc' }
+          : { key: colKey, dir: defaultDir }
+      };
+    });
+  };
+
+  const [activeTab, setActiveTab] = useState<MasterTab>(() => {
+    if (subtab && pathToTab[subtab.toLowerCase()]) {
+      return pathToTab[subtab.toLowerCase()];
+    }
+    return 'GROUPS';
+  });
+
+  useEffect(() => {
+    if (subtab && pathToTab[subtab.toLowerCase()]) {
+      setActiveTab(pathToTab[subtab.toLowerCase()]);
+    } else if (!subtab) {
+      navigate('/master-data/groups', { replace: true });
+    }
+  }, [subtab, navigate]);
+
+  const handleTabChange = (tab: MasterTab) => {
+    setActiveTab(tab);
+    navigate(tabToPath[tab]);
+  };
 
   // Overall Stats
   const { data: statsData } = useQuery({
@@ -426,6 +576,13 @@ export const MasterData: React.FC = () => {
   });
   const customers = custData?.customers || [];
   const custPagination = custData?.pagination || { page: 1, limit: 50, total: 0, pages: 1 };
+
+  const { data: mergeCustData } = useQuery({
+    queryKey: ['masterCustomersAllMerge', selectedBranchId],
+    queryFn: () => api.getMasterCustomers({ branchId: selectedBranchId, page: 1, limit: 5000 }),
+    enabled: isMergeModalOpen
+  });
+  const allMergeCustomers = mergeCustData?.customers || customers;
 
   const updateCustMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterCustomer(id, data),
@@ -532,7 +689,12 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
       queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['reports'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
       if (editingInstallment) {
         setEditingInstallment(null);
@@ -548,7 +710,12 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments', selectedLoanId] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
       queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['reports'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
       queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
     },
@@ -569,7 +736,22 @@ export const MasterData: React.FC = () => {
   const debouncedGrpSearch = useDebounce(grpSearch, 300);
   const [grpDay, setGrpDay] = useState('ALL');
   const [grpSortBy, setGrpSortBy] = useState<
-    'activeLoans_desc' | 'activeLoans_asc' | 'outstanding_desc' | 'outstanding_asc' | 'code_asc' | 'code_desc' | 'name_asc' | 'name_desc' | 'day_asc'
+    | 'activeLoans_desc'
+    | 'activeLoans_asc'
+    | 'outstanding_desc'
+    | 'outstanding_asc'
+    | 'code_asc'
+    | 'code_desc'
+    | 'name_asc'
+    | 'name_desc'
+    | 'day_asc'
+    | 'day_desc'
+    | 'area_asc'
+    | 'area_desc'
+    | 'staff_asc'
+    | 'staff_desc'
+    | 'status_asc'
+    | 'status_desc'
   >('activeLoans_desc');
   const [editingGroup, setEditingGroup] = useState<any | null>(null);
   const [grpForm, setGrpForm] = useState<any>({});
@@ -577,7 +759,7 @@ export const MasterData: React.FC = () => {
   const { data: grpData, isLoading: isGrpLoading } = useQuery({
     queryKey: ['masterGroups', selectedBranchId, debouncedGrpSearch, grpDay],
     queryFn: () => api.getMasterGroups({ branchId: selectedBranchId, search: debouncedGrpSearch, collectionDay: grpDay }),
-    enabled: activeTab === 'GROUPS'
+    enabled: activeTab === 'GROUPS' || activeTab === 'INSTALLMENTS'
   });
   const groups: any[] = grpData?.groups || [];
 
@@ -605,6 +787,22 @@ export const MasterData: React.FC = () => {
           const order: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7 };
           return (order[a.collectionDay] || 99) - (order[b.collectionDay] || 99);
         }
+        case 'day_desc': {
+          const order: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7 };
+          return (order[b.collectionDay] || 99) - (order[a.collectionDay] || 99);
+        }
+        case 'area_asc':
+          return (a.area || '').localeCompare(b.area || '');
+        case 'area_desc':
+          return (b.area || '').localeCompare(a.area || '');
+        case 'staff_asc':
+          return (a.staffName || '').localeCompare(b.staffName || '');
+        case 'staff_desc':
+          return (b.staffName || '').localeCompare(a.staffName || '');
+        case 'status_asc':
+          return (a.status || '').localeCompare(b.status || '');
+        case 'status_desc':
+          return (b.status || '').localeCompare(a.status || '');
         default:
           return 0;
       }
@@ -623,6 +821,170 @@ export const MasterData: React.FC = () => {
       }
     },
     onError: (err: any) => alert(err.message || 'Failed to update group')
+  });
+
+  // ================= TAB 5: PAYMENTS & RECEIPTS MASTER STATE =================
+  const [paySearch, setPaySearch] = useState('');
+  const debouncedPaySearch = useDebounce(paySearch, 300);
+  const [payMethod, setPayMethod] = useState('ALL');
+  const [payStatus, setPayStatus] = useState('ALL');
+  const [payStartDate, setPayStartDate] = useState('');
+  const [payEndDate, setPayEndDate] = useState('');
+  const [payPage, setPayPage] = useState(1);
+  const [payLimit, setPayLimit] = useState(50);
+  const [paySortBy, setPaySortBy] = useState<
+    'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc' | 'receipt_desc' | 'receipt_asc'
+  >('date_desc');
+
+  const { data: payData, isLoading: isPayLoading } = useQuery({
+    queryKey: [
+      'masterPayments',
+      selectedBranchId,
+      debouncedPaySearch,
+      payMethod,
+      payStatus,
+      payStartDate,
+      payEndDate,
+      payPage,
+      payLimit,
+      paySortBy
+    ],
+    queryFn: () =>
+      api.getMasterPayments({
+        branchId: selectedBranchId,
+        search: debouncedPaySearch,
+        paymentMethod: payMethod,
+        isReversed: payStatus === 'ALL' ? undefined : payStatus === 'REVERSED',
+        startDate: payStartDate || undefined,
+        endDate: payEndDate || undefined,
+        page: payPage,
+        limit: payLimit,
+        sortBy: paySortBy
+      }),
+    enabled: activeTab === 'PAYMENTS'
+  });
+  const paymentsList: any[] = payData?.payments || [];
+  const payPagination = payData?.pagination || { page: 1, limit: 50, total: 0, pages: 1 };
+
+  const updateMasterPaymentMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterPayment(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterPayments'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+    },
+    onError: (err: any) => alert(err.message || 'Failed to update payment receipt')
+  });
+
+  const deleteMasterPaymentMutation = useMutation({
+    mutationFn: (id: string) => api.deleteMasterPayment(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterPayments'] });
+      queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      alert('Payment receipt successfully deleted, linked installment reverted, and ledger updated.');
+    },
+    onError: (err: any) => alert(err.message || 'Failed to delete payment receipt')
+  });
+
+  // ================= TAB 6: CASHBOOK TRANSACTIONS MASTER STATE =================
+  const [txSearch, setTxSearch] = useState('');
+  const debouncedTxSearch = useDebounce(txSearch, 300);
+  const [txType, setTxType] = useState('ALL');
+  const [txAccount, setTxAccount] = useState('ALL');
+  const [txEntityType, setTxEntityType] = useState('ALL');
+  const [txStartDate, setTxStartDate] = useState('');
+  const [txEndDate, setTxEndDate] = useState('');
+  const [txPage, setTxPage] = useState(1);
+  const [txLimit, setTxLimit] = useState(50);
+  const [txSortBy, setTxSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc' | 'vno_asc'>('date_desc');
+
+  const { data: txData, isLoading: isTxLoading } = useQuery({
+    queryKey: [
+      'masterCashTransactions',
+      selectedBranchId,
+      debouncedTxSearch,
+      txType,
+      txAccount,
+      txEntityType,
+      txStartDate,
+      txEndDate,
+      txPage,
+      txLimit,
+      txSortBy
+    ],
+    queryFn: () =>
+      api.getMasterCashTransactions({
+        branchId: selectedBranchId,
+        search: debouncedTxSearch,
+        type: txType,
+        accountType: txAccount,
+        relatedEntityType: txEntityType,
+        startDate: txStartDate || undefined,
+        endDate: txEndDate || undefined,
+        page: txPage,
+        limit: txLimit,
+        sortBy: txSortBy
+      }),
+    enabled: activeTab === 'CASH_TRANSACTIONS'
+  });
+  const cashTransactionsList: any[] = txData?.transactions || [];
+  const txPagination = txData?.pagination || { page: 1, limit: 50, total: 0, pages: 1 };
+
+  const updateMasterTxMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterCashTransaction(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterCashTransactions'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+    },
+    onError: (err: any) => alert(err.message || 'Failed to update cashbook transaction')
+  });
+
+  const deleteMasterTxMutation = useMutation({
+    mutationFn: (id: string) => api.deleteMasterCashTransaction(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterCashTransactions'] });
+      queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      alert('Cashbook transaction voucher successfully deleted and daily ledger recalculated.');
+    },
+    onError: (err: any) => alert(err.message || 'Failed to delete cashbook transaction')
   });
 
   // Filtered loans for Tab 3 Schedule Selector
@@ -684,8 +1046,8 @@ export const MasterData: React.FC = () => {
 
   const handleOpenEditInst = (ins: any) => {
     setEditingInstallment(ins);
-    const dStr = ins.dueDate ? new Date(ins.dueDate).toISOString().split('T')[0] : '';
-    const pStr = ins.paidDate ? new Date(ins.paidDate).toISOString().split('T')[0] : '';
+    const dStr = ins.dueDate ? getLocalDateString(ins.dueDate) : '';
+    const pStr = ins.paidDate ? getLocalDateString(ins.paidDate) : '';
     setInstForm({
       dueDate: dStr,
       paidDate: pStr,
@@ -708,7 +1070,7 @@ export const MasterData: React.FC = () => {
       collectionDay: g.collectionDay || 'MONDAY',
       area: g.area || '',
       assignedStaffName: g.assignedStaffName || g.staffName || '',
-      status: g.status || 'ACTIVE',
+      status: g.status === 'CLOSED' ? 'CLOSED' : 'LIVE',
       notes: g.notes || ''
     });
   };
@@ -728,7 +1090,7 @@ export const MasterData: React.FC = () => {
         </div>
 
         {/* Global Admin & Manager Tools */}
-        {(isAdmin || isManager) && (
+        {!isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager) && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => {
@@ -764,8 +1126,8 @@ export const MasterData: React.FC = () => {
           </div>
           <div>
             <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500">Unique Borrowers</p>
-            <p className="text-xl font-black text-stone-900 mt-0.5">{stats?.customers?.total || 243}</p>
-            <p className="text-[10px] text-stone-500 font-medium">{stats?.customers?.active || 243} Active in Master Directory</p>
+            <p className="text-xl font-black text-stone-900 mt-0.5">{stats?.customers?.total ?? 0}</p>
+            <p className="text-[10px] text-stone-500 font-medium">{stats?.customers?.active ?? 0} Active in Master Directory</p>
           </div>
         </div>
 
@@ -775,8 +1137,8 @@ export const MasterData: React.FC = () => {
           </div>
           <div>
             <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">Total Loans</p>
-            <p className="text-xl font-black text-emerald-800 mt-0.5">{stats?.loans?.total || 351}</p>
-            <p className="text-[10px] text-stone-500 font-medium">{stats?.loans?.active || 198} Live • {stats?.loans?.closed || 153} Closed</p>
+            <p className="text-xl font-black text-emerald-800 mt-0.5">{stats?.loans?.total ?? 0}</p>
+            <p className="text-[10px] text-stone-500 font-medium">{stats?.loans?.active ?? 0} Live • {stats?.loans?.closed ?? 0} Closed</p>
           </div>
         </div>
 
@@ -786,8 +1148,8 @@ export const MasterData: React.FC = () => {
           </div>
           <div>
             <p className="text-[10px] font-bold uppercase tracking-wider text-amber-900">Total Contractual</p>
-            <p className="text-xl font-black text-amber-900 mt-0.5">₹{(stats?.loans?.totalContractual || 9801300).toLocaleString('en-IN')}</p>
-            <p className="text-[10px] text-stone-500 font-medium">₹{(stats?.loans?.totalPaid || 5939200).toLocaleString('en-IN')} Paid</p>
+            <p className="text-xl font-black text-amber-900 mt-0.5">₹{(stats?.loans?.totalContractual ?? 0).toLocaleString('en-IN')}</p>
+            <p className="text-[10px] text-stone-500 font-medium">₹{(stats?.loans?.totalPaid ?? 0).toLocaleString('en-IN')} Paid</p>
           </div>
         </div>
 
@@ -797,8 +1159,8 @@ export const MasterData: React.FC = () => {
           </div>
           <div>
             <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500">Groups & Schedules</p>
-            <p className="text-xl font-black text-stone-900 mt-0.5">{stats?.groups || 99} Groups</p>
-            <p className="text-[10px] text-stone-500 font-medium">{stats?.installments || 12446} Weekly Installments</p>
+            <p className="text-xl font-black text-stone-900 mt-0.5">{stats?.groups ?? 0} Groups</p>
+            <p className="text-[10px] text-stone-500 font-medium">{stats?.installments ?? 0} Weekly Installments</p>
           </div>
         </div>
       </div>
@@ -806,7 +1168,7 @@ export const MasterData: React.FC = () => {
       {/* Master Navigation Tabs */}
       <div className="flex items-center gap-2 border-b border-[#ded3be] pb-2 overflow-x-auto">
         <button
-          onClick={() => setActiveTab('GROUPS')}
+          onClick={() => handleTabChange('GROUPS')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'GROUPS'
               ? 'bg-[#251b14] text-amber-300 shadow-xs'
@@ -814,11 +1176,11 @@ export const MasterData: React.FC = () => {
           }`}
         >
           <Layers className="w-3.5 h-3.5" />
-          <span>Groups Master ({stats?.groups || 99})</span>
+          <span>Groups ({stats?.groups ?? 0})</span>
         </button>
 
         <button
-          onClick={() => setActiveTab('INSTALLMENTS')}
+          onClick={() => handleTabChange('INSTALLMENTS')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'INSTALLMENTS'
               ? 'bg-[#251b14] text-amber-300 shadow-xs'
@@ -826,11 +1188,11 @@ export const MasterData: React.FC = () => {
           }`}
         >
           <CalendarDays className="w-3.5 h-3.5" />
-          <span>Installments & Schedules Editor ({stats?.loans?.total || 351} Loans)</span>
+          <span>Installments & Schedules Editor ({stats?.loans?.total ?? 0} Loans)</span>
         </button>
 
         <button
-          onClick={() => setActiveTab('CUSTOMERS')}
+          onClick={() => handleTabChange('CUSTOMERS')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'CUSTOMERS'
               ? 'bg-[#251b14] text-amber-300 shadow-xs'
@@ -838,11 +1200,11 @@ export const MasterData: React.FC = () => {
           }`}
         >
           <Users className="w-3.5 h-3.5" />
-          <span>Customers Master ({stats?.customers?.total || 243})</span>
+          <span>Customers ({stats?.customers?.total ?? 0})</span>
         </button>
 
         <button
-          onClick={() => setActiveTab('LOANS')}
+          onClick={() => handleTabChange('LOANS')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
             activeTab === 'LOANS'
               ? 'bg-[#251b14] text-amber-300 shadow-xs'
@@ -850,19 +1212,69 @@ export const MasterData: React.FC = () => {
           }`}
         >
           <HandCoins className="w-3.5 h-3.5" />
-          <span>Loans Master ({stats?.loans?.total || 351})</span>
+          <span>Loans ({stats?.loans?.total ?? 0})</span>
+        </button>
+
+        <button
+          onClick={() => handleTabChange('PAYMENTS')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'PAYMENTS'
+              ? 'bg-[#251b14] text-amber-300 shadow-xs'
+              : 'bg-white text-stone-700 border border-[#ded3be] hover:bg-[#faf6ee]'
+          }`}
+        >
+          <Receipt className="w-3.5 h-3.5" />
+          <span>Payments & Receipts ({stats?.payments ?? 0})</span>
+        </button>
+
+        <button
+          onClick={() => handleTabChange('CASH_TRANSACTIONS')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'CASH_TRANSACTIONS'
+              ? 'bg-[#251b14] text-amber-300 shadow-xs'
+              : 'bg-white text-stone-700 border border-[#ded3be] hover:bg-[#faf6ee]'
+          }`}
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>Cashbook Transactions ({stats?.cashTransactions ?? 0})</span>
         </button>
       </div>
 
-      {/* Helpful Hint */}
-      <div className="bg-amber-50/80 border border-amber-200/80 rounded-xl p-2.5 flex items-center justify-between text-xs text-amber-900">
-        <div className="flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-amber-700 shrink-0" />
-          <span>
-            <strong className="font-bold">Direct Inline Editing Active:</strong> Click directly on any table cell (dates, amounts, group names, collectors, phone numbers, or statuses) to edit inline without opening modals! Press <kbd className="px-1 py-0.5 bg-amber-200/60 rounded text-[10px] font-mono">Enter</kbd> or click outside to save instantly.
+      {/* Helpful Hint / Read-Only Warning */}
+      {isReadOnlyBranch || !canEdit ? (
+        <div className="bg-gradient-to-r from-amber-50 via-amber-100/70 to-amber-50 dark:from-[#2a1b11] dark:via-[#342215] dark:to-[#2a1b11] border border-amber-300/90 dark:border-amber-700/70 rounded-2xl p-3.5 flex items-center justify-between text-xs text-amber-950 dark:text-amber-200 shadow-xs">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-amber-500/20 dark:bg-amber-500/25 border border-amber-400/40 dark:border-amber-600/40 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-4 h-4 text-amber-800 dark:text-amber-400 shrink-0" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-200 dark:bg-amber-900/80 text-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-700/60">
+                  Read-Only Inspection
+                </span>
+                <span className="font-bold text-xs text-amber-950 dark:text-stone-100">
+                  Cross-Branch Inspection Active
+                </span>
+              </div>
+              <p className="text-[11px] text-amber-900/80 dark:text-amber-300/80 mt-0.5">
+                Viewing another branch as Branch Admin / Manager. All inline cell editing, data modifications, and record deletions are locked.
+              </p>
+            </div>
+          </div>
+          <span className="hidden sm:inline-block px-2.5 py-1 rounded-xl text-[10px] font-black uppercase tracking-wider bg-amber-500/20 dark:bg-amber-500/30 text-amber-950 dark:text-amber-200 border border-amber-400/40 shrink-0">
+            Locked
           </span>
         </div>
-      </div>
+      ) : (
+        <div className="bg-amber-50/80 dark:bg-[#251810] border border-amber-200/80 dark:border-[#442a1b] rounded-2xl p-3 flex items-center justify-between text-xs text-amber-900 dark:text-amber-200 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+            <span>
+              <strong className="font-bold">Direct Inline Editing Active:</strong> Click directly on any table cell (dates, amounts, group names, collectors, phone numbers, or statuses) to edit inline without opening modals! Press <kbd className="px-1 py-0.5 bg-amber-200/60 dark:bg-amber-900/60 rounded text-[10px] font-mono border border-amber-300/60 dark:border-amber-700/60">Enter</kbd> or click outside to save instantly.
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* ============================================================== */}
       {/* TAB 4: GROUPS MASTER */}
@@ -954,26 +1366,47 @@ export const MasterData: React.FC = () => {
                       </div>
                     </th>
                     <th
-                      onClick={() => setGrpSortBy('day_asc')}
+                      onClick={() => setGrpSortBy(s => s === 'day_asc' ? 'day_desc' : 'day_asc')}
                       className="px-4 py-3 cursor-pointer hover:bg-[#ebdcc4] select-none transition"
                       title="Click to sort by Route Day"
                     >
                       <div className="flex items-center gap-1">
                         <span>Route Day</span>
                         {grpSortBy === 'day_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'day_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
                       </div>
                     </th>
-                    <th className="px-4 py-3">Operational Area</th>
-                    <th className="px-4 py-3">Collector Officer</th>
+                    <th
+                      onClick={() => setGrpSortBy(s => s === 'area_asc' ? 'area_desc' : 'area_asc')}
+                      className="px-4 py-3 cursor-pointer hover:bg-[#ebdcc4] select-none transition"
+                      title="Click to sort by Operational Area"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Operational Area</span>
+                        {grpSortBy === 'area_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'area_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
+                      </div>
+                    </th>
+                    <th
+                      onClick={() => setGrpSortBy(s => s === 'staff_asc' ? 'staff_desc' : 'staff_asc')}
+                      className="px-4 py-3 cursor-pointer hover:bg-[#ebdcc4] select-none transition"
+                      title="Click to sort by Collector Officer"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Collector Officer</span>
+                        {grpSortBy === 'staff_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'staff_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
+                      </div>
+                    </th>
                     <th
                       onClick={() => setGrpSortBy(s => s === 'activeLoans_desc' ? 'activeLoans_asc' : 'activeLoans_desc')}
-                      className="px-4 py-3 cursor-pointer hover:bg-[#ebdcc4] select-none transition bg-amber-200/40"
+                      className="px-4 py-3 cursor-pointer hover:bg-[#ebdcc4] select-none transition"
                       title="Click to toggle sort by Active Loans"
                     >
-                      <div className="flex items-center gap-1 font-black text-amber-950">
+                      <div className="flex items-center gap-1">
                         <span>Active Loans</span>
-                        {grpSortBy === 'activeLoans_desc' && <ArrowDown className="w-3.5 h-3.5 text-amber-900" />}
-                        {grpSortBy === 'activeLoans_asc' && <ArrowUp className="w-3.5 h-3.5 text-amber-900" />}
+                        {grpSortBy === 'activeLoans_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'activeLoans_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
                       </div>
                     </th>
                     <th
@@ -987,8 +1420,18 @@ export const MasterData: React.FC = () => {
                         {grpSortBy === 'outstanding_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
                       </div>
                     </th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Modal</th>
+                    <th
+                      onClick={() => setGrpSortBy(s => s === 'status_asc' ? 'status_desc' : 'status_asc')}
+                      className="px-4 py-3 cursor-pointer hover:bg-[#ebdcc4] select-none transition"
+                      title="Click to sort by Status"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Status</span>
+                        {grpSortBy === 'status_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'status_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
+                      </div>
+                    </th>
+                    <th className="px-4 py-3 text-right">{canEdit ? 'Actions' : ''}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ece3d4]">
@@ -1001,11 +1444,12 @@ export const MasterData: React.FC = () => {
                   ) : sortedGroups.length > 0 ? (
                     sortedGroups.map((g: any) => (
                       <tr key={g._id} className="hover:bg-[#fbf7f0] transition">
-                        <td className="px-4 py-3 font-mono font-bold text-stone-900">
+                        <td className="px-4 py-3 font-mono font-bold text-stone-900 whitespace-nowrap">
                           <InlineTextCell
                             value={g.groupCode}
                             type="number"
                             prefix="#"
+                            nowrap={true}
                             className="font-mono font-bold text-stone-900"
                             onSave={async (val) => {
                               await updateGroupMutation.mutateAsync({
@@ -1093,14 +1537,13 @@ export const MasterData: React.FC = () => {
                         </td>
                         <td className="px-4 py-3">
                           <InlineSelectCell
-                            value={g.status || 'ACTIVE'}
+                            value={g.status === 'CLOSED' ? 'CLOSED' : 'LIVE'}
                             options={[
-                              { label: 'ACTIVE', value: 'ACTIVE' },
-                              { label: 'INACTIVE', value: 'INACTIVE' },
+                              { label: 'LIVE', value: 'LIVE' },
                               { label: 'CLOSED', value: 'CLOSED' }
                             ]}
                             badgeClassName={(v) =>
-                              v === 'ACTIVE'
+                              v === 'LIVE'
                                 ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300'
                                 : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-700 border border-stone-300'
                             }
@@ -1113,14 +1556,18 @@ export const MasterData: React.FC = () => {
                           />
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <button
-                            onClick={() => handleOpenEditGroup(g)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
-                            title="Open full edit modal"
-                          >
-                            <Edit3 className="w-3 h-3 text-amber-700" />
-                            <span>Edit</span>
-                          </button>
+                          {canEdit ? (
+                            <button
+                              onClick={() => handleOpenEditGroup(g)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                              title="Open full edit modal"
+                            >
+                              <Edit3 className="w-3 h-3 text-amber-700" />
+                              <span>Edit</span>
+                            </button>
+                          ) : (
+                            <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
+                          )}
                         </td>
                       </tr>
                     ))
@@ -1157,7 +1604,7 @@ export const MasterData: React.FC = () => {
               </div>
 
               {/* Realignment tool */}
-              {selectedLoanId && scheduleLoan && (
+              {!isReadOnlyBranch && selectedLoanId && scheduleLoan && (
                 <button
                   onClick={() => {
                     if (window.confirm(`Re-align all ${installments.length} installment dates for loan ${scheduleLoan.loanNumber} based on its collection route day (${scheduleLoan.collectionDay}) on exact 7-day intervals starting from week 1? This will fix any ledger sheet typos or discrepancies.`)) {
@@ -1313,18 +1760,18 @@ export const MasterData: React.FC = () => {
                   <table className="w-full text-left text-xs">
                     <thead className="bg-[#fcf9f2] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ece3d4]">
                       <tr>
-                        <th className="px-4 py-2.5">Week #</th>
-                        <th className="px-4 py-2.5">Due Date (Click to Edit)</th>
-                        <th className="px-4 py-2.5">Collected Date (Click to Edit)</th>
-                        <th className="px-4 py-2.5">Expected Due</th>
-                        <th className="px-4 py-2.5">Principal</th>
-                        <th className="px-4 py-2.5">Interest</th>
-                        <th className="px-4 py-2.5">Savings</th>
-                        <th className="px-4 py-2.5">Paid Amount</th>
-                        <th className="px-4 py-2.5">Remaining Bal</th>
-                        <th className="px-4 py-2.5">Status</th>
-                        <th className="px-4 py-2.5">Remarks</th>
-                        <th className="px-4 py-2.5 text-right">Modal</th>
+                        <SortableTh label="Week #" sortKey="installmentNumber" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
+                        <SortableTh label="Due Date" sortKey="dueDate" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
+                        <SortableTh label="Collected Date" sortKey="paidDate" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
+                        <SortableTh label="Expected Due" sortKey="expectedAmount" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
+                        <SortableTh label="Principal" sortKey="allocatedPrincipal" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
+                        <SortableTh label="Interest" sortKey="allocatedInterest" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
+                        <SortableTh label="Savings" sortKey="allocatedSavings" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
+                        <SortableTh label="Paid Amount" sortKey="paidAmount" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
+                        <SortableTh label="Remaining Bal" sortKey="balanceAmount" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
+                        <SortableTh label="Status" sortKey="status" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
+                        <SortableTh label="Remarks" sortKey="remarks" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
+                        <th className="px-4 py-2.5 text-right">{canEdit ? 'Actions' : ''}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#ece3d4]">
@@ -1335,7 +1782,19 @@ export const MasterData: React.FC = () => {
                           </td>
                         </tr>
                       ) : installments.length > 0 ? (
-                        installments.map((ins: any) => {
+                        sortRowsByKey(installments, masterSorts.installments || null, {
+                          installmentNumber: (i: any) => Number(i.installmentNumber || 0),
+                          dueDate: (i: any) => i.dueDate || '',
+                          paidDate: (i: any) => i.paidDate || '',
+                          expectedAmount: (i: any) => Number(i.expectedAmount || 0),
+                          allocatedPrincipal: (i: any) => Number(i.allocatedPrincipal || 0),
+                          allocatedInterest: (i: any) => Number(i.allocatedInterest || 0),
+                          allocatedSavings: (i: any) => Number(i.allocatedSavings || 0),
+                          paidAmount: (i: any) => Number(i.paidAmount || 0),
+                          balanceAmount: (i: any) => Number(i.balanceAmount || 0),
+                          status: (i: any) => i.status || '',
+                          remarks: (i: any) => i.remarks || ''
+                        }).map((ins: any) => {
                           const hasMulti = Boolean(ins.payments && ins.payments.length > 1);
                           // Default open: collapsedRows[ins._id] is undefined -> !collapsedRows[ins._id] is true
                           const isExpanded = !collapsedRows[ins._id];
@@ -1518,11 +1977,12 @@ export const MasterData: React.FC = () => {
                                     }}
                                   />
                                 </td>
-                                <td className="px-4 py-2.5">
+                                <td className="px-4 py-2.5 min-w-[160px]">
                                   <InlineTextCell
                                     value={ins.remarks || ''}
                                     placeholder="Add note..."
-                                    className="font-medium text-stone-500 italic max-w-[120px] truncate"
+                                    wrap={true}
+                                    className="font-medium text-stone-500 italic"
                                     onSave={async (val) => {
                                       await updateInstMutation.mutateAsync({
                                         id: ins._id,
@@ -1532,14 +1992,18 @@ export const MasterData: React.FC = () => {
                                   />
                                 </td>
                                 <td className="px-4 py-2.5 text-right">
-                                  <button
-                                    onClick={() => handleOpenEditInst(ins)}
-                                    className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
-                                    title="Open week edit modal"
-                                  >
-                                    <Edit3 className="w-3 h-3 text-amber-700" />
-                                    <span>Edit</span>
-                                  </button>
+                                  {canEdit ? (
+                                    <button
+                                      onClick={() => handleOpenEditInst(ins)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                                      title="Open week edit modal"
+                                    >
+                                      <Edit3 className="w-3 h-3 text-amber-700" />
+                                      <span>Edit</span>
+                                    </button>
+                                  ) : (
+                                    <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
+                                  )}
                                 </td>
                               </tr>
 
@@ -1617,7 +2081,7 @@ export const MasterData: React.FC = () => {
                                   </td>
 
                                   {/* Remarks */}
-                                  <td className="px-4 py-2 text-[11px] text-stone-600 italic max-w-[150px] truncate" title={p.remarks}>
+                                  <td className="px-4 py-2 text-[11px] text-stone-600 italic min-w-[160px] whitespace-normal break-words" title={p.remarks}>
                                     {p.remarks || `Part ${pIdx + 1} collection`}
                                   </td>
 
@@ -1635,7 +2099,7 @@ export const MasterData: React.FC = () => {
                         })
                       ) : (
                         <tr>
-                          <td colSpan={11} className="py-12 text-center text-stone-400 font-medium">
+                          <td colSpan={12} className="py-12 text-center text-stone-400 font-medium">
                             No installments found for this loan.
                           </td>
                         </tr>
@@ -1700,15 +2164,15 @@ export const MasterData: React.FC = () => {
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
                   <tr>
-                    <th className="px-4 py-3">Customer ID</th>
-                    <th className="px-4 py-3">Borrower Name (Inline)</th>
-                    <th className="px-4 py-3">Contact Number</th>
-                    <th className="px-4 py-3">Nominee Phone</th>
-                    <th className="px-4 py-3">Operational Area</th>
-                    <th className="px-4 py-3">Active Group</th>
-                    <th className="px-4 py-3">Loan Cycles</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Modal</th>
+                    <SortableTh label="Customer ID" sortKey="customerId" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Borrower Name" sortKey="name" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Contact Number" sortKey="phone" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Nominee Phone" sortKey="nomineePhone" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Operational Area" sortKey="area" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Active Group" sortKey="group" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Loan Cycles" sortKey="cycles" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} defaultDir="desc" />
+                    <SortableTh label="Status" sortKey="status" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <th className="px-4 py-3 text-right">{canEdit ? 'Actions' : ''}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ece3d4]">
@@ -1719,7 +2183,16 @@ export const MasterData: React.FC = () => {
                       </td>
                     </tr>
                   ) : customers.length > 0 ? (
-                    customers.map((c: any) => (
+                    sortRowsByKey(customers, masterSorts.customers || null, {
+                      customerId: (c: any) => c.customerId || '',
+                      name: (c: any) => c.name || '',
+                      phone: (c: any) => c.phone || '',
+                      nomineePhone: (c: any) => c.nomineePhone || '',
+                      area: (c: any) => c.area || '',
+                      group: (c: any) => c.activeGroupId?.name || '',
+                      cycles: (c: any) => Number(c.loans?.length || 0),
+                      status: (c: any) => c.status || 'ACTIVE'
+                    }).map((c: any) => (
                       <tr key={c._id} className="hover:bg-[#fbf7f0] transition">
                         <td className="px-4 py-3 font-mono font-bold text-stone-900">{c.customerId}</td>
                         <td className="px-4 py-3 font-bold text-stone-900">
@@ -1791,7 +2264,7 @@ export const MasterData: React.FC = () => {
                                   key={idx}
                                   onClick={() => {
                                     setSelectedLoanId(ln._id);
-                                    setActiveTab('INSTALLMENTS');
+                                    handleTabChange('INSTALLMENTS');
                                   }}
                                   className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer transition hover:opacity-80 ${
                                     ln.status === 'ACTIVE' || ln.status === 'OVERDUE'
@@ -1830,13 +2303,17 @@ export const MasterData: React.FC = () => {
                           />
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <button
-                            onClick={() => handleOpenEditCust(c)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
-                          >
-                            <Edit3 className="w-3 h-3 text-amber-700" />
-                            <span>Edit</span>
-                          </button>
+                          {canEdit ? (
+                            <button
+                              onClick={() => handleOpenEditCust(c)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                            >
+                              <Edit3 className="w-3 h-3 text-amber-700" />
+                              <span>Edit</span>
+                            </button>
+                          ) : (
+                            <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
+                          )}
                         </td>
                       </tr>
                     ))
@@ -1938,15 +2415,15 @@ export const MasterData: React.FC = () => {
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
                   <tr>
-                    <th className="px-4 py-3">Loan Account #</th>
-                    <th className="px-4 py-3">Borrower / Member</th>
-                    <th className="px-4 py-3">Group & Route</th>
-                    <th className="px-4 py-3">Principal (Inline)</th>
-                    <th className="px-4 py-3">Contractual Due</th>
-                    <th className="px-4 py-3">Paid Amount</th>
-                    <th className="px-4 py-3">Outstanding Balance</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
+                    <SortableTh label="Loan Account #" sortKey="loanNumber" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
+                    <SortableTh label="Borrower / Member" sortKey="customerName" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
+                    <SortableTh label="Group & Route" sortKey="groupRoute" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
+                    <SortableTh label="Principal Amount" sortKey="principal" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} defaultDir="desc" />
+                    <SortableTh label="Contractual Due" sortKey="totalPayable" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} defaultDir="desc" />
+                    <SortableTh label="Paid Amount" sortKey="totalPaid" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} defaultDir="desc" />
+                    <SortableTh label="Outstanding Balance" sortKey="outstandingTotal" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} defaultDir="desc" />
+                    <SortableTh label="Status" sortKey="status" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
+                    <th className="px-4 py-3 text-right">{canEdit ? 'Actions' : ''}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ece3d4]">
@@ -1957,7 +2434,16 @@ export const MasterData: React.FC = () => {
                       </td>
                     </tr>
                   ) : loans.length > 0 ? (
-                    loans.map((l: any) => (
+                    sortRowsByKey(loans, masterSorts.loans || null, {
+                      loanNumber: (l: any) => l.loanNumber || '',
+                      customerName: (l: any) => l.customerName || l.customerId?.name || '',
+                      groupRoute: (l: any) => `${l.groupId?.name || ''} ${l.collectionDay || ''}`,
+                      principal: (l: any) => Number(l.principal || 0),
+                      totalPayable: (l: any) => Number(l.totalPayable || 0),
+                      totalPaid: (l: any) => Number(l.totalPaid || 0),
+                      outstandingTotal: (l: any) => Number(l.outstandingTotal || 0),
+                      status: (l: any) => l.status || ''
+                    }).map((l: any) => (
                       <tr key={l._id} className="hover:bg-[#fbf7f0] transition">
                         <td className="px-4 py-3 font-mono font-bold text-stone-900">
                           <div>
@@ -2054,23 +2540,27 @@ export const MasterData: React.FC = () => {
                             <button
                               onClick={() => {
                                 setSelectedLoanId(l._id);
-                                setActiveTab('INSTALLMENTS');
+                                handleTabChange('INSTALLMENTS');
                               }}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#f6f0e4] hover:bg-[#ede3d0] text-amber-950 font-bold rounded-lg text-xs border border-[#ded3be] transition cursor-pointer"
-                              title="Inspect and edit weekly installments"
+                              title="Inspect weekly installments"
                             >
                               <CalendarDays className="w-3 h-3 text-amber-700" />
                               <span>Schedule</span>
                             </button>
 
-                            <button
-                              onClick={() => handleOpenEditLoan(l)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
-                              title="Edit all fields of loan"
-                            >
-                              <Edit3 className="w-3 h-3 text-amber-700" />
-                              <span>Edit</span>
-                            </button>
+                            {canEdit ? (
+                              <button
+                                onClick={() => handleOpenEditLoan(l)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                                title="Edit all fields of loan"
+                              >
+                                <Edit3 className="w-3 h-3 text-amber-700" />
+                                <span>Edit</span>
+                              </button>
+                            ) : (
+                              <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -2106,6 +2596,673 @@ export const MasterData: React.FC = () => {
                   onClick={() => setLoanPage(p => Math.min(loanPagination.pages || 1, p + 1))}
                   disabled={loanPage >= (loanPagination.pages || 1)}
                   className="px-3 py-1 bg-white border border-[#ded3be] rounded-lg font-bold text-stone-700 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* TAB 5: PAYMENTS & RECEIPTS MASTER */}
+      {/* ============================================================== */}
+      {activeTab === 'PAYMENTS' && (
+        <div className="space-y-4">
+          {/* Controls Bar */}
+          <div className="bg-[#fffdfa] p-3 rounded-2xl border border-[#ded3be] shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 flex-wrap">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={paySearch}
+                  onChange={(e) => {
+                    setPaySearch(e.target.value);
+                    setPayPage(1);
+                  }}
+                  placeholder="Search receipt #, borrower name, phone, loan #, or group..."
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-amber-600 shadow-xs"
+                />
+              </div>
+
+              <select
+                value={payMethod}
+                onChange={(e) => {
+                  setPayMethod(e.target.value);
+                  setPayPage(1);
+                }}
+                className="px-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-amber-600"
+              >
+                <option value="ALL">All Payment Modes</option>
+                <option value="CASH">CASH Receipts</option>
+                <option value="UPI">UPI Digital</option>
+                <option value="BANK_TRANSFER">Bank Transfer</option>
+                <option value="CHEQUE">Cheque</option>
+              </select>
+
+              <select
+                value={payStatus}
+                onChange={(e) => {
+                  setPayStatus(e.target.value);
+                  setPayPage(1);
+                }}
+                className="px-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-amber-600"
+              >
+                <option value="ALL">All Status</option>
+                <option value="COMPLETED">Recorded Receipts</option>
+                <option value="REVERSED">Reversed / Voided</option>
+              </select>
+
+              {/* Date Filter */}
+              <div className="flex items-center gap-1.5 bg-white border border-[#ded3be] rounded-xl px-2 py-1">
+                <Calendar className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <input
+                  type="date"
+                  value={payStartDate}
+                  onChange={(e) => { setPayStartDate(e.target.value); setPayPage(1); }}
+                  className="bg-transparent text-xs font-bold text-stone-800 outline-none"
+                  title="Start Date"
+                />
+                <span className="text-stone-400 text-xs">to</span>
+                <input
+                  type="date"
+                  value={payEndDate}
+                  onChange={(e) => { setPayEndDate(e.target.value); setPayPage(1); }}
+                  className="bg-transparent text-xs font-bold text-stone-800 outline-none"
+                  title="End Date"
+                />
+                {(payStartDate || payEndDate) && (
+                  <button
+                    onClick={() => { setPayStartDate(''); setPayEndDate(''); setPayPage(1); }}
+                    className="p-0.5 text-stone-400 hover:text-stone-700 cursor-pointer"
+                    title="Clear date filter"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {/* Sorting Selector */}
+              <div className="flex items-center gap-1.5 bg-white border border-[#ded3be] rounded-xl px-2 py-1">
+                <ArrowUpDown className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span className="text-[11px] font-bold text-stone-500 whitespace-nowrap">Sort:</span>
+                <select
+                  value={paySortBy}
+                  onChange={(e: any) => setPaySortBy(e.target.value)}
+                  className="bg-transparent text-xs font-bold text-stone-900 outline-none cursor-pointer"
+                >
+                  <option value="date_desc">Payment Date (Newest First)</option>
+                  <option value="date_asc">Payment Date (Oldest First)</option>
+                  <option value="amount_desc">Amount (High to Low)</option>
+                  <option value="amount_asc">Amount (Low to High)</option>
+                  <option value="receipt_desc">Receipt # (Z to A)</option>
+                  <option value="receipt_asc">Receipt # (A to Z)</option>
+                </select>
+              </div>
+
+              {/* Page Limit */}
+              <select
+                value={payLimit}
+                onChange={(e) => { setPayLimit(Number(e.target.value)); setPayPage(1); }}
+                className="px-2.5 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-800"
+              >
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+                <option value={250}>250 / page</option>
+              </select>
+            </div>
+
+            <div className="text-xs text-stone-500 font-bold self-end md:self-center shrink-0">
+              Showing {paymentsList.length} of {payPagination.total} Receipts
+            </div>
+          </div>
+
+          {/* Table */}
+          <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
+                  <tr>
+                    <SortableTh label="Receipt #" sortKey="receiptNumber" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap shrink-0 min-w-[170px]" />
+                    <SortableTh label="Payment Date" sortKey="paymentDate" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap" defaultDir="desc" />
+                    <SortableTh label="Borrower / Contact" sortKey="customerName" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="min-w-[150px]" />
+                    <SortableTh label="Group & Route" sortKey="groupRoute" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="min-w-[140px]" />
+                    <SortableTh label="Loan Account" sortKey="loanNumber" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap" />
+                    <SortableTh label="Mode" sortKey="paymentMethod" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap" />
+                    <SortableTh label="Amount (₹)" sortKey="amount" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} align="right" className="whitespace-nowrap shrink-0 min-w-[90px]" defaultDir="desc" />
+                    <SortableTh label="Collector" sortKey="collector" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="min-w-[120px]" />
+                    <SortableTh label="Remarks / Purpose" sortKey="remarks" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="min-w-[200px]" />
+                    <SortableTh label="Status" sortKey="status" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap" />
+                    <th className="px-4 py-3 text-right whitespace-nowrap">{canDelete ? 'Delete' : ''}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#ece3d4]">
+                  {isPayLoading ? (
+                    <tr>
+                      <td colSpan={11} className="py-12 text-center text-stone-400 font-medium">
+                        Loading master payment receipts...
+                      </td>
+                    </tr>
+                  ) : paymentsList.length > 0 ? (
+                    sortRowsByKey(paymentsList, masterSorts.payments || null, {
+                      receiptNumber: (p: any) => p.receiptNumber || '',
+                      paymentDate: (p: any) => p.paymentDate || '',
+                      customerName: (p: any) => p.customerId?.name || p.customerName || '',
+                      groupRoute: (p: any) => p.groupId?.name || '',
+                      loanNumber: (p: any) => p.loanId?.loanNumber || '',
+                      paymentMethod: (p: any) => p.paymentMethod || 'CASH',
+                      amount: (p: any) => Number(p.amount || 0),
+                      collector: (p: any) => p.collectorId?.name || p.collectorName || 'Branch Manager',
+                      remarks: (p: any) => p.remarks || p.referenceNo || '',
+                      status: (p: any) => (p.isReversed ? 'REVERSED' : 'RECORDED')
+                    }).map((p: any) => (
+                      <tr key={p._id} className="hover:bg-[#fbf7f0] transition">
+                        <td className="px-4 py-3 font-mono font-bold text-stone-900 whitespace-nowrap shrink-0 min-w-[170px]">
+                          <InlineTextCell
+                            value={p.receiptNumber}
+                            nowrap={true}
+                            className="font-mono font-bold text-amber-950 whitespace-nowrap shrink-0"
+                            onSave={async (val) => {
+                              await updateMasterPaymentMutation.mutateAsync({
+                                id: p._id,
+                                data: { receiptNumber: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <InlineDateCell
+                            value={p.paymentDate}
+                            onSave={async (val) => {
+                              await updateMasterPaymentMutation.mutateAsync({
+                                id: p._id,
+                                data: { paymentDate: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 min-w-[150px]">
+                          <div className="font-bold text-stone-900 whitespace-normal break-words leading-tight">{p.customerId?.name || p.customerName || 'Unknown Borrower'}</div>
+                          <div className="text-[10px] text-stone-500 font-mono whitespace-normal break-words mt-0.5">
+                            {p.customerId?.phone || p.customerPhone || '-'}
+                            {p.customerId?.customerId ? ` • ${p.customerId.customerId}` : ''}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 min-w-[140px]">
+                          <div className="font-semibold text-stone-800 whitespace-normal break-words leading-tight">{p.groupId?.name || '-'}</div>
+                          <span className="text-[10px] font-bold text-stone-500 uppercase tracking-tight block mt-0.5">
+                            {p.groupId?.collectionDay || p.collectionDay || '-'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="font-mono font-semibold text-stone-800">{p.loanId?.loanNumber || '-'}</span>
+                          {p.loanId?.principal ? (
+                            <p className="text-[10px] text-stone-500">₹{p.loanId.principal.toLocaleString('en-IN')}</p>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <InlineSelectCell
+                            value={p.paymentMethod || 'CASH'}
+                            options={[
+                              { label: 'CASH', value: 'CASH' },
+                              { label: 'UPI', value: 'UPI' },
+                              { label: 'BANK_TRANSFER', value: 'BANK_TRANSFER' },
+                              { label: 'CHEQUE', value: 'CHEQUE' }
+                            ]}
+                            badgeClassName={(val) => {
+                              if (val === 'CASH') return 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300';
+                              if (val === 'UPI') return 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-blue-100 text-blue-800 border border-blue-300';
+                              if (val === 'BANK_TRANSFER') return 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-300';
+                              return 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300';
+                            }}
+                            onSave={async (val) => {
+                              await updateMasterPaymentMutation.mutateAsync({
+                                id: p._id,
+                                data: { paymentMethod: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-black text-stone-900 whitespace-nowrap shrink-0 min-w-[90px]">
+                          <InlineTextCell
+                            value={p.amount}
+                            type="number"
+                            prefix="₹"
+                            className="font-mono font-black text-stone-900 whitespace-nowrap justify-end"
+                            onSave={async (val) => {
+                              await updateMasterPaymentMutation.mutateAsync({
+                                id: p._id,
+                                data: { amount: parseFloat(val) || 0 }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 min-w-[120px]">
+                          <span className="text-stone-700 font-medium whitespace-normal break-words leading-snug">
+                            {p.collectorId?.name || p.collectorName || 'Branch Manager'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 min-w-[200px]">
+                          <InlineTextCell
+                            value={p.remarks || p.referenceNo || ''}
+                            placeholder="Add remarks..."
+                            wrap={true}
+                            className="text-stone-600 leading-relaxed font-normal whitespace-normal break-words"
+                            title={p.remarks || p.referenceNo || 'Add remarks...'}
+                            onSave={async (val) => {
+                              await updateMasterPaymentMutation.mutateAsync({
+                                id: p._id,
+                                data: { remarks: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          {p.isReversed ? (
+                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-300">
+                              REVERSED
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                              RECORDED
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm(`Are you sure you want to permanently delete payment receipt ${p.receiptNumber} of ₹${(p.amount || 0).toLocaleString('en-IN')}? This will automatically revert the loan installment's paid amount and remove it from daily cashbook ledger.`)) {
+                                  deleteMasterPaymentMutation.mutate(p._id);
+                                }
+                              }}
+                              disabled={deleteMasterPaymentMutation.isPending}
+                              title="Delete receipt and revert installment"
+                              className="p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan={11} className="py-12 text-center text-stone-400 font-medium">
+                        No payment receipts found matching filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination Controls */}
+            <div className="px-4 py-3 bg-[#fbf7f0] border-t border-[#ded3be] flex items-center justify-between text-xs">
+              <span className="text-stone-600 font-medium">
+                Showing {paymentsList.length} of {payPagination.total} receipts
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setPayPage(p => Math.max(1, p - 1))}
+                  disabled={payPage <= 1}
+                  className="px-3 py-1 bg-white border border-[#ded3be] rounded-lg font-bold text-stone-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Prev
+                </button>
+                <span className="px-2 font-bold text-stone-900">
+                  {payPage} / {payPagination.pages || 1}
+                </span>
+                <button
+                  onClick={() => setPayPage(p => Math.min(payPagination.pages || 1, p + 1))}
+                  disabled={payPage >= (payPagination.pages || 1)}
+                  className="px-3 py-1 bg-white border border-[#ded3be] rounded-lg font-bold text-stone-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* TAB 6: CASHBOOK TRANSACTIONS MASTER */}
+      {/* ============================================================== */}
+      {activeTab === 'CASH_TRANSACTIONS' && (
+        <div className="space-y-4">
+          {/* Controls Bar */}
+          <div className="bg-[#fffdfa] p-3 rounded-2xl border border-[#ded3be] shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 flex-wrap">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={txSearch}
+                  onChange={(e) => {
+                    setTxSearch(e.target.value);
+                    setTxPage(1);
+                  }}
+                  placeholder="Search voucher / ref #, category, narration, or entity..."
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-amber-600 shadow-xs"
+                />
+              </div>
+
+              <select
+                value={txType}
+                onChange={(e) => {
+                  setTxType(e.target.value);
+                  setTxPage(1);
+                }}
+                className="px-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-amber-600"
+              >
+                <option value="ALL">All Flows (Credits & Debits)</option>
+                <option value="CREDIT">CREDIT (Inflow / Receipts)</option>
+                <option value="DEBIT">DEBIT (Outflow / Payments)</option>
+              </select>
+
+              <select
+                value={txAccount}
+                onChange={(e) => {
+                  setTxAccount(e.target.value);
+                  setTxPage(1);
+                }}
+                className="px-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-amber-600"
+              >
+                <option value="ALL">All Accounts (Cash & Bank)</option>
+                <option value="CASH">CASH (Physical Vault Safe)</option>
+                <option value="BANK">BANK (Savings / Current)</option>
+              </select>
+
+              <select
+                value={txEntityType}
+                onChange={(e) => {
+                  setTxEntityType(e.target.value);
+                  setTxPage(1);
+                }}
+                className="px-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-amber-600"
+              >
+                <option value="ALL">All Transaction Categories</option>
+                <option value="COLLECTION">COLLECTION</option>
+                <option value="DISBURSEMENT">DISBURSEMENT</option>
+                <option value="EXPENSE">EXPENSE</option>
+                <option value="PARTNER_CONTRIBUTION">PARTNER_CONTRIBUTION</option>
+                <option value="PARTNER_DRAWING">PARTNER_DRAWING</option>
+                <option value="TRANSFER">TRANSFER</option>
+                <option value="OTHER">OTHER</option>
+              </select>
+
+              {/* Date Filter */}
+              <div className="flex items-center gap-1.5 bg-white border border-[#ded3be] rounded-xl px-2 py-1">
+                <Calendar className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <input
+                  type="date"
+                  value={txStartDate}
+                  onChange={(e) => { setTxStartDate(e.target.value); setTxPage(1); }}
+                  className="bg-transparent text-xs font-bold text-stone-800 outline-none"
+                  title="Start Date"
+                />
+                <span className="text-stone-400 text-xs">to</span>
+                <input
+                  type="date"
+                  value={txEndDate}
+                  onChange={(e) => { setTxEndDate(e.target.value); setTxPage(1); }}
+                  className="bg-transparent text-xs font-bold text-stone-800 outline-none"
+                  title="End Date"
+                />
+                {(txStartDate || txEndDate) && (
+                  <button
+                    onClick={() => { setTxStartDate(''); setTxEndDate(''); setTxPage(1); }}
+                    className="p-0.5 text-stone-400 hover:text-stone-700 cursor-pointer"
+                    title="Clear date filter"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {/* Sorting Selector */}
+              <div className="flex items-center gap-1.5 bg-white border border-[#ded3be] rounded-xl px-2 py-1">
+                <ArrowUpDown className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span className="text-[11px] font-bold text-stone-500 whitespace-nowrap">Sort:</span>
+                <select
+                  value={txSortBy}
+                  onChange={(e: any) => setTxSortBy(e.target.value)}
+                  className="bg-transparent text-xs font-bold text-stone-900 outline-none cursor-pointer"
+                >
+                  <option value="date_desc">Transaction Date (Newest First)</option>
+                  <option value="date_asc">Transaction Date (Oldest First)</option>
+                  <option value="amount_desc">Amount (High to Low)</option>
+                  <option value="amount_asc">Amount (Low to High)</option>
+                  <option value="vno_asc">Voucher # (A to Z)</option>
+                </select>
+              </div>
+
+              {/* Page Limit */}
+              <select
+                value={txLimit}
+                onChange={(e) => { setTxLimit(Number(e.target.value)); setTxPage(1); }}
+                className="px-2.5 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-800"
+              >
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+                <option value={250}>250 / page</option>
+              </select>
+            </div>
+
+            <div className="text-xs text-stone-500 font-bold self-end md:self-center shrink-0">
+              Showing {cashTransactionsList.length} of {txPagination.total} Vouchers
+            </div>
+          </div>
+
+          {/* Table */}
+          <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
+                  <tr>
+                    <SortableTh label="Voucher / Ref #" sortKey="vNo" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="whitespace-nowrap shrink-0 min-w-[170px]" />
+                    <SortableTh label="Transaction Date" sortKey="transactionDate" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="whitespace-nowrap" defaultDir="desc" />
+                    <SortableTh label="Flow / Direction" sortKey="type" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="whitespace-nowrap" />
+                    <SortableTh label="Account" sortKey="accountType" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="whitespace-nowrap" />
+                    <SortableTh label="Category" sortKey="category" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="min-w-[140px]" />
+                    <SortableTh label="Description / Narration" sortKey="description" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="min-w-[220px]" />
+                    <SortableTh label="Amount (₹)" sortKey="amount" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} align="right" className="whitespace-nowrap shrink-0 min-w-[90px]" defaultDir="desc" />
+                    <SortableTh label="Branch" sortKey="branch" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="min-w-[120px]" />
+                    <SortableTh label="Entity Type" sortKey="entityType" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="whitespace-nowrap" />
+                    <th className="px-4 py-3 text-right whitespace-nowrap">{canDelete ? 'Delete' : ''}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#ece3d4]">
+                  {isTxLoading ? (
+                    <tr>
+                      <td colSpan={10} className="py-12 text-center text-stone-400 font-medium">
+                        Loading cashbook journal transactions...
+                      </td>
+                    </tr>
+                  ) : cashTransactionsList.length > 0 ? (
+                    sortRowsByKey(cashTransactionsList, masterSorts.cashTx || null, {
+                      vNo: (tx: any) => tx.vNo || '',
+                      transactionDate: (tx: any) => tx.transactionDate || '',
+                      type: (tx: any) => tx.type || '',
+                      accountType: (tx: any) => tx.accountType || '',
+                      category: (tx: any) => tx.category || '',
+                      description: (tx: any) => tx.description || '',
+                      amount: (tx: any) => Number(tx.amount || 0),
+                      branch: (tx: any) => tx.branchId?.name || tx.branchName || '',
+                      entityType: (tx: any) => tx.relatedEntityType || ''
+                    }).map((tx: any) => (
+                      <tr key={tx._id} className="hover:bg-[#fbf7f0] transition">
+                        <td className="px-4 py-3 font-mono font-bold text-stone-900 whitespace-nowrap shrink-0 min-w-[170px]">
+                          <InlineTextCell
+                            value={tx.vNo || '-'}
+                            nowrap={true}
+                            className="font-mono font-bold text-amber-950 whitespace-nowrap shrink-0"
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { vNo: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <InlineDateCell
+                            value={tx.transactionDate}
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { transactionDate: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <InlineSelectCell
+                            value={tx.type}
+                            options={[
+                              { label: 'CREDIT (Inflow)', value: 'CREDIT' },
+                              { label: 'DEBIT (Outflow)', value: 'DEBIT' }
+                            ]}
+                            badgeClassName={(val) =>
+                              val === 'CREDIT'
+                                ? 'px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                : 'px-2 py-0.5 rounded-lg text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-300'
+                            }
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { type: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <InlineSelectCell
+                            value={tx.accountType || 'CASH'}
+                            options={[
+                              { label: 'CASH (Safe)', value: 'CASH' },
+                              { label: 'BANK (Account)', value: 'BANK' }
+                            ]}
+                            badgeClassName={(val) =>
+                              val === 'CASH'
+                                ? 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300'
+                                : 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-300'
+                            }
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { accountType: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 min-w-[140px]">
+                          <InlineTextCell
+                            value={tx.category || '-'}
+                            wrap={true}
+                            className="font-bold text-stone-900 leading-snug whitespace-normal break-words"
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { category: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 min-w-[220px]">
+                          <InlineTextCell
+                            value={tx.description || '-'}
+                            wrap={true}
+                            className="text-stone-700 leading-relaxed font-normal whitespace-normal break-words"
+                            title={tx.description || 'Click to edit narration'}
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { description: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-black whitespace-nowrap shrink-0 min-w-[90px]">
+                          <InlineTextCell
+                            value={tx.amount}
+                            type="number"
+                            prefix="₹"
+                            className={`font-mono font-black whitespace-nowrap justify-end ${tx.type === 'CREDIT' ? 'text-emerald-700' : 'text-rose-700'}`}
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { amount: parseFloat(val) || 0 }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 min-w-[120px]">
+                          <span className="text-stone-600 font-medium whitespace-normal break-words leading-snug">
+                            {tx.branchId?.name ? `${tx.branchId.name} (${tx.branchId.code || ''})` : '-'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-stone-100 text-stone-700 border border-stone-200">
+                            {tx.relatedEntityType || 'GENERAL'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm(`Are you sure you want to permanently delete cash transaction voucher ${tx.vNo || 'entry'} of ₹${(tx.amount || 0).toLocaleString('en-IN')}? This will remove it from the double-entry daily ledger.`)) {
+                                  deleteMasterTxMutation.mutate(tx._id);
+                                }
+                              }}
+                              disabled={deleteMasterTxMutation.isPending}
+                              title="Delete voucher from cashbook ledger"
+                              className="p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan={10} className="py-12 text-center text-stone-400 font-medium">
+                        No cashbook transactions found matching filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination Controls */}
+            <div className="px-4 py-3 bg-[#fbf7f0] border-t border-[#ded3be] flex items-center justify-between text-xs">
+              <span className="text-stone-600 font-medium">
+                Showing {cashTransactionsList.length} of {txPagination.total} vouchers
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setTxPage(p => Math.max(1, p - 1))}
+                  disabled={txPage <= 1}
+                  className="px-3 py-1 bg-white border border-[#ded3be] rounded-lg font-bold text-stone-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Prev
+                </button>
+                <span className="px-2 font-bold text-stone-900">
+                  {txPage} / {txPagination.pages || 1}
+                </span>
+                <button
+                  onClick={() => setTxPage(p => Math.min(txPagination.pages || 1, p + 1))}
+                  disabled={txPage >= (txPagination.pages || 1)}
+                  className="px-3 py-1 bg-white border border-[#ded3be] rounded-lg font-bold text-stone-700 disabled:opacity-40 cursor-pointer"
                 >
                   Next
                 </button>
@@ -2736,7 +3893,7 @@ export const MasterData: React.FC = () => {
                   className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900"
                 >
                   <option value="">-- Select Duplicate Customer --</option>
-                  {customers.map((c: any) => (
+                  {allMergeCustomers.map((c: any) => (
                     <option key={c._id} value={c._id}>
                       {c.name} ({c.customerId} • {c.phone || 'no phone'} • {c.area})
                     </option>
@@ -2754,7 +3911,7 @@ export const MasterData: React.FC = () => {
                   className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900"
                 >
                   <option value="">-- Select Target Primary Customer --</option>
-                  {customers.map((c: any) => (
+                  {allMergeCustomers.map((c: any) => (
                     <option key={c._id} value={c._id}>
                       {c.name} ({c.customerId} • {c.phone || 'no phone'} • {c.area})
                     </option>

@@ -1,27 +1,43 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { 
-  Plus, 
-  Wallet, 
-  ArrowDownRight, 
-  ArrowUpRight, 
-  Search, 
-  Calendar, 
-  Coins, 
-  CheckCircle2, 
-  AlertTriangle, 
-  Users, 
-  FileSpreadsheet, 
-  Save, 
-  ChevronRight, 
+import { useParams, useNavigate } from 'react-router-dom';
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import {
+  ArrowDownRight,
+  ArrowUpRight,
+  Search,
+  Calendar,
+  Coins,
+  CheckCircle2,
+  AlertTriangle,
+  FileSpreadsheet,
+  Save,
+  ChevronRight,
   ChevronLeft,
-  X
+  X,
+  HandCoins,
+  Layers,
+  Loader2
 } from 'lucide-react';
 import { api } from '../services/api';
+import { authStorage } from '../utils/authStorage';
 import { useBranch } from '../context/BranchContext';
-import { useAuth } from '../context/AuthContext';
+import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
+import { SortableTh } from '../components/SortableTh';
+import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 
 type CashbookTab = 'DAILY_LEDGER' | 'DENOMINATIONS';
+
+const pathToTab: Record<string, CashbookTab> = {
+  'ledger': 'DAILY_LEDGER',
+  'daily-ledger': 'DAILY_LEDGER',
+  'tally': 'DENOMINATIONS',
+  'denominations': 'DENOMINATIONS'
+};
+
+const tabToPath: Record<CashbookTab, string> = {
+  'DAILY_LEDGER': '/cashbook/ledger',
+  'DENOMINATIONS': '/cashbook/tally'
+};
 
 const getTodayDateString = () => {
   const d = new Date();
@@ -31,84 +47,97 @@ const getTodayDateString = () => {
   return `${year}-${month}-${day}`;
 };
 
-const getTargetUrlForEntry = (item: any, date: string): { url: string; label: string; tooltip: string } | null => {
-  const cat = (item.category || '').toUpperCase();
-  const part = (item.particulars || '').toUpperCase();
-  const ent = (item.entityType || '').toUpperCase();
-
-  // 1. Collections
-  if (cat.includes('ROUTE_COLLECTION') || cat.includes('COLLECTION') || ent === 'COLLECTION' || part.includes('COLLECTION AMOUNT RECEIVED')) {
-    return {
-      url: `/collections?date=${encodeURIComponent(date)}`,
-      label: 'View Collections',
-      tooltip: 'Open daily collections in new tab'
-    };
-  }
-
-  // 2. Document Charges
-  if (cat.includes('DOC_CHARGES') || cat.includes('DOC_CHARGE') || ent === 'DOC_CHARGES' || part.includes('DOCUMENT CHARGE')) {
-    return {
-      url: `/reports?date=${encodeURIComponent(date)}&tab=DAILY`,
-      label: 'View in Reports',
-      tooltip: 'Open daily reports statement in new tab'
-    };
-  }
-
-  // 3. Branch Transfers
-  if (cat.includes('BRANCH TRANSFER') || ent === 'BRANCH_TRANSFER' || part.includes('BRANCH TRANSFER')) {
-    return {
-      url: `/transfers?date=${encodeURIComponent(date)}`,
-      label: 'View Transfers',
-      tooltip: 'Open branch transfers in new tab'
-    };
-  }
-
-  // 4. Loan Disbursements
-  if (cat.includes('LOAN_DISBURSEMENT') || ent === 'LOAN_DISBURSEMENT' || part.includes('LOAN PAID') || part.includes('LOAN DISBURSEMENT')) {
-    return {
-      url: `/loans?date=${encodeURIComponent(date)}`,
-      label: 'View Loans',
-      tooltip: 'Open loan disbursements in new tab'
-    };
-  }
-
-  // 5. Expenses / Recoveries / Vouchers
-  if (cat.includes('EXPENSE') || ent === 'EXPENSE' || item.vNo || part.includes('RECOVERY') || part.includes('EXPENSE')) {
-    return {
-      url: `/expenses?date=${encodeURIComponent(date)}`,
-      label: 'View Expenses',
-      tooltip: 'Open operating expenses in new tab'
-    };
-  }
-
-  return null;
-};
-
 export const Cashbook: React.FC = () => {
-  const { selectedBranchId, selectedBranch } = useBranch();
-  const { user, isAdmin, isManager } = useAuth();
+  const { subtab } = useParams<{ subtab?: string }>();
+  const navigate = useNavigate();
+  const { selectedBranchId, selectedBranch, isReadOnlyBranch } = useBranch();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = useState<CashbookTab>('DAILY_LEDGER');
+  const [ledgerSorts, setLedgerSorts] = useState<Record<string, SortState | null>>({});
+  const toggleLedgerSort = (tableKey: string, colKey: string, defaultDir: SortDirection = 'asc') => {
+    setLedgerSorts((prev) => {
+      const cur = prev[tableKey];
+      return {
+        ...prev,
+        [tableKey]: cur && cur.key === colKey
+          ? { key: colKey, dir: cur.dir === 'asc' ? 'desc' : 'asc' }
+          : { key: colKey, dir: defaultDir }
+      };
+    });
+  };
+
+  const [activeTab, setActiveTab] = useState<CashbookTab>(() => {
+    if (subtab && pathToTab[subtab.toLowerCase()]) {
+      return pathToTab[subtab.toLowerCase()];
+    }
+    return 'DAILY_LEDGER';
+  });
+
+  useEffect(() => {
+    if (subtab && pathToTab[subtab.toLowerCase()]) {
+      setActiveTab(pathToTab[subtab.toLowerCase()]);
+    } else if (!subtab) {
+      navigate('/cashbook/ledger', { replace: true });
+    }
+  }, [subtab, navigate]);
+
+  const handleTabChange = (tab: CashbookTab) => {
+    setActiveTab(tab);
+    navigate(tabToPath[tab]);
+  };
   const [selectedDate, setSelectedDate] = useState<string>(getTodayDateString());
-  const [accountType, setAccountType] = useState<'CASH' | 'BANK'>('CASH');
-  const [search, setSearch] = useState('');
+  const [detailTab, setDetailTab] = useState<'ALL' | 'COLLECTIONS' | 'DISBURSEMENTS' | 'EXPENSES' | 'TRANSFERS' | 'PARTNER'>('ALL');
+  const [detailSearch, setDetailSearch] = useState('');
   const [isEntryModalOpen, setIsEntryModalOpen] = useState(false);
-  const [formData, setFormData] = useState({
+  const [isExporting, setIsExporting] = useState(false);
+  const [partnerFormData, setPartnerFormData] = useState({
     type: 'CREDIT' as 'CREDIT' | 'DEBIT',
-    accountType: 'CASH' as 'CASH' | 'BANK',
-    category: '',
+    partnerName: '',
+    reasonPreset: 'PARTNER CAPITAL CONTRIBUTION',
+    customCategory: '',
     amount: '',
     vNo: '',
     description: ''
   });
 
-  // Daily Ledger Query
+  // Daily Ledger Query (includes granular payments, disbursements, expenses & transfers in a single call)
   const { data: ledgerData, isLoading: isLedgerLoading } = useQuery({
     queryKey: ['dailyLedger', selectedBranchId, selectedDate],
     queryFn: () => api.getDailyLedger({ branchId: selectedBranchId, date: selectedDate }),
-    enabled: activeTab === 'DAILY_LEDGER'
+    placeholderData: keepPreviousData,
+    enabled: true
   });
+
+  // Partner Transactions (Common / Non-branch siloed Partner Capital Movements)
+  const partnerTransactions = useMemo(() => {
+    const credits = (ledgerData?.credits || [])
+      .filter((c: any) => c.entityType === 'ADJUSTMENT' || c.entityType === 'CASH_TX' || c.category?.includes('PARTNER') || c.particulars?.includes('PARTNER') || c.details?.includes('Partner:'))
+      .map((c: any, idx: number) => ({
+        id: `credit-${idx}`,
+        vNo: c.vNo || `PTS-${selectedDate.replace(/-/g, '').slice(2)}-${String(idx + 1).padStart(2, '0')}`,
+        type: 'CREDIT' as const,
+        category: c.category || 'PARTNER CAPITAL',
+        particulars: c.particulars,
+        details: c.details,
+        amount: c.amount,
+        partnerName: c.details?.match(/\[Partner:\s*([^\]]+)\]/)?.[1] || c.particulars?.replace(/.*PARTNER.*-\s*/i, '') || 'Partner'
+      }));
+
+    const debits = (ledgerData?.debits || [])
+      .filter((d: any) => d.entityType === 'ADJUSTMENT' || d.entityType === 'CASH_TX' || d.category?.includes('PARTNER') || d.particulars?.includes('PARTNER') || d.details?.includes('Partner:'))
+      .map((d: any, idx: number) => ({
+        id: `debit-${idx}`,
+        vNo: d.vNo || `PTS-${selectedDate.replace(/-/g, '').slice(2)}-${String(idx + 1).padStart(2, '0')}`,
+        type: 'DEBIT' as const,
+        category: d.category || 'PARTNER DRAWINGS',
+        particulars: d.particulars,
+        details: d.details,
+        amount: d.amount,
+        partnerName: d.details?.match(/\[Partner:\s*([^\]]+)\]/)?.[1] || d.particulars?.replace(/.*PARTNER.*-\s*/i, '') || 'Partner'
+      }));
+
+    return [...credits, ...debits];
+  }, [ledgerData, selectedDate]);
 
   // Denominations Query
   const { data: denomData, isLoading: isDenomLoading } = useQuery({
@@ -221,12 +250,6 @@ export const Cashbook: React.FC = () => {
       });
     }
 
-    // 3. Fallback defaults if no staff records exist yet
-    if (list.length === 0) {
-      list.push({ name: 'Vignesh P' });
-      list.push({ name: 'Chandra Sekar' });
-    }
-
     return list;
   }, [staffList, denomData]);
 
@@ -281,16 +304,6 @@ export const Cashbook: React.FC = () => {
     }
   }, [denomData, activeStaffList, selectedDate]);
 
-  const handleUpdateStaffField = (staffKey: string, field: keyof StaffDenomForm, value: number) => {
-    setStaffDenomForms(prev => ({
-      ...prev,
-      [staffKey]: {
-        ...(prev[staffKey] || emptyStaffForm),
-        [field]: value
-      }
-    }));
-  };
-
   // Denomination Save Mutation
   const saveDenomMutation = useMutation({
     mutationFn: (payload: any) => api.saveDenominations(payload),
@@ -305,7 +318,7 @@ export const Cashbook: React.FC = () => {
   });
 
   // Calculate live Vault Physical Cash & Bank
-  const physicalCashCounted = 
+  const physicalCashCounted =
     (denomForm.notes500 * 500) +
     (denomForm.notes200 * 200) +
     (denomForm.notes100 * 100) +
@@ -337,17 +350,19 @@ export const Cashbook: React.FC = () => {
     });
   };
 
-  // Journal Entry Mutation
+  // Partner Cash Flow Mutation (Add / Withdraw from Branch Cash Balance)
   const entryMutation = useMutation({
     mutationFn: (newTx: any) => api.createCashbookEntry(newTx),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['cashbook'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyReport'] });
       setIsEntryModalOpen(false);
-      setFormData({
+      setPartnerFormData({
         type: 'CREDIT',
-        accountType: 'CASH',
-        category: '',
+        partnerName: '',
+        reasonPreset: 'PARTNER CAPITAL CONTRIBUTION',
+        customCategory: '',
         amount: '',
         vNo: '',
         description: ''
@@ -357,10 +372,25 @@ export const Cashbook: React.FC = () => {
 
   const handleEntrySubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.category || !formData.amount) return;
+    if (!partnerFormData.amount || parseFloat(partnerFormData.amount) <= 0) return;
+    const cat = partnerFormData.reasonPreset === 'OTHER'
+      ? (partnerFormData.customCategory.trim().toUpperCase() || 'PARTNER CASH ADJUSTMENT')
+      : partnerFormData.reasonPreset;
+
+    const partnerPrefix = partnerFormData.partnerName.trim() ? `[Partner: ${partnerFormData.partnerName.trim()}] ` : '';
+    const fullDesc = `${partnerPrefix}${partnerFormData.description.trim()}`.trim();
+
+    const autoPTS = `PTS-${selectedDate.replace(/-/g, '').slice(2)}-${String(partnerTransactions.length + 1).padStart(2, '0')}`;
+    const voucherNo = partnerFormData.vNo.trim() || autoPTS;
+
     entryMutation.mutate({
-      ...formData,
-      amount: parseFloat(formData.amount),
+      type: partnerFormData.type,
+      accountType: 'CASH',
+      category: cat,
+      amount: parseFloat(partnerFormData.amount),
+      vNo: voucherNo,
+      description: fullDesc,
+      transactionDate: selectedDate,
       branchId: selectedBranchId
     });
   };
@@ -373,6 +403,49 @@ export const Cashbook: React.FC = () => {
     const newM = String(dateObj.getMonth() + 1).padStart(2, '0');
     const newD = String(dateObj.getDate()).padStart(2, '0');
     setSelectedDate(`${newY}-${newM}-${newD}`);
+  };
+
+  // Excel Export Handler for Cashbook & Vault Tally Workbook
+  const handleExportCashbook = async () => {
+    try {
+      setIsExporting(true);
+      const token = authStorage.getToken();
+      const searchParams = new URLSearchParams();
+      if (token) searchParams.append('token', token);
+      if (selectedBranchId) searchParams.append('branchId', selectedBranchId);
+      if (selectedDate) searchParams.append('date', selectedDate);
+
+      const res = await fetch(`/api/cashbook/export?${searchParams.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+
+      if (!res.ok) {
+        const errorJson = await res.json().catch(() => ({}));
+        throw new Error(errorJson.message || `Download failed with status ${res.status}`);
+      }
+
+      const blob = await res.blob();
+      const disposition = res.headers.get('content-disposition');
+      const branchCode = selectedBranch?.code || (selectedBranchId ? 'PL' : 'ALL');
+      let filename = `Athiveera_Cashbook_${branchCode}_${selectedDate}.xlsx`;
+      if (disposition && disposition.includes('filename=')) {
+        const match = disposition.match(/filename="?([^";]+)"?/);
+        if (match && match[1]) filename = match[1];
+      }
+
+      const blobUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(blobUrl);
+    } catch (err: any) {
+      alert(`Cashbook Export Failed: ${err.message || 'Please check your connection and try again.'}`);
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (
@@ -417,41 +490,59 @@ export const Cashbook: React.FC = () => {
             </button>
           </div>
 
-          {/* New Journal Entry Button */}
-          <button
-            onClick={() => setIsEntryModalOpen(true)}
-            className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 hover:from-amber-500 hover:to-yellow-500 transition cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>New Journal Entry</span>
-          </button>
+          {/* Partner Cash Flow / Capital Adjustment Button */}
+          {!isReadOnlyBranch && (
+            <button
+              onClick={() => setIsEntryModalOpen(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 hover:from-amber-500 hover:to-yellow-500 transition cursor-pointer"
+              title="Directly add or withdraw partner funds from branch cash balance"
+            >
+              <HandCoins className="w-4 h-4" />
+              <span>Partner Cash (Add / Withdraw)</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Navigation Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 border-b border-[#ece3d4]">
-        <button
-          onClick={() => setActiveTab('DAILY_LEDGER')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-            activeTab === 'DAILY_LEDGER'
-              ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
-              : 'bg-white border border-[#ded3be] text-stone-600 hover:bg-[#faf6ee]'
-          }`}
-        >
-          <FileSpreadsheet className="w-4 h-4 text-amber-500" />
-          <span>Daily Ledger Cashbook (Double-Entry)</span>
-        </button>
+      {/* Navigation Tabs Bar with Right-Corner Export Action */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-1 border-b border-[#ece3d4]">
+        <div className="flex items-center gap-2 overflow-x-auto">
+          <button
+            onClick={() => handleTabChange('DAILY_LEDGER')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${activeTab === 'DAILY_LEDGER'
+                ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
+                : 'bg-white border border-[#ded3be] text-stone-600 hover:bg-[#faf6ee]'
+              }`}
+          >
+            <FileSpreadsheet className="w-4 h-4 text-amber-500" />
+            <span>Daily Ledger Cashbook (Double-Entry)</span>
+          </button>
 
+          <button
+            onClick={() => handleTabChange('DENOMINATIONS')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${activeTab === 'DENOMINATIONS'
+                ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
+                : 'bg-white border border-[#ded3be] text-stone-600 hover:bg-[#faf6ee]'
+              }`}
+          >
+            <Coins className="w-4 h-4 text-amber-500" />
+            <span>Denomination Counter & Tally</span>
+          </button>
+        </div>
+
+        {/* Right Corner: Export Cashbook (.xlsx) Button */}
         <button
-          onClick={() => setActiveTab('DENOMINATIONS')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-            activeTab === 'DENOMINATIONS'
-              ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
-              : 'bg-white border border-[#ded3be] text-stone-600 hover:bg-[#faf6ee]'
-          }`}
+          onClick={handleExportCashbook}
+          disabled={isExporting}
+          className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-emerald-800 to-stone-900 text-emerald-200 hover:text-white border border-emerald-700/60 rounded-xl text-xs font-bold shadow-md shadow-stone-900/20 hover:from-emerald-700 hover:to-stone-800 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          title="Export full double-entry statement, physical vault denomination tally, and detailed registers to Excel"
         >
-          <Coins className="w-4 h-4 text-amber-500" />
-          <span>Denomination Counter & Tally</span>
+          {isExporting ? (
+            <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+          ) : (
+            <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+          )}
+          <span>{isExporting ? 'Exporting...' : 'Export Cashbook (.xlsx)'}</span>
         </button>
       </div>
 
@@ -461,42 +552,46 @@ export const Cashbook: React.FC = () => {
       {activeTab === 'DAILY_LEDGER' && (
         <div className="space-y-6">
           {/* Daily KPI Summary Cards */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs">
-              <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Opening Balance</p>
-              <p className="text-xl font-black text-stone-900 mt-0.5">
-                ₹{(ledgerData?.openingBalance || 0).toLocaleString('en-IN')}
-              </p>
-              <span className="text-[10px] text-stone-500 font-medium">Brought forward from previous day</span>
-            </div>
+          {isLedgerLoading && !ledgerData ? (
+            <GlassStatCardSkeleton count={4} />
+          ) : (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="glass-card p-4 rounded-2xl">
+                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Opening Balance</p>
+                <p className="text-xl font-black text-stone-900 dark:text-white mt-0.5">
+                  ₹{(ledgerData?.openingBalance || 0).toLocaleString('en-IN')}
+                </p>
+                <span className="text-[10px] text-stone-500 font-medium">Brought forward from previous day</span>
+              </div>
 
-            <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs">
-              <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Total Inflows (Credits)</p>
-              <p className="text-xl font-black text-emerald-700 mt-0.5">
-                ₹{(ledgerData?.summary?.totalCredits || 0).toLocaleString('en-IN')}
-              </p>
-              <span className="text-[10px] text-emerald-800 font-semibold">Collections & receipts</span>
-            </div>
+              <div className="glass-card p-4 rounded-2xl">
+                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Total Inflows (Credits)</p>
+                <p className="text-xl font-black text-emerald-700 dark:text-emerald-400 mt-0.5">
+                  ₹{(ledgerData?.summary?.totalCredits || 0).toLocaleString('en-IN')}
+                </p>
+                <span className="text-[10px] text-emerald-800 dark:text-emerald-300 font-semibold">Collections & receipts</span>
+              </div>
 
-            <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs">
-              <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Total Outflows (Debits)</p>
-              <p className="text-xl font-black text-rose-700 mt-0.5">
-                ₹{(ledgerData?.summary?.totalDebits || 0).toLocaleString('en-IN')}
-              </p>
-              <span className="text-[10px] text-rose-800 font-semibold">Disbursements & expenses</span>
-            </div>
+              <div className="glass-card p-4 rounded-2xl">
+                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Total Outflows (Debits)</p>
+                <p className="text-xl font-black text-rose-700 dark:text-rose-400 mt-0.5">
+                  ₹{(ledgerData?.summary?.totalDebits || 0).toLocaleString('en-IN')}
+                </p>
+                <span className="text-[10px] text-rose-800 dark:text-rose-300 font-semibold">Disbursements & expenses</span>
+              </div>
 
-            <div className="bg-[#fffdfa] dark:bg-[#23160e] p-4 rounded-2xl border border-[#ded3be] dark:border-[#442a1b] shadow-xs">
-              <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Closing Cash Balance</p>
-              <p className="text-xl font-black text-amber-950 dark:text-white mt-0.5">
-                ₹{(ledgerData?.closingBalance || 0).toLocaleString('en-IN')}
-              </p>
-              <span className="text-[10px] text-amber-800 dark:text-stone-300 font-semibold">Physical vault cash in safe</span>
+              <div className="glass-card p-4 rounded-2xl">
+                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Closing Cash Balance</p>
+                <p className="text-xl font-black text-amber-950 dark:text-white mt-0.5">
+                  ₹{(ledgerData?.closingBalance || 0).toLocaleString('en-IN')}
+                </p>
+                <span className="text-[10px] text-amber-800 dark:text-stone-300 font-semibold">Physical vault cash in safe</span>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Double Entry Side-by-Side Table (Receipts vs Payments) */}
-          <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
+          <div className="glass-card rounded-2xl overflow-hidden">
             <div className="p-4 bg-[#f6f0e4] border-b border-[#ded3be] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4 text-amber-800" />
@@ -504,11 +599,10 @@ export const Cashbook: React.FC = () => {
                   Daily Cashbook Statement — {selectedDate} ({ledgerData?.branchName || selectedBranch?.name || 'All Branches'})
                 </h3>
               </div>
-              <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black ${
-                ledgerData?.summary?.isTallied
+              <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black ${ledgerData?.summary?.isTallied
                   ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                   : 'bg-amber-100 text-amber-900 border border-amber-300'
-              }`}>
+                }`}>
                 {ledgerData?.summary?.isTallied ? (
                   <>
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
@@ -549,28 +643,20 @@ export const Cashbook: React.FC = () => {
                   {/* Individual Inflow Entries */}
                   {ledgerData?.credits?.length > 0 ? (
                     ledgerData.credits.map((cr: any, idx: number) => {
-                      const target = getTargetUrlForEntry(cr, selectedDate);
                       return (
-                        <div key={idx} className="group flex items-center justify-between p-2.5 rounded-xl bg-white border border-[#ece3d4] hover:bg-[#faf6ee] hover:border-amber-300 transition">
+                        <div key={idx} className="group flex items-center justify-between p-2.5 rounded-xl bg-white dark:bg-[#1a120b] border border-[#ece3d4] dark:border-[#442a1b] hover:bg-[#faf6ee] dark:hover:bg-[#251b14] transition">
                           <div className="flex-1 pr-3">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-bold text-stone-900 block uppercase">{cr.particulars}</span>
-                              {target && (
-                                <a
-                                  href={target.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title={target.tooltip}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-900 border border-emerald-200 transition"
-                                >
-                                  <span>{target.label}</span>
-                                  <ArrowUpRight className="w-3 h-3" />
-                                </a>
+                              <span className="font-bold text-stone-900 dark:text-stone-100 block uppercase">{cr.particulars}</span>
+                              {cr.vNo && (
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold">
+                                  #{cr.vNo}
+                                </span>
                               )}
                             </div>
-                            <span className="text-[10px] text-stone-500 font-medium">{cr.details || cr.category}</span>
+                            <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">{cr.details || cr.category}</span>
                           </div>
-                          <span className="font-black text-emerald-700 text-sm whitespace-nowrap">
+                          <span className="font-black text-emerald-700 dark:text-emerald-400 text-sm whitespace-nowrap">
                             ₹{cr.amount?.toLocaleString('en-IN')}
                           </span>
                         </div>
@@ -584,9 +670,9 @@ export const Cashbook: React.FC = () => {
                 </div>
 
                 {/* Subtotal Credits */}
-                <div className="flex items-center justify-between p-3 rounded-xl bg-[#f6f0e4] border border-[#ded3be] font-black text-xs text-amber-950 mt-4">
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[#f6f0e4] dark:bg-[#251b14] border border-[#ded3be] dark:border-[#442a1b] font-black text-xs text-amber-950 dark:text-amber-300 mt-4">
                   <span>TOTAL RECEIPTS SIDE (Opening + Inflows)</span>
-                  <span className="text-sm text-emerald-800">
+                  <span className="text-sm text-emerald-800 dark:text-emerald-400">
                     ₹{(ledgerData?.summary?.totalReceiptsSide || (ledgerData?.openingBalance + ledgerData?.summary?.totalCredits) || 0).toLocaleString('en-IN')}
                   </span>
                 </div>
@@ -594,40 +680,32 @@ export const Cashbook: React.FC = () => {
 
               {/* Payments / Debits (Outflows) */}
               <div className="p-4 space-y-3">
-                <div className="flex items-center justify-between border-b border-[#ece3d4] pb-2">
-                  <h4 className="text-xs font-black uppercase tracking-wider text-rose-900 flex items-center gap-1.5">
-                    <ArrowUpRight className="w-4 h-4 text-rose-600" />
+                <div className="flex items-center justify-between border-b border-[#ece3d4] dark:border-[#442a1b] pb-2">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-rose-900 dark:text-rose-400 flex items-center gap-1.5">
+                    <ArrowUpRight className="w-4 h-4 text-rose-600 dark:text-rose-400" />
                     <span>Payments / Debits (Outflows)</span>
                   </h4>
-                  <span className="text-xs font-bold text-stone-500">Amount (₹)</span>
+                  <span className="text-xs font-bold text-stone-500 dark:text-stone-400">Amount (₹)</span>
                 </div>
 
                 <div className="space-y-2 text-xs">
                   {/* Individual Outflow Entries */}
                   {ledgerData?.debits?.length > 0 ? (
                     ledgerData.debits.map((db: any, idx: number) => {
-                      const target = getTargetUrlForEntry(db, selectedDate);
                       return (
-                        <div key={idx} className="group flex items-center justify-between p-2.5 rounded-xl bg-white border border-[#ece3d4] hover:bg-[#faf6ee] hover:border-amber-300 transition">
+                        <div key={idx} className="group flex items-center justify-between p-2.5 rounded-xl bg-white dark:bg-[#1a120b] border border-[#ece3d4] dark:border-[#442a1b] hover:bg-[#faf6ee] dark:hover:bg-[#251b14] transition">
                           <div className="flex-1 pr-3">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-bold text-stone-900 block uppercase">{db.particulars}</span>
-                              {target && (
-                                <a
-                                  href={target.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title={target.tooltip}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 hover:text-rose-900 border border-rose-200 transition"
-                                >
-                                  <span>{target.label}</span>
-                                  <ArrowUpRight className="w-3 h-3" />
-                                </a>
+                              <span className="font-bold text-stone-900 dark:text-stone-100 block uppercase">{db.particulars}</span>
+                              {db.vNo && (
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border border-stone-200 dark:border-stone-700 font-bold">
+                                  #{db.vNo}
+                                </span>
                               )}
                             </div>
-                            <span className="text-[10px] text-stone-500 font-medium">{db.details || db.category}</span>
+                            <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">{db.details || db.category}</span>
                           </div>
-                          <span className="font-black text-rose-700 text-sm whitespace-nowrap">
+                          <span className="font-black text-rose-700 dark:text-rose-400 text-sm whitespace-nowrap">
                             ₹{db.amount?.toLocaleString('en-IN')}
                           </span>
                         </div>
@@ -652,14 +730,562 @@ export const Cashbook: React.FC = () => {
                 </div>
 
                 {/* Subtotal Debits */}
-                <div className="flex items-center justify-between p-3 rounded-xl bg-[#f6f0e4] border border-[#ded3be] font-black text-xs text-amber-950 mt-4">
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[#f6f0e4] dark:bg-[#251b14] border border-[#ded3be] dark:border-[#442a1b] font-black text-xs text-amber-950 dark:text-amber-300 mt-4">
                   <span>TOTAL PAYMENTS SIDE (Outflows + Closing)</span>
-                  <span className="text-sm text-stone-900">
+                  <span className="text-sm text-stone-900 dark:text-white">
                     ₹{(ledgerData?.summary?.totalPaymentsSide || (ledgerData?.summary?.totalDebits + ledgerData?.closingBalance) || 0).toLocaleString('en-IN')}
                   </span>
                 </div>
               </div>
             </div>
+          </div>
+
+          {/* ======================================================== */}
+          {/* SUPPORTING TRANSACTION REGISTERS & DETAILED TABLES       */}
+          {/* ======================================================== */}
+          <div className="space-y-4 pt-2">
+            {/* Registers Header & Filter Bar */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 bg-[#fbf7f0] dark:bg-[#201712] rounded-2xl border border-[#ded3be] dark:border-[#442a1b]">
+              <div>
+                <h3 className="text-sm font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-amber-700" />
+                  <span>Transaction Registers & Supporting Records</span>
+                </h3>
+                <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">
+                  Direct itemized ledger registers for {selectedDate} (No external navigation required)
+                </p>
+              </div>
+
+              {/* Sub-Tabs Switcher */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('ALL')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    detailTab === 'ALL'
+                      ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
+                      : 'bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] text-stone-700 dark:text-stone-300 hover:bg-[#faf6ee]'
+                  }`}
+                >
+                  All Records
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('COLLECTIONS')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                    detailTab === 'COLLECTIONS'
+                      ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
+                      : 'bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] text-stone-700 dark:text-stone-300 hover:bg-[#faf6ee]'
+                  }`}
+                >
+                  <Coins className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Collections ({ledgerData?.payments?.length || 0})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('DISBURSEMENTS')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                    detailTab === 'DISBURSEMENTS'
+                      ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
+                      : 'bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] text-stone-700 dark:text-stone-300 hover:bg-[#faf6ee]'
+                  }`}
+                >
+                  <HandCoins className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Disbursements ({ledgerData?.disbursements?.length || 0})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('EXPENSES')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                    detailTab === 'EXPENSES'
+                      ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
+                      : 'bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] text-stone-700 dark:text-stone-300 hover:bg-[#faf6ee]'
+                  }`}
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-rose-600" />
+                  <span>Expenses ({ledgerData?.expenses?.length || 0})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('TRANSFERS')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                    detailTab === 'TRANSFERS'
+                      ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
+                      : 'bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] text-stone-700 dark:text-stone-300 hover:bg-[#faf6ee]'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5 text-sky-600" />
+                  <span>Transfers ({ledgerData?.transfers?.length || 0})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailTab('PARTNER')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                    detailTab === 'PARTNER'
+                      ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
+                      : 'bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] text-stone-700 dark:text-stone-300 hover:bg-[#faf6ee]'
+                  }`}
+                >
+                  <HandCoins className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Partner Cash ({partnerTransactions.length})</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Register Search Filter */}
+            <div className="relative max-w-md">
+              <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={detailSearch}
+                onChange={(e) => setDetailSearch(e.target.value)}
+                placeholder="Search borrower, receipt #, group name, collector, or voucher..."
+                className="w-full pl-9 pr-8 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-xs font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-amber-600 shadow-2xs"
+              />
+              {detailSearch && (
+                <button
+                  type="button"
+                  onClick={() => setDetailSearch('')}
+                  className="absolute right-2.5 top-2.5 text-stone-400 hover:text-stone-700 cursor-pointer"
+                  title="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* 1. COLLECTIONS RECEIVED TABLE */}
+            {(detailTab === 'ALL' || detailTab === 'COLLECTIONS') && (() => {
+              const q = detailSearch.trim().toLowerCase();
+              const payments = (ledgerData?.payments || []).filter((p: any) => {
+                if (!q) return true;
+                const rNo = (p.receiptNumber || '').toLowerCase();
+                const bName = (p.customerId?.name || '').toLowerCase();
+                const bPhone = (p.customerId?.phone || '').toLowerCase();
+                const gName = (p.groupId?.name || '').toLowerCase();
+                const staff = (p.collectorId?.name || '').toLowerCase();
+                return rNo.includes(q) || bName.includes(q) || bPhone.includes(q) || gName.includes(q) || staff.includes(q);
+              });
+              const colSort = ledgerSorts.collections || null;
+              const sortedPayments = sortRowsByKey(payments, colSort, {
+                receiptNumber: (p: any) => p.receiptNumber || '',
+                customerName: (p: any) => p.customerId?.name || '',
+                groupName: (p: any) => p.groupId?.name || '',
+                collectorName: (p: any) => p.collectorId?.name || 'Staff',
+                paymentMethod: (p: any) => p.paymentMethod || '',
+                amount: (p: any) => Number(p.amount || 0)
+              });
+
+              return (
+                <div className="glass-card rounded-2xl overflow-hidden">
+                  <div className="p-4 bg-[#f6f0e4] dark:bg-[#251b14] border-b border-[#ded3be] dark:border-[#442a1b] flex items-center justify-between">
+                    <h4 className="text-xs font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                      <Coins className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                      <span>Collections Received ({payments.length})</span>
+                    </h4>
+                    <span className="text-xs font-black text-emerald-800 dark:text-emerald-400">
+                      Total: ₹{payments.reduce((s: number, p: any) => s + (p.amount || 0), 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#fbf7f0] dark:bg-[#1a120b] text-amber-950 dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#ded3be] dark:border-[#442a1b]">
+                        <tr>
+                          <SortableTh label="Receipt #" sortKey="receiptNumber" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
+                          <SortableTh label="Borrower / Contact" sortKey="customerName" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
+                          <SortableTh label="Group & Day" sortKey="groupName" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
+                          <SortableTh label="Collector" sortKey="collectorName" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
+                          <SortableTh label="Mode" sortKey="paymentMethod" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
+                          <SortableTh label="Amount (₹)" sortKey="amount" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} align="right" className="py-2.5" defaultDir="desc" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#ece3d4] dark:divide-[#442a1b]">
+                        {isLedgerLoading ? (
+                          <tr><td colSpan={6} className="text-center py-6 text-stone-400">Loading route collections...</td></tr>
+                        ) : sortedPayments.length > 0 ? (
+                          sortedPayments.map((p: any) => (
+                            <tr key={p._id} className="hover:bg-[#faf6ee] dark:hover:bg-[#251b14] transition">
+                              <td className="px-4 py-3 font-mono font-bold text-stone-800 dark:text-stone-200">{p.receiptNumber}</td>
+                              <td className="px-4 py-3">
+                                <span className="font-bold text-stone-900 dark:text-white block">{p.customerId?.name}</span>
+                                <span className="font-mono text-[11px] text-stone-500 dark:text-stone-400">{p.customerId?.phone || '-'}</span>
+                              </td>
+                              <td className="px-4 py-3">
+                                <span className="font-semibold text-stone-800 dark:text-stone-200 block">{p.groupId?.name}</span>
+                                <span className="text-[10px] font-bold uppercase text-amber-800 dark:text-amber-400">{p.groupId?.collectionDay}</span>
+                              </td>
+                              <td className="px-4 py-3 font-medium text-stone-700 dark:text-stone-300">{p.collectorId?.name || 'Staff'}</td>
+                              <td className="px-4 py-3">
+                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#f6f0e4] dark:bg-[#2c1c12] text-stone-800 dark:text-stone-200 border border-[#ded3be] dark:border-[#442a1b]">
+                                  {p.paymentMethod}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-right font-black text-emerald-700 dark:text-emerald-400 text-sm">
+                                ₹{p.amount?.toLocaleString('en-IN')}
+                              </td>
+                            </tr>
+                          ))
+                        ) : (
+                          <tr><td colSpan={6} className="text-center py-6 text-stone-400 font-medium">No collections found matching criteria.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 2. LOANS DISBURSED TABLE */}
+            {(detailTab === 'ALL' || detailTab === 'DISBURSEMENTS') && (() => {
+              const q = detailSearch.trim().toLowerCase();
+              const disbursements = (ledgerData?.disbursements || []).filter((d: any) => {
+                if (!q) return true;
+                const lNo = (d.loanNumber || '').toLowerCase();
+                const bName = (d.customerId?.name || '').toLowerCase();
+                const bPhone = (d.customerId?.phone || '').toLowerCase();
+                const gName = (d.groupId?.name || '').toLowerCase();
+                return lNo.includes(q) || bName.includes(q) || bPhone.includes(q) || gName.includes(q);
+              });
+              const disbSort = ledgerSorts.disbursements || null;
+              const sortedDisbursements = sortRowsByKey(disbursements, disbSort, {
+                loanNumber: (d: any) => d.loanNumber || '',
+                customerName: (d: any) => d.customerId?.name || '',
+                groupName: (d: any) => d.groupId?.name || '',
+                principal: (d: any) => Number(d.principal || 0),
+                docCharges: (d: any) => Number(d.docCharges || 0),
+                totalPayable: (d: any) => Number(d.totalPayable || 0),
+                status: (d: any) => d.status || ''
+              });
+
+              return (
+                <div className="glass-card rounded-2xl overflow-hidden">
+                  <div className="p-4 bg-[#f6f0e4] dark:bg-[#251b14] border-b border-[#ded3be] dark:border-[#442a1b] flex items-center justify-between">
+                    <h4 className="text-xs font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                      <HandCoins className="w-4 h-4 text-amber-800 dark:text-amber-400" />
+                      <span>Loans Disbursed ({disbursements.length})</span>
+                    </h4>
+                    <span className="text-xs font-black text-amber-950 dark:text-amber-300">
+                      Total Principal: ₹{disbursements.reduce((s: number, d: any) => s + (d.principal || 0), 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#fbf7f0] dark:bg-[#1a120b] text-amber-950 dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#ded3be] dark:border-[#442a1b]">
+                        <tr>
+                          <SortableTh label="Account #" sortKey="loanNumber" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" />
+                          <SortableTh label="Borrower / Phone" sortKey="customerName" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" />
+                          <SortableTh label="Group Name" sortKey="groupName" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" />
+                          <SortableTh label="Principal (₹)" sortKey="principal" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" defaultDir="desc" />
+                          <SortableTh label="Doc Charges (₹)" sortKey="docCharges" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" defaultDir="desc" />
+                          <SortableTh label="Payable (₹)" sortKey="totalPayable" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" defaultDir="desc" />
+                          <SortableTh label="Status" sortKey="status" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} align="right" className="py-2.5" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#ece3d4] dark:divide-[#442a1b]">
+                        {isLedgerLoading ? (
+                          <tr><td colSpan={7} className="text-center py-6 text-stone-400">Loading disbursements...</td></tr>
+                        ) : sortedDisbursements.length > 0 ? (
+                          sortedDisbursements.map((d: any) => (
+                            <tr key={d._id} className="hover:bg-[#faf6ee] dark:hover:bg-[#251b14] transition font-medium">
+                              <td className="px-4 py-3 font-mono font-bold text-stone-800 dark:text-stone-200">{d.loanNumber}</td>
+                              <td className="px-4 py-3">
+                                <span className="font-bold text-stone-900 dark:text-white block">{d.customerId?.name}</span>
+                                <span className="font-mono text-[11px] text-stone-500 dark:text-stone-400">{d.customerId?.phone || '-'}</span>
+                              </td>
+                              <td className="px-4 py-3 font-semibold text-amber-950 dark:text-amber-300">{d.groupId?.name || '-'}</td>
+                              <td className="px-4 py-3 font-black text-stone-900 dark:text-white">₹{d.principal?.toLocaleString('en-IN')}</td>
+                              <td className="px-4 py-3 font-bold text-amber-800 dark:text-amber-400">₹{d.docCharges?.toLocaleString('en-IN')}</td>
+                              <td className="px-4 py-3 font-bold text-stone-700 dark:text-stone-300">₹{d.totalPayable?.toLocaleString('en-IN')}</td>
+                              <td className="px-4 py-3 text-right">
+                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                  {d.status}
+                                </span>
+                              </td>
+                            </tr>
+                          ))
+                        ) : (
+                          <tr><td colSpan={7} className="text-center py-6 text-stone-400 font-medium">No loans disbursed on this date.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 3. OPERATING EXPENSES & VOUCHERS TABLE */}
+            {(detailTab === 'ALL' || detailTab === 'EXPENSES') && (() => {
+              const q = detailSearch.trim().toLowerCase();
+              const expenses = (ledgerData?.expenses || []).filter((e: any) => {
+                if (!q) return true;
+                const vNo = (e.voucherNumber || e.billRef || '').toLowerCase();
+                const cat = (e.category || '').toLowerCase();
+                const desc = (e.description || '').toLowerCase();
+                const staff = (e.staffName || '').toLowerCase();
+                return vNo.includes(q) || cat.includes(q) || desc.includes(q) || staff.includes(q);
+              });
+              const expSort = ledgerSorts.expenses || null;
+              const sortedExpenses = sortRowsByKey(expenses, expSort, {
+                voucherNumber: (e: any) => e.voucherNumber || e.billRef || '',
+                category: (e: any) => e.category || '',
+                description: (e: any) => e.description || '',
+                staffName: (e: any) => e.staffName || '',
+                paymentMethod: (e: any) => e.paymentMethod || '',
+                amount: (e: any) => Number(e.amount || 0)
+              });
+
+              return (
+                <div className="glass-card rounded-2xl overflow-hidden">
+                  <div className="p-4 bg-[#f6f0e4] dark:bg-[#251b14] border-b border-[#ded3be] dark:border-[#442a1b] flex items-center justify-between">
+                    <h4 className="text-xs font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                      <FileSpreadsheet className="w-4 h-4 text-rose-700 dark:text-rose-400" />
+                      <span>Operational Expenses & Vouchers ({expenses.length})</span>
+                    </h4>
+                    <span className="text-xs font-black text-rose-800 dark:text-rose-400">
+                      Total Expenses: ₹{expenses.reduce((s: number, e: any) => s + (e.amount || 0), 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#fbf7f0] dark:bg-[#1a120b] text-amber-950 dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#ded3be] dark:border-[#442a1b]">
+                        <tr>
+                          <SortableTh label="Voucher / Ref #" sortKey="voucherNumber" sortState={expSort} onSort={(k, d) => toggleLedgerSort('expenses', k, d)} className="py-2.5" />
+                          <SortableTh label="Category" sortKey="category" sortState={expSort} onSort={(k, d) => toggleLedgerSort('expenses', k, d)} className="py-2.5" />
+                          <SortableTh label="Description" sortKey="description" sortState={expSort} onSort={(k, d) => toggleLedgerSort('expenses', k, d)} className="py-2.5" />
+                          <SortableTh label="Claimed / Staff" sortKey="staffName" sortState={expSort} onSort={(k, d) => toggleLedgerSort('expenses', k, d)} className="py-2.5" />
+                          <SortableTh label="Mode" sortKey="paymentMethod" sortState={expSort} onSort={(k, d) => toggleLedgerSort('expenses', k, d)} className="py-2.5" />
+                          <SortableTh label="Amount (₹)" sortKey="amount" sortState={expSort} onSort={(k, d) => toggleLedgerSort('expenses', k, d)} align="right" className="py-2.5" defaultDir="desc" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#ece3d4] dark:divide-[#442a1b]">
+                        {isLedgerLoading ? (
+                          <tr><td colSpan={6} className="text-center py-6 text-stone-400">Loading expenses...</td></tr>
+                        ) : sortedExpenses.length > 0 ? (
+                          sortedExpenses.map((e: any) => (
+                            <tr key={e._id} className="hover:bg-[#faf6ee] dark:hover:bg-[#251b14] transition font-medium">
+                              <td className="px-4 py-3 font-mono font-bold text-stone-800 dark:text-stone-200">{e.voucherNumber || e.billRef || '-'}</td>
+                              <td className="px-4 py-3">
+                                <span className="font-bold text-stone-900 dark:text-stone-100 block">{e.category}</span>
+                              </td>
+                              <td className="px-4 py-3 text-stone-600 dark:text-stone-300">{e.description || '-'}</td>
+                              <td className="px-4 py-3 font-semibold text-stone-700 dark:text-stone-300">{e.staffName || '-'}</td>
+                              <td className="px-4 py-3">
+                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#f6f0e4] dark:bg-[#2c1c12] text-stone-800 dark:text-stone-200 border border-[#ded3be] dark:border-[#442a1b]">
+                                  {e.paymentMethod}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-right font-black text-rose-700 dark:text-rose-400 text-sm">
+                                ₹{e.amount?.toLocaleString('en-IN')}
+                              </td>
+                            </tr>
+                          ))
+                        ) : (
+                          <tr><td colSpan={6} className="text-center py-6 text-stone-400 font-medium">No operating expenses recorded on this date.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 4. BRANCH TRANSFERS TABLE */}
+            {(detailTab === 'ALL' || detailTab === 'TRANSFERS') && (() => {
+              const q = detailSearch.trim().toLowerCase();
+              const transfers = (ledgerData?.transfers || []).filter((t: any) => {
+                if (!q) return true;
+                const ref = (t.transferNumber || '').toLowerCase();
+                const send = (t.sendingBranch || '').toLowerCase();
+                const recv = (t.receivingBranch || '').toLowerCase();
+                const purp = (t.purpose || '').toLowerCase();
+                const rem = (t.remarks || '').toLowerCase();
+                return ref.includes(q) || send.includes(q) || recv.includes(q) || purp.includes(q) || rem.includes(q);
+              });
+              const trfSort = ledgerSorts.transfers || null;
+              const sortedTransfers = sortRowsByKey(transfers, trfSort, {
+                transferNumber: (t: any) => t.transferNumber || '',
+                transferDate: (t: any) => t.transferDate || '',
+                direction: (t: any) => t.direction || '',
+                status: (t: any) => t.status || '',
+                sendingBranch: (t: any) => t.sendingBranch || '',
+                receivingBranch: (t: any) => t.receivingBranch || '',
+                accountType: (t: any) => t.accountType || '',
+                amount: (t: any) => Number(t.amount || 0),
+                remarks: (t: any) => t.remarks || t.purpose || ''
+              });
+
+              return (
+                <div className="glass-card rounded-2xl overflow-hidden">
+                  <div className="p-4 bg-[#f6f0e4] dark:bg-[#251b14] border-b border-[#ded3be] dark:border-[#442a1b] flex items-center justify-between">
+                    <h4 className="text-xs font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                      <Layers className="w-4 h-4 text-sky-800 dark:text-sky-400" />
+                      <span>Branch Transfers ({transfers.length})</span>
+                    </h4>
+                    <span className="text-xs font-black text-stone-700 dark:text-stone-300">
+                      Total Volume: ₹{transfers.reduce((s: number, t: any) => s + (t.amount || 0), 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#fbf7f0] dark:bg-[#1a120b] text-amber-950 dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#ded3be] dark:border-[#442a1b]">
+                        <tr>
+                          <SortableTh label="Transfer Ref #" sortKey="transferNumber" sortState={trfSort} onSort={(k, d) => toggleLedgerSort('transfers', k, d)} className="py-2.5" />
+                          <SortableTh label="Transfer Date" sortKey="transferDate" sortState={trfSort} onSort={(k, d) => toggleLedgerSort('transfers', k, d)} className="py-2.5" defaultDir="desc" />
+                          <SortableTh label="Direction" sortKey="direction" sortState={trfSort} onSort={(k, d) => toggleLedgerSort('transfers', k, d)} className="py-2.5" />
+                          <SortableTh label="Status" sortKey="status" sortState={trfSort} onSort={(k, d) => toggleLedgerSort('transfers', k, d)} className="py-2.5" />
+                          <SortableTh label="Sending Branch" sortKey="sendingBranch" sortState={trfSort} onSort={(k, d) => toggleLedgerSort('transfers', k, d)} className="py-2.5" />
+                          <SortableTh label="Receiving Branch" sortKey="receivingBranch" sortState={trfSort} onSort={(k, d) => toggleLedgerSort('transfers', k, d)} className="py-2.5" />
+                          <SortableTh label="Account" sortKey="accountType" sortState={trfSort} onSort={(k, d) => toggleLedgerSort('transfers', k, d)} className="py-2.5" />
+                          <SortableTh label="Transfer Amount (₹)" sortKey="amount" sortState={trfSort} onSort={(k, d) => toggleLedgerSort('transfers', k, d)} align="right" className="py-2.5" defaultDir="desc" />
+                          <SortableTh label="Purpose & Ledger Remarks" sortKey="remarks" sortState={trfSort} onSort={(k, d) => toggleLedgerSort('transfers', k, d)} className="py-2.5" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#ece3d4] dark:divide-[#442a1b]">
+                        {sortedTransfers.length > 0 ? (
+                          sortedTransfers.map((t: any) => (
+                            <tr key={t.id || t.transferNumber} className="hover:bg-[#faf6ee] dark:hover:bg-[#251b14] transition font-medium">
+                              <td className="px-4 py-3 font-mono font-bold text-sky-900 dark:text-sky-300">
+                                {t.transferNumber}
+                              </td>
+                              <td className="px-4 py-3 font-mono text-stone-600 dark:text-stone-400">
+                                {t.transferDate}
+                              </td>
+                              <td className="px-4 py-3">
+                                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase border ${
+                                  !t.isOutgoing
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                                    : 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-800'
+                                }`}>
+                                  {t.direction}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3">
+                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-stone-100 dark:bg-stone-800 text-stone-800 dark:text-stone-200 border border-stone-300 dark:border-stone-700">
+                                  {t.status}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 font-semibold text-stone-900 dark:text-stone-100">
+                                {t.sendingBranch}
+                              </td>
+                              <td className="px-4 py-3 font-semibold text-stone-900 dark:text-stone-100">
+                                {t.receivingBranch}
+                              </td>
+                              <td className="px-4 py-3">
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                                  {t.accountType}
+                                </span>
+                              </td>
+                              <td className={`px-4 py-3 text-right font-black text-sm whitespace-nowrap ${
+                                !t.isOutgoing ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
+                              }`}>
+                                {!t.isOutgoing ? '+' : '-'}₹{t.amount?.toLocaleString('en-IN')}
+                              </td>
+                              <td className="px-4 py-3 text-stone-700 dark:text-stone-300 min-w-[200px] whitespace-normal break-words" title={t.remarks || t.purpose}>
+                                {t.remarks || t.purpose || '-'}
+                              </td>
+                            </tr>
+                          ))
+                        ) : (
+                          <tr><td colSpan={9} className="text-center py-6 text-stone-400 font-medium">No branch transfers recorded on this date.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 5. PARTNER CASH FLOW & CAPITAL ADJUSTMENTS TABLE */}
+            {(detailTab === 'ALL' || detailTab === 'PARTNER') && (() => {
+              const q = detailSearch.trim().toLowerCase();
+              const items = partnerTransactions.filter((p: any) => {
+                if (!q) return true;
+                const v = (p.vNo || '').toLowerCase();
+                const name = (p.partnerName || '').toLowerCase();
+                const cat = (p.category || '').toLowerCase();
+                const part = (p.particulars || '').toLowerCase();
+                const det = (p.details || '').toLowerCase();
+                return v.includes(q) || name.includes(q) || cat.includes(q) || part.includes(q) || det.includes(q);
+              });
+              const partSort = ledgerSorts.partner || null;
+              const sortedItems = sortRowsByKey(items, partSort, {
+                vNo: (t: any) => t.vNo || '',
+                partnerName: (t: any) => t.partnerName || '',
+                type: (t: any) => t.type || '',
+                category: (t: any) => t.category || '',
+                branch: () => ledgerData?.branchName || 'Branch Safe',
+                details: (t: any) => t.details?.replace(/\[Partner:\s*[^\]]+\]\s*/, '') || t.particulars || '',
+                amount: (t: any) => Number(t.amount || 0)
+              });
+
+              return (
+                <div className="glass-card rounded-2xl overflow-hidden">
+                  <div className="p-4 bg-[#f6f0e4] dark:bg-[#251b14] border-b border-[#ded3be] dark:border-[#442a1b] flex items-center justify-between">
+                    <h4 className="text-xs font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                      <HandCoins className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                      <span>Partner Cash Flow & Capital Adjustments ({items.length})</span>
+                    </h4>
+                    <span className="text-xs font-black text-stone-700 dark:text-stone-300">
+                      Common Firm Capital & Drawings
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#fbf7f0] dark:bg-[#1a120b] text-amber-950 dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#ded3be] dark:border-[#442a1b]">
+                        <tr>
+                          <SortableTh label="PTS / PTR #" sortKey="vNo" sortState={partSort} onSort={(k, d) => toggleLedgerSort('partner', k, d)} className="py-2.5" />
+                          <SortableTh label="Partner / Owner Name" sortKey="partnerName" sortState={partSort} onSort={(k, d) => toggleLedgerSort('partner', k, d)} className="py-2.5" />
+                          <SortableTh label="Type / Flow" sortKey="type" sortState={partSort} onSort={(k, d) => toggleLedgerSort('partner', k, d)} className="py-2.5" />
+                          <SortableTh label="Arrangement / Reason" sortKey="category" sortState={partSort} onSort={(k, d) => toggleLedgerSort('partner', k, d)} className="py-2.5" />
+                          <SortableTh label="Branch Vault" sortKey="branch" sortState={partSort} onSort={(k, d) => toggleLedgerSort('partner', k, d)} className="py-2.5" />
+                          <SortableTh label="Notes / Purpose" sortKey="details" sortState={partSort} onSort={(k, d) => toggleLedgerSort('partner', k, d)} className="py-2.5" />
+                          <SortableTh label="Cash Amount (₹)" sortKey="amount" sortState={partSort} onSort={(k, d) => toggleLedgerSort('partner', k, d)} align="right" className="py-2.5" defaultDir="desc" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#ece3d4] dark:divide-[#442a1b]">
+                        {sortedItems.length > 0 ? (
+                          sortedItems.map((t: any) => (
+                            <tr key={t.id} className="hover:bg-[#faf6ee] dark:hover:bg-[#251b14] transition font-medium">
+                              <td className="px-4 py-3 font-mono font-bold text-amber-900 dark:text-amber-400">
+                                {t.vNo || '-'}
+                              </td>
+                              <td className="px-4 py-3 font-bold text-stone-900 dark:text-stone-100">
+                                {t.partnerName}
+                              </td>
+                              <td className="px-4 py-3">
+                                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase border ${
+                                  t.type === 'CREDIT'
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                                    : 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-800'
+                                }`}>
+                                  {t.type === 'CREDIT' ? '+ ADD CASH' : '- WITHDRAW CASH'}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-stone-800 dark:text-stone-200 font-semibold">
+                                {t.category}
+                              </td>
+                              <td className="px-4 py-3 font-mono text-stone-600 dark:text-stone-400">
+                                {ledgerData?.branchName || 'Branch Safe'}
+                              </td>
+                              <td className="px-4 py-3 text-stone-600 dark:text-stone-400">
+                                {t.details?.replace(/\[Partner:\s*[^\]]+\]\s*/, '') || t.particulars || '-'}
+                              </td>
+                              <td className={`px-4 py-3 text-right font-black text-sm whitespace-nowrap ${
+                                t.type === 'CREDIT' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
+                              }`}>
+                                {t.type === 'CREDIT' ? '+' : '-'}₹{t.amount?.toLocaleString('en-IN')}
+                              </td>
+                            </tr>
+                          ))
+                        ) : (
+                          <tr><td colSpan={7} className="text-center py-6 text-stone-400 font-medium">No partner transactions recorded on this date.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -671,7 +1297,7 @@ export const Cashbook: React.FC = () => {
         <div className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Left 2 Cols: Interactive Denomination Entry Table */}
-            <div className="lg:col-span-2 bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
+            <div className="lg:col-span-2 glass-card rounded-2xl overflow-hidden">
               <div className="p-4 bg-[#f6f0e4] border-b border-[#ded3be] flex items-center justify-between">
                 <div>
                   <h3 className="text-sm font-black text-stone-900 flex items-center gap-2">
@@ -682,15 +1308,17 @@ export const Cashbook: React.FC = () => {
                     Count notes and coins in the physical vault and tally with the system ledger balance
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleSaveDenominations}
-                  disabled={saveDenomMutation.isPending}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#251b14] text-amber-300 font-bold rounded-xl text-xs hover:bg-[#322319] transition cursor-pointer shadow-xs disabled:opacity-50"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{saveDenomMutation.isPending ? 'Saving...' : 'Save Tally'}</span>
-                </button>
+                {!isReadOnlyBranch && (
+                  <button
+                    type="button"
+                    onClick={handleSaveDenominations}
+                    disabled={saveDenomMutation.isPending}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#251b14] text-amber-300 font-bold rounded-xl text-xs hover:bg-[#322319] transition cursor-pointer shadow-xs disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{saveDenomMutation.isPending ? 'Saving...' : 'Save Tally'}</span>
+                  </button>
+                )}
               </div>
 
               <div className="p-5 space-y-4">
@@ -710,13 +1338,14 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
+                          disabled={isReadOnlyBranch}
                           value={denomForm.notes500 === 0 ? '' : denomForm.notes500}
                           placeholder="0"
                           onChange={(e) => {
                             const v = e.target.value;
                             setDenomForm(prev => ({ ...prev, notes500: v === '' ? 0 : (parseInt(v, 10) || 0) }));
                           }}
-                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs"
+                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs disabled:bg-stone-100 disabled:text-stone-500"
                         />
                       </td>
                       <td className="px-4 py-3 text-right font-black text-stone-900">
@@ -731,13 +1360,14 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
+                          disabled={isReadOnlyBranch}
                           value={denomForm.notes200 === 0 ? '' : denomForm.notes200}
                           placeholder="0"
                           onChange={(e) => {
                             const v = e.target.value;
                             setDenomForm(prev => ({ ...prev, notes200: v === '' ? 0 : (parseInt(v, 10) || 0) }));
                           }}
-                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs"
+                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs disabled:bg-stone-100 disabled:text-stone-500"
                         />
                       </td>
                       <td className="px-4 py-3 text-right font-black text-stone-900">
@@ -752,13 +1382,14 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
+                          disabled={isReadOnlyBranch}
                           value={denomForm.notes100 === 0 ? '' : denomForm.notes100}
                           placeholder="0"
                           onChange={(e) => {
                             const v = e.target.value;
                             setDenomForm(prev => ({ ...prev, notes100: v === '' ? 0 : (parseInt(v, 10) || 0) }));
                           }}
-                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs"
+                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs disabled:bg-stone-100 disabled:text-stone-500"
                         />
                       </td>
                       <td className="px-4 py-3 text-right font-black text-stone-900">
@@ -773,13 +1404,14 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
+                          disabled={isReadOnlyBranch}
                           value={denomForm.notes50 === 0 ? '' : denomForm.notes50}
                           placeholder="0"
                           onChange={(e) => {
                             const v = e.target.value;
                             setDenomForm(prev => ({ ...prev, notes50: v === '' ? 0 : (parseInt(v, 10) || 0) }));
                           }}
-                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs"
+                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs disabled:bg-stone-100 disabled:text-stone-500"
                         />
                       </td>
                       <td className="px-4 py-3 text-right font-black text-stone-900">
@@ -794,13 +1426,14 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
+                          disabled={isReadOnlyBranch}
                           value={denomForm.notes20 === 0 ? '' : denomForm.notes20}
                           placeholder="0"
                           onChange={(e) => {
                             const v = e.target.value;
                             setDenomForm(prev => ({ ...prev, notes20: v === '' ? 0 : (parseInt(v, 10) || 0) }));
                           }}
-                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs"
+                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs disabled:bg-stone-100 disabled:text-stone-500"
                         />
                       </td>
                       <td className="px-4 py-3 text-right font-black text-stone-900">
@@ -815,13 +1448,14 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
+                          disabled={isReadOnlyBranch}
                           value={denomForm.notes10 === 0 ? '' : denomForm.notes10}
                           placeholder="0"
                           onChange={(e) => {
                             const v = e.target.value;
                             setDenomForm(prev => ({ ...prev, notes10: v === '' ? 0 : (parseInt(v, 10) || 0) }));
                           }}
-                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs"
+                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs disabled:bg-stone-100 disabled:text-stone-500"
                         />
                       </td>
                       <td className="px-4 py-3 text-right font-black text-stone-900">
@@ -836,13 +1470,14 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
+                          disabled={isReadOnlyBranch}
                           value={denomForm.coins === 0 ? '' : denomForm.coins}
                           placeholder="0"
                           onChange={(e) => {
                             const v = e.target.value;
                             setDenomForm(prev => ({ ...prev, coins: v === '' ? 0 : (parseInt(v, 10) || 0) }));
                           }}
-                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs"
+                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs disabled:bg-stone-100 disabled:text-stone-500"
                         />
                       </td>
                       <td className="px-4 py-3 text-right font-black text-stone-900">
@@ -865,13 +1500,14 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
+                          disabled={isReadOnlyBranch}
                           value={denomForm.sbAcc === 0 ? '' : denomForm.sbAcc}
                           placeholder="0"
                           onChange={(e) => {
                             const v = e.target.value;
                             setDenomForm(prev => ({ ...prev, sbAcc: v === '' ? 0 : (parseFloat(v) || 0) }));
                           }}
-                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs"
+                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs disabled:bg-stone-100 disabled:text-stone-500"
                         />
                       </td>
                       <td className="px-4 py-3 text-right font-black text-blue-900">
@@ -886,13 +1522,14 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
+                          disabled={isReadOnlyBranch}
                           value={denomForm.caAcc === 0 ? '' : denomForm.caAcc}
                           placeholder="0"
                           onChange={(e) => {
                             const v = e.target.value;
                             setDenomForm(prev => ({ ...prev, caAcc: v === '' ? 0 : (parseFloat(v) || 0) }));
                           }}
-                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs"
+                          className="w-24 px-2.5 py-1 text-center font-bold text-stone-900 bg-white border border-[#ded3be] rounded-lg focus:outline-none focus:border-amber-600 shadow-2xs disabled:bg-stone-100 disabled:text-stone-500"
                         />
                       </td>
                       <td className="px-4 py-3 text-right font-black text-blue-900">
@@ -906,67 +1543,99 @@ export const Cashbook: React.FC = () => {
 
             {/* Right 1 Col: Live Tally & Verification Card */}
             <div className="space-y-4">
-              <div className="bg-[#fffdfa] p-5 rounded-2xl border border-[#ded3be] shadow-xs space-y-4">
+              <div className="glass-card p-5 rounded-2xl space-y-4">
                 <h3 className="text-sm font-black text-stone-900">Tally Verification</h3>
 
                 <div className="space-y-2.5 text-xs">
                   <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#fcf9f2] border border-[#ece3d4]">
                     <span className="font-semibold text-stone-600">Physical Vault Cash</span>
-                    <strong className="font-black text-stone-900">₹{physicalCashCounted.toLocaleString('en-IN')}</strong>
+                    {isDenomLoading ? (
+                      <span className="h-4 w-20 glass-skeleton rounded inline-block" />
+                    ) : (
+                      <strong className="font-black text-stone-900">₹{physicalCashCounted.toLocaleString('en-IN')}</strong>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#fcf9f2] border border-[#ece3d4]">
                     <span className="font-semibold text-stone-600">Bank Accounts (SB + CA)</span>
-                    <strong className="font-black text-blue-900">₹{(denomForm.sbAcc + denomForm.caAcc).toLocaleString('en-IN')}</strong>
+                    {isDenomLoading ? (
+                      <span className="h-4 w-20 glass-skeleton rounded inline-block" />
+                    ) : (
+                      <strong className="font-black text-blue-900">₹{(denomForm.sbAcc + denomForm.caAcc).toLocaleString('en-IN')}</strong>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#f6f0e4] border border-[#ded3be]">
                     <span className="font-bold text-stone-900">Total Counted Cash & Accounts</span>
-                    <strong className="font-black text-stone-900 text-sm">₹{totalVaultCounted.toLocaleString('en-IN')}</strong>
+                    {isDenomLoading ? (
+                      <span className="h-5 w-24 glass-skeleton rounded inline-block" />
+                    ) : (
+                      <strong className="font-black text-stone-900 text-sm">₹{totalVaultCounted.toLocaleString('en-IN')}</strong>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#f6f0e4] border border-[#ded3be]">
                     <span className="font-bold text-amber-950">System Ledger Cash Balance</span>
-                    <strong className="font-black text-amber-950 text-sm">₹{currentSystemCash.toLocaleString('en-IN')}</strong>
+                    {(isDenomLoading || isLedgerLoading) ? (
+                      <span className="h-5 w-24 glass-skeleton rounded inline-block" />
+                    ) : (
+                      <strong className="font-black text-amber-950 text-sm">₹{currentSystemCash.toLocaleString('en-IN')}</strong>
+                    )}
                   </div>
                 </div>
 
                 {/* Tally Status Banner */}
-                <div className={`p-4 rounded-xl border text-center space-y-1 ${
-                  isTallied 
-                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900' 
-                    : 'bg-rose-50 border-rose-300 text-rose-900'
-                }`}>
-                  <div className="flex items-center justify-center gap-1.5 font-black text-sm">
-                    {isTallied ? (
-                      <>
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                        <span>TALLIED (0 Variance)</span>
-                      </>
-                    ) : (
-                      <>
-                        <AlertTriangle className="w-4 h-4 text-rose-600" />
-                        <span>VARIANCE: ₹{Math.abs(variance).toLocaleString('en-IN')}</span>
-                      </>
-                    )}
+                {(isDenomLoading || isLedgerLoading) ? (
+                  <div className="p-4 rounded-xl glass-skeleton text-center space-y-2">
+                    <div className="h-4 w-32 bg-stone-200/80 rounded mx-auto" />
+                    <div className="h-3 w-48 bg-stone-200/60 rounded mx-auto" />
                   </div>
-                  <p className="text-[11px] font-medium opacity-90">
-                    {isTallied 
-                      ? 'Counted cash and bank accounts perfectly match the canonical ledger balance.'
-                      : variance > 0 
-                        ? `Counted physical cash is ₹${variance.toLocaleString('en-IN')} higher than system balance.`
-                        : `Counted physical cash is ₹${Math.abs(variance).toLocaleString('en-IN')} lower than system balance.`}
-                  </p>
-                </div>
+                ) : (
+                  <div className={`p-4 rounded-xl border text-center space-y-1 ${isTallied
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                      : 'bg-rose-50 border-rose-300 text-rose-900'
+                    }`}>
+                    <div className="flex items-center justify-center gap-1.5 font-black text-sm">
+                      {isTallied ? (
+                        <>
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          <span>TALLIED (0 Variance)</span>
+                        </>
+                      ) : (
+                        <>
+                          <AlertTriangle className="w-4 h-4 text-rose-600" />
+                          <span>VARIANCE: ₹{Math.abs(variance).toLocaleString('en-IN')}</span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-[11px] font-medium opacity-90">
+                      {isTallied
+                        ? 'Counted cash and bank accounts perfectly match the canonical ledger balance.'
+                        : variance > 0
+                          ? `Counted physical cash is ₹${variance.toLocaleString('en-IN')} higher than system balance.`
+                          : `Counted physical cash is ₹${Math.abs(variance).toLocaleString('en-IN')} lower than system balance.`}
+                    </p>
+                  </div>
+                )}
 
-                <button
-                  type="button"
-                  onClick={handleSaveDenominations}
-                  disabled={saveDenomMutation.isPending}
-                  className="w-full py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-black shadow-md shadow-amber-900/20 transition cursor-pointer disabled:opacity-50"
-                >
-                  {saveDenomMutation.isPending ? 'Saving...' : 'Save & Certify Daily Denomination'}
-                </button>
+                {isReadOnlyBranch ? (
+                  <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-bold text-center">
+                    🔒 Read-Only Inspection: Denomination certification is locked outside your assigned branch.
+                  </div>
+                ) : !selectedBranchId ? (
+                  <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-bold text-center">
+                    Select a specific branch (Pollachi or Madathukulam) above to save & certify denominations.
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSaveDenominations}
+                    disabled={saveDenomMutation.isPending}
+                    className="w-full py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-black shadow-md shadow-amber-900/20 transition cursor-pointer disabled:opacity-50"
+                  >
+                    {saveDenomMutation.isPending ? 'Saving...' : 'Save & Certify Daily Denomination'}
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -975,121 +1644,215 @@ export const Cashbook: React.FC = () => {
 
 
 
-      {/* Manual Entry Modal */}
+      {/* Partner Cash Flow / Capital Adjustment Modal */}
       {isEntryModalOpen && (
         <div className="fixed inset-0 bg-stone-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-[#fffdfa] rounded-3xl max-w-md w-full p-6 shadow-2xl border border-[#ded3be] space-y-5 animate-in fade-in duration-200">
-            <div className="flex items-center justify-between border-b border-[#ece3d4] pb-3">
-              <h3 className="text-lg font-black text-stone-900">Record Journal Entry</h3>
+          <div className="bg-[#fffdfa] dark:bg-[#1f1712] rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#ded3be] dark:border-[#442a1b] space-y-5 animate-in fade-in duration-200">
+            <div className="flex items-center justify-between border-b border-[#ece3d4] dark:border-[#442a1b] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400">
+                  <HandCoins className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-stone-900 dark:text-stone-100">
+                    Partner Cash Flow & Capital Adjustment
+                  </h3>
+                  <p className="text-[11px] text-stone-500 dark:text-stone-400 font-medium">
+                    Directly introduce or withdraw cash from branch vault balance
+                  </p>
+                </div>
+              </div>
               <button
+                type="button"
                 onClick={() => setIsEntryModalOpen(false)}
-                className="text-stone-400 hover:text-stone-700 transition cursor-pointer"
+                className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleEntrySubmit} className="space-y-4">
+            <form onSubmit={handleEntrySubmit} className="space-y-4 text-xs">
+              {/* Type Switcher */}
               <div>
-                <label className="block text-xs font-bold text-stone-700 uppercase tracking-wider mb-1">
-                  Transaction Type *
+                <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300 uppercase tracking-wider mb-1.5">
+                  Action Type *
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setFormData({ ...formData, type: 'CREDIT' })}
-                    className={`py-2 rounded-xl text-xs font-black transition cursor-pointer ${
-                      formData.type === 'CREDIT'
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'bg-[#f6f0e4] text-stone-700 border border-[#ded3be]'
+                    onClick={() => setPartnerFormData(prev => ({
+                      ...prev,
+                      type: 'CREDIT',
+                      reasonPreset: 'PARTNER CAPITAL CONTRIBUTION'
+                    }))}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                      partnerFormData.type === 'CREDIT'
+                        ? 'bg-emerald-600 text-white shadow-md shadow-emerald-900/20'
+                        : 'bg-[#f6f0e4] dark:bg-[#281b13] text-stone-700 dark:text-stone-300 border border-[#ded3be] dark:border-[#442a1b]'
                     }`}
                   >
-                    Credit (Receipt / Inflow)
+                    <ArrowDownRight className="w-4 h-4" />
+                    <span>ADD CASH (Inflow / Capital)</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setFormData({ ...formData, type: 'DEBIT' })}
-                    className={`py-2 rounded-xl text-xs font-black transition cursor-pointer ${
-                      formData.type === 'DEBIT'
-                        ? 'bg-rose-600 text-white shadow-xs'
-                        : 'bg-[#f6f0e4] text-stone-700 border border-[#ded3be]'
+                    onClick={() => setPartnerFormData(prev => ({
+                      ...prev,
+                      type: 'DEBIT',
+                      reasonPreset: 'PARTNER PERSONAL DRAWINGS'
+                    }))}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                      partnerFormData.type === 'DEBIT'
+                        ? 'bg-rose-600 text-white shadow-md shadow-rose-900/20'
+                        : 'bg-[#f6f0e4] dark:bg-[#281b13] text-stone-700 dark:text-stone-300 border border-[#ded3be] dark:border-[#442a1b]'
                     }`}
                   >
-                    Debit (Payment / Outflow)
+                    <ArrowUpRight className="w-4 h-4" />
+                    <span>WITHDRAW CASH (Outflow / Relieving)</span>
                   </button>
                 </div>
               </div>
 
+              {/* Partner Name */}
               <div>
-                <label className="block text-xs font-bold text-stone-700 uppercase tracking-wider mb-1">
-                  Category *
+                <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300 uppercase tracking-wider mb-1">
+                  Partner / Owner Name *
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. OFFICE EXPENSES, PETROL, RENT, POOJA"
-                  value={formData.category}
-                  onChange={(e) => setFormData({ ...formData, category: e.target.value.toUpperCase() })}
-                  className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-semibold text-stone-900 focus:outline-none focus:border-amber-600 shadow-2xs"
+                  placeholder="Enter partner name"
+                  value={partnerFormData.partnerName}
+                  onChange={(e) => setPartnerFormData({ ...partnerFormData, partnerName: e.target.value })}
+                  className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-600 shadow-2xs"
                 />
               </div>
 
+              {/* Purpose / Preset Category */}
               <div>
-                <label className="block text-xs font-bold text-stone-700 uppercase tracking-wider mb-1">
-                  Amount (₹) *
+                <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300 uppercase tracking-wider mb-1">
+                  Reason / Arrangement *
                 </label>
-                <input
-                  type="number"
-                  required
-                  min="1"
-                  step="any"
-                  placeholder="0"
-                  value={formData.amount}
-                  onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
-                  className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl text-sm font-black text-stone-900 focus:outline-none focus:border-amber-600 shadow-2xs"
-                />
+                <select
+                  value={partnerFormData.reasonPreset}
+                  onChange={(e) => setPartnerFormData({ ...partnerFormData, reasonPreset: e.target.value })}
+                  className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-600 shadow-2xs cursor-pointer"
+                >
+                  {partnerFormData.type === 'CREDIT' ? (
+                    <>
+                      <option value="PARTNER CAPITAL CONTRIBUTION">Partner Capital Contribution (Introducing Fresh Funds)</option>
+                      <option value="EMERGENCY DISBURSEMENT FUND">Emergency Disbursement Fund (Added to fund loans)</option>
+                      <option value="TEMPORARY CASH FLOAT">Temporary Cash Float / Deposit</option>
+                      <option value="OTHER">Other Inflow (Custom)</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="PARTNER PERSONAL DRAWINGS">Partner Personal Drawings (Taken for own personal use)</option>
+                      <option value="PARTNER RELIEVING / EXIT SETTLEMENT">Partner Relieving / Exit Settlement (Relieving as partner)</option>
+                      <option value="PROFIT SHARE / DIVIDEND DISTRIBUTION">Profit Share / Dividend Distribution</option>
+                      <option value="OTHER">Other Outflow (Custom)</option>
+                    </>
+                  )}
+                </select>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-stone-700 uppercase tracking-wider mb-1">
-                  Voucher / Reference No.
-                </label>
-                <input
-                  type="text"
-                  placeholder="Optional V.No"
-                  value={formData.vNo}
-                  onChange={(e) => setFormData({ ...formData, vNo: e.target.value })}
-                  className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-semibold text-stone-900 focus:outline-none focus:border-amber-600 shadow-2xs"
-                />
+              {partnerFormData.reasonPreset === 'OTHER' && (
+                <div>
+                  <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300 uppercase tracking-wider mb-1">
+                    Custom Purpose / Category *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Enter custom description..."
+                    value={partnerFormData.customCategory}
+                    onChange={(e) => setPartnerFormData({ ...partnerFormData, customCategory: e.target.value.toUpperCase() })}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-xs font-semibold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-600 shadow-2xs"
+                  />
+                </div>
+              )}
+
+              {/* Amount and Voucher Ref */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300 uppercase tracking-wider mb-1">
+                    Amount (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="1"
+                    step="any"
+                    placeholder="0"
+                    value={partnerFormData.amount}
+                    onChange={(e) => setPartnerFormData({ ...partnerFormData, amount: e.target.value })}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-sm font-black text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-600 shadow-2xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300 uppercase tracking-wider mb-1">
+                    Receipt / Voucher Ref (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. PTR-101"
+                    value={partnerFormData.vNo}
+                    onChange={(e) => setPartnerFormData({ ...partnerFormData, vNo: e.target.value })}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-xs font-semibold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-600 shadow-2xs"
+                  />
+                </div>
               </div>
 
+              {/* Remarks / Description */}
               <div>
-                <label className="block text-xs font-bold text-stone-700 uppercase tracking-wider mb-1">
+                <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300 uppercase tracking-wider mb-1">
                   Particulars / Description
                 </label>
                 <textarea
                   rows={2}
-                  placeholder="Purpose or notes..."
-                  value={formData.description}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                  className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-medium text-stone-900 focus:outline-none focus:border-amber-600 shadow-2xs"
+                  placeholder="Additional notes about partner transaction or settlement agreement..."
+                  value={partnerFormData.description}
+                  onChange={(e) => setPartnerFormData({ ...partnerFormData, description: e.target.value })}
+                  className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-xs font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-600 shadow-2xs"
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#ece3d4]">
+              {/* Impact Banner */}
+              <div className={`p-3 rounded-xl border text-[11px] font-medium flex items-center justify-between gap-2 ${
+                partnerFormData.type === 'CREDIT'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                  : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+              }`}>
+                <span>
+                  {partnerFormData.type === 'CREDIT'
+                    ? `Will directly ADD cash to the physical vault safe for ${selectedDate}`
+                    : `Will directly WITHDRAW cash from the physical vault safe for ${selectedDate}`}
+                </span>
+                <span className="font-black text-xs">
+                  {partnerFormData.amount ? `₹${parseFloat(partnerFormData.amount || '0').toLocaleString('en-IN')}` : '₹0'}
+                </span>
+              </div>
+
+              {/* Actions */}
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#ece3d4] dark:border-[#442a1b]">
                 <button
                   type="button"
                   onClick={() => setIsEntryModalOpen(false)}
-                  className="px-4 py-2 bg-[#f6f0e4] hover:bg-[#ede3d0] text-stone-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                  className="px-4 py-2 bg-[#f6f0e4] dark:bg-[#281b13] hover:bg-[#ede3d0] dark:hover:bg-[#322319] text-stone-700 dark:text-stone-300 rounded-xl text-xs font-bold transition cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={entryMutation.isPending}
-                  className="px-4 py-2 bg-[#251b14] hover:bg-[#322319] text-amber-300 rounded-xl text-xs font-black shadow-xs transition cursor-pointer disabled:opacity-50"
+                  className={`px-4 py-2 text-white rounded-xl text-xs font-black shadow-xs transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5 ${
+                    partnerFormData.type === 'CREDIT'
+                      ? 'bg-emerald-700 hover:bg-emerald-600'
+                      : 'bg-rose-700 hover:bg-rose-600'
+                  }`}
                 >
-                  {entryMutation.isPending ? 'Recording...' : 'Save Entry'}
+                  <HandCoins className="w-3.5 h-3.5" />
+                  <span>{entryMutation.isPending ? 'Recording...' : partnerFormData.type === 'CREDIT' ? 'Record Cash Addition' : 'Record Cash Withdrawal'}</span>
                 </button>
               </div>
             </form>

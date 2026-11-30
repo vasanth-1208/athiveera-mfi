@@ -27,7 +27,7 @@ export const StatCard: React.FC<StatCardProps> = ({
   };
 
   return (
-    <div className="bg-[#fffdfa] dark:bg-[#23160e] p-5 rounded-2xl border border-[#eae0d0] dark:border-[#442a1b] shadow-xs hover:border-amber-400 dark:hover:border-amber-600 hover:shadow-md transition">
+    <div className="glass-card p-5 rounded-2xl">
       <div className="flex items-start justify-between">
         <div>
           <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-300 mb-1">{title}</p>

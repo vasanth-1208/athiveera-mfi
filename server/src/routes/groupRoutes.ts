@@ -2,8 +2,12 @@ import { Router, Request, Response } from 'express';
 import { Group } from '../models/Group';
 import { Customer } from '../models/Customer';
 import { Loan } from '../models/Loan';
+import { Counter } from '../models/Counter';
 import { authenticate } from '../middleware/auth';
-import { enforceBranchScope, requireRole } from '../middleware/roles';
+import { assertOwnBranch, enforceBranchScope, requireRole } from '../middleware/roles';
+import { withTenant } from '../config/tenantContext';
+import { attachBranchRef, findTenantForId, mapAcrossBranches, resolveScopedBranchId } from '../utils/branchScope';
+import { invalidateDashboardCache } from './dashboardRoutes';
 
 const router = Router();
 
@@ -13,104 +17,104 @@ router.use(enforceBranchScope);
 router.get('/', async (req: Request, res: Response) => {
   try {
     const { collectionDay, status, branchId, search } = req.query;
-    const query: any = {};
+    const targetBranchId = resolveScopedBranchId(req, branchId);
+    const baseQuery: any = {};
 
-    if (req.user?.role !== 'MAIN_ADMIN') {
-      query.branchId = req.user?.branchId;
-    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
-      query.branchId = branchId;
+    if (collectionDay) baseQuery.collectionDay = collectionDay;
+    if (status) baseQuery.status = status;
+    if (search) {
+      const escapedSearch = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      baseQuery.name = new RegExp(escapedSearch, 'i');
     }
 
-    if (collectionDay) query.collectionDay = collectionDay;
-    if (status) query.status = status;
-    if (search) query.name = new RegExp(String(search), 'i');
+    const perBranchGroups = await mapAcrossBranches(targetBranchId, async (branch) => {
+      const query: any = { ...baseQuery };
+      if (branch._id) query.branchId = branch._id;
 
-    if (req.user?.role === 'COLLECTION_STAFF') {
-      // Hide CLOSED groups for collection staff
-      query.status = { $ne: 'CLOSED' };
+      if (req.user?.role === 'COLLECTION_STAFF') {
+        query.status = { $ne: 'CLOSED' };
 
-      // Only show groups assigned to this collection staff member
-      const staffId = req.user?.id || req.user?._id;
-      const staffUsername = req.user?.username || '';
-      const staffName = req.user?.name || '';
-      const nameParts = staffName.split(' ').filter(Boolean);
-      const nameRegexes = [
-        new RegExp(`^${staffUsername}$`, 'i'),
-        new RegExp(`^${staffName}$`, 'i'),
-        ...nameParts.map(p => new RegExp(`^${p}$`, 'i'))
-      ];
+        const staffId = req.user?.id || req.user?._id;
+        const staffUsername = req.user?.username || '';
+        const staffName = req.user?.name || '';
+        const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const nameParts = staffName.split(' ').filter(Boolean);
+        const nameRegexes = [
+          ...(staffUsername ? [new RegExp(`^${esc(staffUsername)}$`, 'i')] : []),
+          ...(staffName ? [new RegExp(`^${esc(staffName)}$`, 'i')] : []),
+          ...nameParts.map(p => new RegExp(`^${esc(p)}$`, 'i'))
+        ];
 
-      const assignedLoanGroupIds = await Loan.find({
-        $or: [
-          { assignedStaffId: staffId },
-          { assignedStaffName: { $in: nameRegexes } }
-        ],
-        status: { $in: ['ACTIVE', 'OVERDUE'] }
-      }).distinct('groupId');
+        const assignedLoanGroupIds = await Loan.find({
+          $or: [
+            { assignedStaffId: staffId },
+            { assignedStaffName: { $in: nameRegexes } }
+          ],
+          status: { $in: ['ACTIVE', 'OVERDUE'] }
+        }).distinct('groupId');
 
-      query.$or = [
-        { staffId: staffId },
-        { staffName: { $in: nameRegexes } },
-        { _id: { $in: assignedLoanGroupIds } }
-      ];
-    }
+        query.$or = [
+          { staffId: staffId },
+          { staffName: { $in: nameRegexes } },
+          { _id: { $in: assignedLoanGroupIds } }
+        ];
+      }
 
-    const allGroups = await Group.find(query)
-      .populate('branchId', 'name code')
-      .populate('staffId', 'name')
-      .populate('headCustomerId', 'name phone')
-      .sort({ groupCode: 1 });
+      const allGroups = await Group.find(query)
+        .populate('branchId', 'name code')
+        .populate('staffId', 'name')
+        .populate('headCustomerId', 'name phone')
+        .sort({ groupCode: 1 });
 
-    const allGroupIds = allGroups.map(g => g._id);
+      const allGroupIds = allGroups.map(g => g._id);
 
-    // Dynamic Group Status Calculation:
-    // If all loans under a group are settled or closed -> group is CLOSED
-    // If at least one loan is active/overdue with balance -> group is LIVE
-    const activeLoanGroupIds = await Loan.find({
-      groupId: { $in: allGroupIds },
-      status: { $in: ['ACTIVE', 'OVERDUE'] },
-      outstandingTotal: { $gt: 0 }
-    }).distinct('groupId');
-    const activeGroupIdSet = new Set(activeLoanGroupIds.map(id => String(id)));
+      const [activeLoanGroupIds, loanGroupIdsWithLoans] = allGroupIds.length > 0
+        ? await Promise.all([
+            Loan.find({
+              groupId: { $in: allGroupIds },
+              status: { $in: ['ACTIVE', 'OVERDUE', 'BAD_DEBT'] },
+              outstandingTotal: { $gt: 0 }
+            }).distinct('groupId'),
+            Loan.find({ groupId: { $in: allGroupIds } }).distinct('groupId')
+          ])
+        : [[], []];
 
-    const loanGroupIdsWithLoans = await Loan.find({
-      groupId: { $in: allGroupIds }
-    }).distinct('groupId');
-    const hasLoansGroupIdSet = new Set(loanGroupIdsWithLoans.map(id => String(id)));
+      const activeGroupIdSet = new Set(activeLoanGroupIds.map(id => String(id)));
+      const hasLoansGroupIdSet = new Set(loanGroupIdsWithLoans.map(id => String(id)));
 
-    const groupsToUpdateClosed: any[] = [];
-    const groupsToUpdateLive: any[] = [];
+      const groupsToUpdateClosed: any[] = [];
+      const groupsToUpdateLive: any[] = [];
 
-    const groups = allGroups.map(g => {
-      const gObj = g.toObject ? g.toObject() : g;
-      const gIdStr = String(g._id);
+      const mapped = allGroups.map(g => {
+        const gObj = attachBranchRef(g, branch);
+        const gIdStr = String(g._id);
 
-      let effectiveStatus = g.status || 'LIVE';
-      if (hasLoansGroupIdSet.has(gIdStr)) {
-        if (!activeGroupIdSet.has(gIdStr)) {
-          effectiveStatus = 'CLOSED';
-        } else {
-          effectiveStatus = 'LIVE';
+        let effectiveStatus = g.status || 'LIVE';
+        if (hasLoansGroupIdSet.has(gIdStr)) {
+          effectiveStatus = activeGroupIdSet.has(gIdStr) ? 'LIVE' : 'CLOSED';
         }
+
+        gObj.status = effectiveStatus;
+        if (g.status !== effectiveStatus) {
+          if (effectiveStatus === 'CLOSED') groupsToUpdateClosed.push(g._id);
+          else groupsToUpdateLive.push(g._id);
+        }
+        return gObj;
+      });
+
+      if (groupsToUpdateClosed.length > 0) {
+        Group.updateMany({ _id: { $in: groupsToUpdateClosed } }, { status: 'CLOSED' }).catch(() => { });
+      }
+      if (groupsToUpdateLive.length > 0) {
+        Group.updateMany({ _id: { $in: groupsToUpdateLive } }, { status: 'LIVE' }).catch(() => { });
       }
 
-      gObj.status = effectiveStatus;
-
-      if (g.status !== effectiveStatus) {
-        if (effectiveStatus === 'CLOSED') groupsToUpdateClosed.push(g._id);
-        else groupsToUpdateLive.push(g._id);
-      }
-
-      return gObj;
+      return mapped;
     });
 
-    // Asynchronously persist any status changes to MongoDB
-    if (groupsToUpdateClosed.length > 0) {
-      Group.updateMany({ _id: { $in: groupsToUpdateClosed } }, { status: 'CLOSED' }).catch(() => {});
-    }
-    if (groupsToUpdateLive.length > 0) {
-      Group.updateMany({ _id: { $in: groupsToUpdateLive } }, { status: 'LIVE' }).catch(() => {});
-    }
+    const groups = perBranchGroups
+      .flat()
+      .sort((a: any, b: any) => (Number(a.groupCode || 0) - Number(b.groupCode || 0)) || String(a.name || '').localeCompare(String(b.name || '')));
 
     res.json({ success: true, groups });
   } catch (error: any) {
@@ -120,44 +124,60 @@ router.get('/', async (req: Request, res: Response) => {
 
 router.get('/:id', async (req: Request, res: Response) => {
   try {
-    const group = await Group.findById(req.params.id)
+    let group = await Group.findById(req.params.id)
       .populate('branchId')
       .populate('staffId', 'name')
       .populate('headCustomerId');
+
+    let resolvedTenant: 'PL' | 'MD' | null = null;
+    if (!group) {
+      const found = await findTenantForId(() =>
+        Group.findById(req.params.id)
+          .populate('branchId')
+          .populate('staffId', 'name')
+          .populate('headCustomerId')
+      );
+      if (found) {
+        group = found.doc;
+        resolvedTenant = found.tenant;
+      }
+    }
 
     if (!group) {
       res.status(404).json({ success: false, message: 'Group not found' });
       return;
     }
 
-    if (req.user?.role !== 'MAIN_ADMIN' && String(group.branchId._id) !== String(req.user?.branchId)) {
+    const groupBranchId = String((group.branchId as any)?._id || group.branchId || '');
+    if ((req.user?.role === 'COLLECTION_STAFF' || req.user?.role === 'BRANCH_MANAGER') && groupBranchId !== String(req.user?.branchId || '')) {
       res.status(403).json({ success: false, message: 'Forbidden' });
       return;
     }
 
-    // Get loans for this group
-    const loans = await Loan.find({ groupId: group._id })
-      .populate('customerId')
-      .populate('assignedStaffId', 'name')
-      .sort({ createdAt: -1 });
+    const tenantKey = resolvedTenant || groupBranchId || 'PL';
+    const { loans, members } = await withTenant(tenantKey, async () => {
+      const lList = await Loan.find({ groupId: group!._id })
+        .populate('customerId')
+        .populate('assignedStaffId', 'name')
+        .sort({ createdAt: -1 });
 
-    const loanCustomerIds = loans
-      .map(l => (l.customerId?._id || l.customerId))
-      .filter(Boolean);
+      const loanCustomerIds = lList
+        .map(l => (l.customerId?._id || l.customerId))
+        .filter(Boolean);
 
-    // Get members of this group: all customers with loans in this group OR activeGroupId set to this group
-    const members = await Customer.find({
-      $or: [
-        { _id: { $in: loanCustomerIds } },
-        { activeGroupId: group._id }
-      ]
-    }).sort({ name: 1 });
+      const mList = await Customer.find({
+        $or: [
+          { _id: { $in: loanCustomerIds } },
+          { activeGroupId: group!._id }
+        ]
+      }).sort({ name: 1 });
 
-    // Sync group totalMembers count if necessary
-    if (group.totalMembers !== members.length) {
-      group.totalMembers = members.length;
-      await group.save();
-    }
+      if (group!.totalMembers !== mList.length) {
+        group!.totalMembers = mList.length;
+        await group!.save();
+      }
+      return { loans: lList, members: mList };
+    });
 
     let totalPrincipal = 0;
     let totalCollected = 0;
@@ -169,9 +189,9 @@ router.get('/:id', async (req: Request, res: Response) => {
       totalOutstanding += l.outstandingTotal;
     });
 
-    // Dynamic Group Status: Closed if all loans are closed/settled; Live if at least 1 loan is active/overdue with balance
-    const hasLiveLoans = loans.some(l => 
-      (l.status === 'ACTIVE' || l.status === 'OVERDUE') && (l.outstandingTotal > 0)
+    // Dynamic Group Status: Closed if all loans are closed/settled; Live if at least 1 loan is active/overdue/bad_debt with balance
+    const hasLiveLoans = loans.some(l =>
+      (l.status === 'ACTIVE' || l.status === 'OVERDUE' || l.status === 'BAD_DEBT') && (l.outstandingTotal > 0)
     );
     const effectiveStatus = (loans.length > 0 && !hasLiveLoans) ? 'CLOSED' : 'LIVE';
 
@@ -198,7 +218,7 @@ router.get('/:id', async (req: Request, res: Response) => {
   }
 });
 
-router.post('/', async (req: Request, res: Response) => {
+router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
   try {
     const { name, collectionDay, area, staffName, headName, headPhone, cycle } = req.body;
     if (!name || !collectionDay) {
@@ -212,8 +232,22 @@ router.post('/', async (req: Request, res: Response) => {
       return;
     }
 
-    const highestGroup = await Group.findOne({ branchId }).sort({ groupCode: -1 });
-    const groupCode = highestGroup ? highestGroup.groupCode + 1 : 1;
+    const counterId = `groupCode_${String(branchId)}`;
+    const existingCounter = await Counter.findById(counterId);
+    if (!existingCounter) {
+      const highestGroup = await Group.findOne({ branchId }).sort({ groupCode: -1 }).lean();
+      await Counter.updateOne(
+        { _id: counterId },
+        { $setOnInsert: { seq: highestGroup ? highestGroup.groupCode : 0 } },
+        { upsert: true }
+      );
+    }
+    const counter = await Counter.findByIdAndUpdate(
+      counterId,
+      { $inc: { seq: 1 } },
+      { upsert: true, new: true }
+    );
+    const groupCode = counter.seq;
 
     const group = await Group.create({
       groupCode,
@@ -228,13 +262,14 @@ router.post('/', async (req: Request, res: Response) => {
       status: 'LIVE'
     });
 
+    invalidateDashboardCache(group.branchId);
     res.status(201).json({ success: true, group });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
   try {
     const group = await Group.findById(req.params.id);
     if (!group) {
@@ -242,14 +277,18 @@ router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Requ
       return;
     }
 
-    if (req.user?.role !== 'MAIN_ADMIN' && String(group.branchId) !== String(req.user?.branchId)) {
-      res.status(403).json({ success: false, message: 'Forbidden' });
-      return;
-    }
+    if (!assertOwnBranch(req, res, group.branchId)) return;
 
     const { name, groupCode, collectionDay, area, staffId, staffName, headName, headPhone, status, cycle } = req.body;
+    if (groupCode !== undefined && Number(groupCode) !== group.groupCode) {
+      const dupCode = await Group.findOne({ branchId: group.branchId, groupCode: Number(groupCode), _id: { $ne: group._id } }).lean();
+      if (dupCode) {
+        res.status(400).json({ success: false, message: `Group Code #${groupCode} already exists in this branch (${dupCode.name})` });
+        return;
+      }
+      group.groupCode = Number(groupCode);
+    }
     if (name) group.name = name;
-    if (groupCode !== undefined) group.groupCode = Number(groupCode);
     if (collectionDay) group.collectionDay = collectionDay;
     if (area !== undefined) group.area = area;
     if (staffId !== undefined) group.staffId = staffId || null;
@@ -260,6 +299,19 @@ router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Requ
     if (cycle !== undefined) group.cycle = Number(cycle);
 
     await group.save();
+
+    // Propagate updated group fields onto Loan documents
+    const loanUpdate: any = {};
+    if (name) loanUpdate.groupName = group.name;
+    if (groupCode !== undefined) loanUpdate.groupCode = group.groupCode;
+    if (collectionDay) loanUpdate.collectionDay = group.collectionDay;
+    if (staffId !== undefined) loanUpdate.assignedStaffId = group.staffId;
+    if (staffName !== undefined) loanUpdate.assignedStaffName = group.staffName;
+    if (Object.keys(loanUpdate).length > 0) {
+      await Loan.updateMany({ groupId: group._id }, { $set: loanUpdate });
+    }
+
+    invalidateDashboardCache(group.branchId);
     res.json({ success: true, group, message: 'Group details updated successfully' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -274,8 +326,20 @@ router.delete('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Respo
       res.status(404).json({ success: false, message: 'Group not found' });
       return;
     }
+    if (!assertOwnBranch(req, res, group.branchId)) return;
 
+    const hasLoans = await Loan.exists({ groupId: group._id });
+    if (hasLoans) {
+      res.status(400).json({
+        success: false,
+        message: `Cannot delete group "${group.name}" (#${group.groupCode}) because it has linked loan records.`
+      });
+      return;
+    }
+
+    await Customer.updateMany({ activeGroupId: group._id }, { $set: { activeGroupId: null } });
     await Group.findByIdAndDelete(req.params.id);
+    invalidateDashboardCache(group.branchId);
     res.json({ success: true, message: `Group ${group.name} deleted successfully` });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

@@ -1,7 +1,7 @@
 import mongoose, { Schema, Document } from 'mongoose';
 import { registerTenantSchema } from '../config/tenantContext';
 
-export type UserRole = 'MAIN_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF';
+export type UserRole = 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF';
 
 export interface IUser extends Document {
   username: string;
@@ -23,7 +23,7 @@ const UserSchema: Schema = new Schema(
     name: { type: String, required: true, trim: true },
     role: { 
       type: String, 
-      enum: ['MAIN_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF'], 
+      enum: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF'], 
       required: true,
       default: 'COLLECTION_STAFF'
     },

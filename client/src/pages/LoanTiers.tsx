@@ -1,25 +1,20 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { 
-  Layers, 
   Plus, 
-  RotateCcw, 
   Edit3, 
   Trash2, 
   CheckCircle2, 
   AlertCircle, 
-  Info, 
   ChevronDown, 
   ChevronUp, 
-  Sliders,
-  DollarSign,
-  Calendar,
-  Percent,
-  ShieldCheck,
-  ArrowRight
+  Sliders
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useBranch } from '../context/BranchContext';
+import { SortableTh } from '../components/SortableTh';
+import { useTableSort } from '../utils/tableSort';
 
 interface SlabItem {
   fromWeek: number;
@@ -49,8 +44,10 @@ interface LoanTierItem {
 }
 
 export const LoanTiers: React.FC = () => {
-  const { isAdmin, isManager } = useAuth();
-  const isManagerOrAdmin = isAdmin || isManager;
+  const { isReadOnlyBranch } = useBranch();
+  const { isAdmin, isBranchAdmin, isManager } = useAuth();
+  const isManagerOrAdmin = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const canDelete = !isReadOnlyBranch && isAdmin;
   const queryClient = useQueryClient();
 
   const [filterTab, setFilterTab] = useState<'ALL' | 'WEEKLY' | 'MONTHLY' | 'SPECIAL'>('ALL');
@@ -107,16 +104,6 @@ export const LoanTiers: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['loanPresets'] });
     },
     onError: (err: any) => alert(err.message || 'Failed to delete loan tier')
-  });
-
-  const resetMutation = useMutation({
-    mutationFn: () => api.resetLoanTiers(),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['loanTiers'] });
-      queryClient.invalidateQueries({ queryKey: ['loanPresets'] });
-      alert('All loan tiers reset to canonical NEW LOAN INT.xlsx master specifications.');
-    },
-    onError: (err: any) => alert(err.message || 'Failed to reset loan tiers')
   });
 
   const handleOpenCreate = () => {
@@ -216,6 +203,14 @@ export const LoanTiers: React.FC = () => {
     e.preventDefault();
     if (!formData.name.trim()) return alert('Tier name is required.');
     if (formData.slabs.length === 0) return alert('At least one amortization slab is required.');
+    for (const s of formData.slabs) {
+      if (s.fromWeek > s.toWeek || s.fromWeek < 1 || s.principal < 0 || s.interest < 0 || (s.savings || 0) < 0) {
+        return alert('Please fix invalid slab week range or negative amounts before saving.');
+      }
+    }
+    if (!isPrincipalMatched) {
+      return alert(`Slab principal sum (₹${calcPrincipalSum.toLocaleString('en-IN')}) must equal Principal (₹${Number(formData.principal).toLocaleString('en-IN')}).`);
+    }
 
     const payload = {
       code: formData.code.trim().toUpperCase(),
@@ -237,7 +232,6 @@ export const LoanTiers: React.FC = () => {
   };
 
   const isFormMonthly = formData.frequency === 'MONTHLY' || formData.code.toUpperCase().startsWith('MONTHLY');
-  const unitLabel = isFormMonthly ? 'Month' : 'Week';
   const unitShort = isFormMonthly ? 'Mo' : 'Wk';
   const unitPlural = isFormMonthly ? 'Months' : 'Weeks';
 
@@ -247,6 +241,19 @@ export const LoanTiers: React.FC = () => {
     if (filterTab === 'MONTHLY') return t.frequency === 'MONTHLY' || t.code.startsWith('MONTHLY');
     if (filterTab === 'SPECIAL') return t.category === 'SPECIAL';
     return true;
+  });
+
+  const { sortState: tierSortState, toggleSort: toggleTierSort, sortedRows: sortedTiers } = useTableSort(visibleTiers, {
+    name: (t: LoanTierItem) => t.name || t.code || '',
+    category: (t: LoanTierItem) => t.category || '',
+    frequency: (t: LoanTierItem) => t.frequency || '',
+    tenureWeeks: (t: LoanTierItem) => Number(t.tenureWeeks || 0),
+    principal: (t: LoanTierItem) => Number(t.principal || 0),
+    interestAmount: (t: LoanTierItem) => Number(t.interestAmount || 0),
+    docCharges: (t: LoanTierItem) => Number(t.docCharges || 0),
+    savingsAmount: (t: LoanTierItem) => Number(t.savingsAmount || 0),
+    totalPayable: (t: LoanTierItem) => Number(t.totalPayable || 0),
+    isActive: (t: LoanTierItem) => (t.isActive ? 'ACTIVE' : 'INACTIVE')
   });
 
   return (
@@ -306,230 +313,252 @@ export const LoanTiers: React.FC = () => {
         </span>
       </div>
 
-      {/* Tiers List */}
-      <div className="space-y-4">
-        {isLoading ? (
-          <div className="bg-[#fffdfa] p-12 text-center text-xs text-stone-400 font-medium rounded-2xl border border-[#ded3be]">
-            Loading configured loan product tiers...
-          </div>
-        ) : visibleTiers.length > 0 ? (
-          visibleTiers.map(tier => {
-            const isExpanded = expandedTierId === tier._id;
-            const intPercent = tier.principal > 0 ? ((tier.interestAmount / tier.principal) * 100).toFixed(1) : '0';
-
-            return (
-              <div 
-                key={tier._id} 
-                className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden transition"
-              >
-                {/* Tier Card Header */}
-                <div className="p-4 bg-[#f6f0e4] border-b border-[#ded3be] flex flex-col md:flex-row md:items-center justify-between gap-4">
-                  <div className="flex items-start gap-3">
-                    <div className="w-12 h-12 rounded-2xl bg-[#251b14] text-amber-300 font-black text-sm flex flex-col items-center justify-center border border-amber-800/60 shadow-xs shrink-0">
-                      <span>₹{(tier.principal / 1000).toFixed(0)}k</span>
-                      <span className="text-[9px] text-amber-400/80 font-mono">
-                        {tier.tenureWeeks}{tier.frequency === 'MONTHLY' || tier.code.startsWith('MONTHLY') ? 'M' : 'W'}
-                      </span>
-                    </div>
-
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-black text-stone-900">{tier.name}</h3>
-                        <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-[#251b14] text-amber-300 font-bold border border-amber-800/60 shadow-2xs">
-                          {tier.code}
-                        </span>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                          tier.frequency === 'MONTHLY' || tier.code.startsWith('MONTHLY')
-                            ? 'bg-sky-100 text-sky-900 border-sky-300'
-                            : 'bg-amber-100 text-amber-900 border-amber-300'
-                        }`}>
-                          {tier.frequency || (tier.code.startsWith('MONTHLY') ? 'MONTHLY' : 'WEEKLY')}
-                        </span>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                          tier.category === 'SPECIAL'
-                            ? 'bg-purple-100 text-purple-900 border-purple-300'
-                            : 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                        }`}>
-                          {tier.category}
-                        </span>
-                        {tier.isActive ? (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
-                            Active ✓
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-stone-100 text-stone-600 border border-stone-300">
-                            Inactive
-                          </span>
-                        )}
-                      </div>
-
-                      <p className="text-xs text-stone-500 mt-1 font-medium">
-                        Repayment: <strong className="text-stone-800">{tier.frequency}</strong> &bull; Total Contractual Payable:{' '}
-                        <strong className="text-emerald-800 font-black">₹{tier.totalPayable.toLocaleString('en-IN')}</strong>
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Financial Metrics Summary */}
-                  <div className="flex flex-wrap items-center gap-4">
-                    <div className="text-right">
-                      <span className="text-[10px] font-bold uppercase text-stone-500 block">Principal</span>
-                      <span className="font-black text-stone-900 text-sm">₹{tier.principal.toLocaleString('en-IN')}</span>
-                    </div>
-
-                    <div className="h-7 w-px bg-[#ded3be] hidden sm:block" />
-
-                    <div className="text-right">
-                      <span className="text-[10px] font-bold uppercase text-stone-500 block">Interest ({intPercent}%)</span>
-                      <span className="font-black text-amber-900 text-sm">₹{tier.interestAmount.toLocaleString('en-IN')}</span>
-                    </div>
-
-                    <div className="h-7 w-px bg-[#ded3be] hidden sm:block" />
-
-                    <div className="text-right">
-                      <span className="text-[10px] font-bold uppercase text-stone-500 block">Doc Charges</span>
-                      <span className="font-black text-stone-700 text-sm">₹{tier.docCharges.toLocaleString('en-IN')}</span>
-                    </div>
-
-                    <div className="h-7 w-px bg-[#ded3be] hidden sm:block" />
-
-                    <div className="text-right">
-                      <span className="text-[10px] font-bold uppercase text-stone-500 block">Savings Return</span>
-                      <span className="font-black text-emerald-700 text-sm">₹{tier.savingsAmount.toLocaleString('en-IN')}</span>
-                    </div>
-
-                    {/* Actions */}
-                    <div className="flex items-center gap-1.5 ml-2">
-                      <button
-                        type="button"
-                        onClick={() => setExpandedTierId(isExpanded ? null : tier._id)}
-                        className="px-3 py-1.5 bg-white border border-[#ded3be] hover:bg-[#faf6ee] text-stone-800 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1"
-                      >
-                        <span>{isExpanded ? 'Hide Slabs' : `View ${tier.slabs?.length || 0} Slabs`}</span>
-                        {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                      </button>
-
-                      {isManagerOrAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEdit(tier)}
-                          className="p-1.5 bg-white border border-[#ded3be] hover:bg-amber-100 text-amber-900 rounded-xl transition cursor-pointer"
-                          title="Edit Tier & Slabs"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                      )}
-
-                      {isAdmin && tier.code.startsWith('TIER_CUSTOM') && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (confirm(`Delete custom tier ${tier.name}?`)) {
-                              deleteMutation.mutate(tier._id);
-                            }
-                          }}
-                          className="p-1.5 bg-white border border-[#ded3be] hover:bg-rose-100 text-rose-700 rounded-xl transition cursor-pointer"
-                          title="Delete Tier"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Slabs Breakdown Table (Expandable) */}
-                {isExpanded && (() => {
+      {/* Tiers Table Container */}
+      <div className="glass-card rounded-2xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
+              <tr>
+                <SortableTh label="Product Name & Code" sortKey="name" sortState={tierSortState} onSort={toggleTierSort} />
+                <SortableTh label="Category" sortKey="category" sortState={tierSortState} onSort={toggleTierSort} />
+                <SortableTh label="Repayment" sortKey="frequency" sortState={tierSortState} onSort={toggleTierSort} />
+                <SortableTh label="Tenure" sortKey="tenureWeeks" sortState={tierSortState} onSort={toggleTierSort} />
+                <SortableTh label="Principal" sortKey="principal" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" />
+                <SortableTh label="Interest" sortKey="interestAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" />
+                <SortableTh label="Doc Charges" sortKey="docCharges" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" />
+                <SortableTh label="Savings" sortKey="savingsAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" />
+                <SortableTh label="Total Payable" sortKey="totalPayable" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" />
+                <SortableTh label="Status" sortKey="isActive" sortState={tierSortState} onSort={toggleTierSort} />
+                <th className="px-4 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#ece3d4]">
+              {isLoading ? (
+                <>
+                  {[...Array(6)].map((_, i) => (
+                    <tr key={i} className="animate-pulse border-b border-[#ece3d4]/70">
+                      <td className="px-4 py-3"><div className="h-4 w-36 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
+                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
+                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
+                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
+                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
+                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
+                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
+                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
+                      <td className="px-4 py-3"><div className="h-4 w-20 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
+                      <td className="px-4 py-3"><div className="h-4 w-14 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
+                      <td className="px-4 py-3 text-right"><div className="h-6 w-20 bg-stone-200 dark:bg-stone-700 rounded-md ml-auto" /></td>
+                    </tr>
+                  ))}
+                </>
+              ) : sortedTiers.length > 0 ? (
+                sortedTiers.map(tier => {
+                  const isExpanded = expandedTierId === tier._id;
+                  const intPercent = tier.principal > 0 ? ((tier.interestAmount / tier.principal) * 100).toFixed(1) : '0';
                   const isTierMonthly = tier.frequency === 'MONTHLY' || tier.code.startsWith('MONTHLY');
                   const tUnit = isTierMonthly ? 'Month' : 'Week';
                   const tPlural = isTierMonthly ? 'Months' : 'Weeks';
                   const tShort = isTierMonthly ? 'Mo' : 'Wk';
 
                   return (
-                    <div className="overflow-x-auto border-t border-[#ded3be] bg-white p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <h4 className="text-xs font-black uppercase text-amber-950 tracking-wider">
-                          {isTierMonthly
-                            ? `Monthly Amortization Schedule (${tier.tenureWeeks} Total Months)`
-                            : `Graduated Installment Schedule (${tier.tenureWeeks} Total Weeks)`}
-                        </h4>
-                        <span className="text-[11px] text-stone-500 font-medium">
-                          Standard microfinance graduated structure from NEW LOAN INT.xlsx
-                        </span>
-                      </div>
+                    <React.Fragment key={tier._id}>
+                      <tr className={`hover:bg-[#fbf7f0] transition ${isExpanded ? 'bg-[#fcf9f2]' : ''}`}>
+                        <td className="px-4 py-3.5">
+                          <div className="flex items-center gap-2.5">
+                            <span className="w-8 h-8 rounded-lg bg-[#251b14] text-amber-300 font-black text-[11px] flex items-center justify-center border border-amber-800/60 shadow-2xs shrink-0">
+                              ₹{(tier.principal / 1000).toFixed(0)}k
+                            </span>
+                            <div>
+                              <strong className="text-stone-900 block font-bold">{tier.name}</strong>
+                              <span className="font-mono text-[10px] text-amber-800 font-semibold">{tier.code}</span>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                            tier.category === 'SPECIAL'
+                              ? 'bg-purple-100 text-purple-900 border-purple-300'
+                              : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                          }`}>
+                            {tier.category}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                            isTierMonthly
+                              ? 'bg-sky-100 text-sky-900 border-sky-300'
+                              : 'bg-amber-100 text-amber-900 border-amber-300'
+                          }`}>
+                            {tier.frequency || (isTierMonthly ? 'MONTHLY' : 'WEEKLY')}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3.5 font-bold text-stone-800 whitespace-nowrap">
+                          {tier.tenureWeeks} {tPlural}
+                        </td>
+                        <td className="px-4 py-3.5 font-black text-stone-900 whitespace-nowrap">
+                          ₹{tier.principal.toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          <div className="leading-tight">
+                            <span className="font-bold text-amber-900 block">₹{tier.interestAmount.toLocaleString('en-IN')}</span>
+                            <span className="text-[10px] text-stone-500 font-medium">({intPercent}%)</span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 font-bold text-stone-700 whitespace-nowrap">
+                          ₹{tier.docCharges.toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-4 py-3.5 font-bold text-emerald-700 whitespace-nowrap">
+                          ₹{tier.savingsAmount.toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-4 py-3.5 font-black text-amber-950 text-sm whitespace-nowrap">
+                          ₹{tier.totalPayable.toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          {tier.isActive ? (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              Active ✓
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-stone-100 text-stone-600 border border-stone-300">
+                              Inactive
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setExpandedTierId(isExpanded ? null : tier._id)}
+                              className="px-2.5 py-1.5 bg-white border border-[#ded3be] hover:bg-[#faf6ee] text-stone-800 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1 shadow-2xs"
+                              title={isExpanded ? 'Hide Slabs' : `View ${tier.slabs?.length || 0} Slabs`}
+                            >
+                              <span>{isExpanded ? 'Hide' : `Slabs (${tier.slabs?.length || 0})`}</span>
+                              {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                            </button>
 
-                      <table className="w-full text-left text-xs border border-[#ece3d4] rounded-xl overflow-hidden">
-                        <thead className="bg-[#fcf9f2] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ece3d4]">
-                          <tr>
-                            <th className="px-4 py-2.5">{isTierMonthly ? 'Month Interval' : 'Week Interval'}</th>
-                            <th className="px-4 py-2.5">Duration</th>
-                            <th className="px-4 py-2.5">Principal / {tShort}</th>
-                            <th className="px-4 py-2.5">Interest / {tShort}</th>
-                            <th className="px-4 py-2.5">Savings / {tShort}</th>
-                            <th className="px-4 py-2.5">Expected Due / {tShort}</th>
-                            <th className="px-4 py-2.5 text-right">Interval Subtotal</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#ece3d4]">
-                          {tier.slabs?.map((slab, idx) => {
-                            const durationCount = slab.toWeek - slab.fromWeek + 1;
-                            const subtotal = durationCount * slab.total;
+                            {isManagerOrAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEdit(tier)}
+                                className="p-1.5 bg-white border border-[#ded3be] hover:bg-amber-100 text-amber-900 rounded-lg transition cursor-pointer shadow-2xs"
+                                title="Edit Tier & Slabs"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
 
-                            return (
-                              <tr key={idx} className="hover:bg-[#faf6ee] transition font-medium">
-                                <td className="px-4 py-2.5 font-bold text-stone-900">
+                            {canDelete && tier.code.startsWith('TIER_CUSTOM') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (confirm(`Delete custom tier ${tier.name}?`)) {
+                                    deleteMutation.mutate(tier._id);
+                                  }
+                                }}
+                                className="p-1.5 bg-white border border-[#ded3be] hover:bg-rose-100 text-rose-700 rounded-lg transition cursor-pointer shadow-2xs"
+                                title="Delete Tier"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+
+                      {/* Expandable Sub-Row for Slabs */}
+                      {isExpanded && (
+                        <tr className="bg-[#fcf9f2]">
+                          <td colSpan={11} className="p-4 border-b border-[#ded3be]">
+                            <div className="space-y-3">
+                              <div className="flex items-center justify-between">
+                                <h4 className="text-xs font-black uppercase text-amber-950 tracking-wider">
                                   {isTierMonthly
-                                    ? (slab.fromWeek === slab.toWeek ? `Month ${slab.fromWeek}` : `Month ${slab.fromWeek} to Month ${slab.toWeek}`)
-                                    : (slab.fromWeek === slab.toWeek ? `Week ${slab.fromWeek}` : `Week ${slab.fromWeek} to Week ${slab.toWeek}`)}
-                                </td>
-                                <td className="px-4 py-2.5 text-stone-600">
-                                  {durationCount} {durationCount === 1 ? tUnit : tPlural}
-                                </td>
-                                <td className="px-4 py-2.5 font-bold text-stone-800">
-                                  ₹{slab.principal.toLocaleString('en-IN')}
-                                </td>
-                                <td className="px-4 py-2.5 font-bold text-amber-900">
-                                  ₹{slab.interest.toLocaleString('en-IN')}
-                                </td>
-                                <td className="px-4 py-2.5 font-bold text-emerald-700">
-                                  ₹{slab.savings.toLocaleString('en-IN')}
-                                </td>
-                                <td className="px-4 py-2.5 font-black text-stone-950">
-                                  ₹{slab.total.toLocaleString('en-IN')}
-                                </td>
-                                <td className="px-4 py-2.5 text-right font-black text-amber-950">
-                                  ₹{subtotal.toLocaleString('en-IN')}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                        <tfoot className="bg-[#f6f0e4] font-black text-stone-900 border-t border-[#ded3be]">
-                          <tr>
-                            <td className="px-4 py-2.5" colSpan={2}>
-                              TOTALS ({tier.tenureWeeks} {tPlural.toUpperCase()})
-                            </td>
-                            <td className="px-4 py-2.5">₹{tier.principal.toLocaleString('en-IN')}</td>
-                            <td className="px-4 py-2.5 text-amber-900">₹{tier.interestAmount.toLocaleString('en-IN')}</td>
-                            <td className="px-4 py-2.5 text-emerald-800">₹{tier.savingsAmount.toLocaleString('en-IN')}</td>
-                            <td className="px-4 py-2.5">-</td>
-                            <td className="px-4 py-2.5 text-right text-emerald-900">
-                              ₹{tier.totalPayable.toLocaleString('en-IN')}
-                            </td>
-                          </tr>
-                        </tfoot>
-                      </table>
-                    </div>
+                                    ? `Monthly Amortization Schedule (${tier.tenureWeeks} Total Months)`
+                                    : `Graduated Installment Schedule (${tier.tenureWeeks} Total Weeks)`}
+                                </h4>
+                                <span className="text-[11px] text-stone-500 font-medium">
+                                  Standard microfinance graduated structure from NEW LOAN INT.xlsx
+                                </span>
+                              </div>
+
+                              <table className="w-full text-left text-xs border border-[#ece3d4] rounded-xl overflow-hidden bg-white">
+                                <thead className="bg-[#fcf9f2] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ece3d4]">
+                                  <tr>
+                                    <th className="px-4 py-2.5">{isTierMonthly ? 'Month Interval' : 'Week Interval'}</th>
+                                    <th className="px-4 py-2.5">Duration</th>
+                                    <th className="px-4 py-2.5">Principal / {tShort}</th>
+                                    <th className="px-4 py-2.5">Interest / {tShort}</th>
+                                    <th className="px-4 py-2.5">Savings / {tShort}</th>
+                                    <th className="px-4 py-2.5">Expected Due / {tShort}</th>
+                                    <th className="px-4 py-2.5 text-right">Interval Subtotal</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-[#ece3d4]">
+                                  {tier.slabs?.map((slab, idx) => {
+                                    const durationCount = slab.toWeek - slab.fromWeek + 1;
+                                    const subtotal = durationCount * slab.total;
+
+                                    return (
+                                      <tr key={idx} className="hover:bg-[#faf6ee] transition font-medium">
+                                        <td className="px-4 py-2.5 font-bold text-stone-900">
+                                          {isTierMonthly
+                                            ? (slab.fromWeek === slab.toWeek ? `Month ${slab.fromWeek}` : `Month ${slab.fromWeek} to Month ${slab.toWeek}`)
+                                            : (slab.fromWeek === slab.toWeek ? `Week ${slab.fromWeek}` : `Week ${slab.fromWeek} to Week ${slab.toWeek}`)}
+                                        </td>
+                                        <td className="px-4 py-2.5 text-stone-600">
+                                          {durationCount} {durationCount === 1 ? tUnit : tPlural}
+                                        </td>
+                                        <td className="px-4 py-2.5 font-bold text-stone-800">
+                                          ₹{slab.principal.toLocaleString('en-IN')}
+                                        </td>
+                                        <td className="px-4 py-2.5 font-bold text-amber-900">
+                                          ₹{slab.interest.toLocaleString('en-IN')}
+                                        </td>
+                                        <td className="px-4 py-2.5 font-bold text-emerald-700">
+                                          ₹{slab.savings.toLocaleString('en-IN')}
+                                        </td>
+                                        <td className="px-4 py-2.5 font-black text-stone-950">
+                                          ₹{slab.total.toLocaleString('en-IN')}
+                                        </td>
+                                        <td className="px-4 py-2.5 text-right font-black text-amber-950">
+                                          ₹{subtotal.toLocaleString('en-IN')}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                                <tfoot className="bg-[#f6f0e4] font-black text-stone-900 border-t border-[#ded3be]">
+                                  <tr>
+                                    <td className="px-4 py-2.5" colSpan={2}>
+                                      TOTALS ({tier.tenureWeeks} {tPlural.toUpperCase()})
+                                    </td>
+                                    <td className="px-4 py-2.5">₹{tier.principal.toLocaleString('en-IN')}</td>
+                                    <td className="px-4 py-2.5 text-amber-900">₹{tier.interestAmount.toLocaleString('en-IN')}</td>
+                                    <td className="px-4 py-2.5 text-emerald-800">₹{tier.savingsAmount.toLocaleString('en-IN')}</td>
+                                    <td className="px-4 py-2.5">-</td>
+                                    <td className="px-4 py-2.5 text-right text-emerald-900">
+                                      ₹{tier.totalPayable.toLocaleString('en-IN')}
+                                    </td>
+                                  </tr>
+                                </tfoot>
+                              </table>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
-                })()}
-              </div>
-            );
-          })
-        ) : (
-          <div className="bg-[#fffdfa] p-12 text-center text-xs text-stone-400 font-medium rounded-2xl border border-[#ded3be]">
-            No loan tiers found matching filter: {filterTab}.
-          </div>
-        )}
+                })
+              ) : (
+                <tr>
+                  <td colSpan={11} className="p-12 text-center text-xs text-stone-400 font-medium">
+                    No loan tiers found matching filter: {filterTab}.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* Edit / Create Tier Modal */}

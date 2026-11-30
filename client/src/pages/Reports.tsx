@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useParams, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { 
   FileSpreadsheet, 
@@ -31,57 +31,95 @@ import {
 import { api } from '../services/api';
 import { authStorage } from '../utils/authStorage';
 import { useBranch } from '../context/BranchContext';
+import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
+import { getFirstOfMonthLocalDateString, getLocalDateString } from '../utils/dateUtils';
+import {
+  ReportOperationalStrip,
+  CollectionsDetailTable,
+  DisbursementsDetailTable,
+  ExpensesDetailTable,
+  WeeklyGroupsRegisterTable
+} from '../components/ReportDetailTables';
+import { SortableTh } from '../components/SortableTh';
+import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 
 type ReportTab = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'PENDING_EMI' | 'PROFIT_LOSS';
 
+const pathToTab: Record<string, ReportTab> = {
+  'daily': 'DAILY',
+  'weekly': 'WEEKLY',
+  'monthly': 'MONTHLY',
+  'pending-emi': 'PENDING_EMI',
+  'pending': 'PENDING_EMI',
+  'profit-loss': 'PROFIT_LOSS',
+  'pl': 'PROFIT_LOSS'
+};
+
+const tabToPath: Record<ReportTab, string> = {
+  'DAILY': '/reports/daily',
+  'WEEKLY': '/reports/weekly',
+  'MONTHLY': '/reports/monthly',
+  'PENDING_EMI': '/reports/pending-emi',
+  'PROFIT_LOSS': '/reports/profit-loss'
+};
+
 export const Reports: React.FC = () => {
   const { selectedBranchId, selectedBranch } = useBranch();
+  const { subtab } = useParams<{ subtab?: string }>();
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const urlDate = searchParams.get('date');
   const urlTab = searchParams.get('tab');
 
   const validTabs: ReportTab[] = ['DAILY', 'WEEKLY', 'MONTHLY', 'PENDING_EMI', 'PROFIT_LOSS'];
-  const initialTab: ReportTab = (urlTab && validTabs.includes(urlTab as ReportTab)) ? (urlTab as ReportTab) : 'DAILY';
+  
+  const resolveTab = (): ReportTab => {
+    if (subtab && pathToTab[subtab.toLowerCase()]) {
+      return pathToTab[subtab.toLowerCase()];
+    }
+    if (urlTab && validTabs.includes(urlTab as ReportTab)) {
+      return urlTab as ReportTab;
+    }
+    return 'DAILY';
+  };
 
-  const [activeTab, setActiveTab] = useState<ReportTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<ReportTab>(resolveTab);
 
   // Filters
-  const [selectedDate, setSelectedDate] = useState<string>(urlDate || new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState<string>(urlDate || getLocalDateString());
 
   useEffect(() => {
     if (urlDate) {
       setSelectedDate(urlDate);
     }
-    if (urlTab && validTabs.includes(urlTab as ReportTab)) {
+    if (subtab && pathToTab[subtab.toLowerCase()]) {
+      setActiveTab(pathToTab[subtab.toLowerCase()]);
+    } else if (urlTab && validTabs.includes(urlTab as ReportTab)) {
       setActiveTab(urlTab as ReportTab);
+    } else if (!subtab) {
+      navigate('/reports/daily', { replace: true });
     }
-  }, [urlDate, urlTab]);
+  }, [subtab, urlDate, urlTab, navigate]);
+
+  const handleTabChange = (tab: ReportTab) => {
+    setActiveTab(tab);
+    const searchStr = searchParams.toString();
+    navigate(`${tabToPath[tab]}${searchStr ? `?${searchStr}` : ''}`);
+  };
   const [isDateRangeMode, setIsDateRangeMode] = useState<boolean>(false);
-  const [startDate, setStartDate] = useState<string>(() => {
-    const d = new Date();
-    d.setDate(1); // 1st of month
-    return d.toISOString().split('T')[0];
-  });
-  const [endDate, setEndDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState<string>(() => getFirstOfMonthLocalDateString());
+  const [endDate, setEndDate] = useState<string>(() => getLocalDateString());
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth() + 1);
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
   const [pendingDayFilter, setPendingDayFilter] = useState<string>('ALL');
   const [pendingIsRangeMode, setPendingIsRangeMode] = useState<boolean>(false);
-  const [pendingStartDate, setPendingStartDate] = useState<string>(() => {
-    const d = new Date();
-    d.setDate(1);
-    return d.toISOString().split('T')[0];
-  });
-  const [pendingEndDate, setPendingEndDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [pendingStartDate, setPendingStartDate] = useState<string>(() => getFirstOfMonthLocalDateString());
+  const [pendingEndDate, setPendingEndDate] = useState<string>(() => getLocalDateString());
 
   // Profit & Loss Date Range State
   const [plIsRangeMode, setPlIsRangeMode] = useState<boolean>(false);
-  const [plStartDate, setPlStartDate] = useState<string>(() => {
-    const d = new Date();
-    d.setDate(1);
-    return d.toISOString().split('T')[0];
-  });
-  const [plEndDate, setPlEndDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [plStartDate, setPlStartDate] = useState<string>(() => getFirstOfMonthLocalDateString());
+  const [plEndDate, setPlEndDate] = useState<string>(() => getLocalDateString());
 
   // Profit & Loss Interactive Views & Filters
   const [plViewMode, setPlViewMode] = useState<'REGISTER' | 'EXPENSES' | 'STATEMENT'>('REGISTER');
@@ -91,17 +129,34 @@ export const Reports: React.FC = () => {
   const [plExpenseCategory, setPlExpenseCategory] = useState<string>('ALL');
   const [plWeekRange, setPlWeekRange] = useState<string>('1-15');
 
-  // Profit & Loss Sorting State
-  const [pnlSortCol, setPnlSortCol] = useState<'sNo' | 'groupCode' | 'customerName' | 'groupName' | 'loanDate' | 'collectionDay'>('sNo');
-  const [pnlSortDir, setPnlSortDir] = useState<'asc' | 'desc'>('asc');
+  // Shared Report Table Sorting State (Weekly, Monthly, Pending EMI, P&L Expenses)
+  const [reportSorts, setReportSorts] = useState<Record<string, SortState | null>>({});
+  const toggleReportSort = (tableKey: string, colKey: string, defaultDir: SortDirection = 'asc') => {
+    setReportSorts((prev) => {
+      const cur = prev[tableKey];
+      return {
+        ...prev,
+        [tableKey]: cur && cur.key === colKey
+          ? { key: colKey, dir: cur.dir === 'asc' ? 'desc' : 'asc' }
+          : { key: colKey, dir: defaultDir }
+      };
+    });
+  };
 
-  const handlePnlSort = (col: 'sNo' | 'groupCode' | 'customerName' | 'groupName' | 'loanDate' | 'collectionDay') => {
+  // Profit & Loss Sorting & Pagination State
+  const [pnlSortCol, setPnlSortCol] = useState<string>('sNo');
+  const [pnlSortDir, setPnlSortDir] = useState<'asc' | 'desc'>('asc');
+  const [pnlPage, setPnlPage] = useState<number>(1);
+  const [pnlPageSize, setPnlPageSize] = useState<number | 'ALL'>(100);
+
+  const handlePnlSort = (col: string, defaultDir: 'asc' | 'desc' = 'asc') => {
     if (pnlSortCol === col) {
       setPnlSortDir(prev => prev === 'asc' ? 'desc' : 'asc');
     } else {
       setPnlSortCol(col);
-      setPnlSortDir('asc');
+      setPnlSortDir(defaultDir);
     }
+    setPnlPage(1);
   };
 
   const [exportLoading, setExportLoading] = useState<string | null>(null);
@@ -132,7 +187,7 @@ export const Reports: React.FC = () => {
 
       const blob = await res.blob();
       const disposition = res.headers.get('content-disposition');
-      let filename = `${defaultName}_${new Date().toISOString().split('T')[0]}.xlsx`;
+      let filename = `${defaultName}_${getLocalDateString()}.xlsx`;
       if (disposition && disposition.includes('filename=')) {
         const match = disposition.match(/filename="?([^";]+)"?/);
         if (match && match[1]) filename = match[1];
@@ -237,7 +292,7 @@ export const Reports: React.FC = () => {
       {/* Primary Report Navigation Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 border-b border-[#ded3be]">
         <button
-          onClick={() => setActiveTab('DAILY')}
+          onClick={() => handleTabChange('DAILY')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
             activeTab === 'DAILY'
               ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
@@ -249,7 +304,7 @@ export const Reports: React.FC = () => {
         </button>
 
         <button
-          onClick={() => setActiveTab('WEEKLY')}
+          onClick={() => handleTabChange('WEEKLY')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
             activeTab === 'WEEKLY'
               ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
@@ -261,7 +316,7 @@ export const Reports: React.FC = () => {
         </button>
 
         <button
-          onClick={() => setActiveTab('MONTHLY')}
+          onClick={() => handleTabChange('MONTHLY')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
             activeTab === 'MONTHLY'
               ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
@@ -273,7 +328,7 @@ export const Reports: React.FC = () => {
         </button>
 
         <button
-          onClick={() => setActiveTab('PENDING_EMI')}
+          onClick={() => handleTabChange('PENDING_EMI')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
             activeTab === 'PENDING_EMI'
               ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
@@ -285,7 +340,7 @@ export const Reports: React.FC = () => {
         </button>
 
         <button
-          onClick={() => setActiveTab('PROFIT_LOSS')}
+          onClick={() => handleTabChange('PROFIT_LOSS')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
             activeTab === 'PROFIT_LOSS'
               ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
@@ -303,7 +358,7 @@ export const Reports: React.FC = () => {
       {activeTab === 'DAILY' && (
         <div className="space-y-6">
           {/* Controls Bar: Single Date vs Date Range (Date-to-Date) */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
             <div className="flex flex-wrap items-center gap-3">
               {/* Range Toggle */}
               <div className="flex items-center bg-[#ece3d4] p-1 rounded-xl border border-[#ded3be]">
@@ -382,229 +437,162 @@ export const Reports: React.FC = () => {
 
           {/* 10 Canonical Summary KPI Cards */}
           <div className="space-y-3">
-            {/* Row 1: Route Dues, Collections & Total Cash Inflows */}
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Expected Due</p>
-                <p className="text-xl font-black text-amber-950 mt-1">
-                  ₹{(dailyData?.summary?.expectedDue || 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
-                  Route scheduled target
-                </span>
-              </div>
+            {isDailyLoading ? (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                  <GlassStatCardSkeleton count={5} />
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                  <GlassStatCardSkeleton count={5} />
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Row 1: Route Dues, Collections & Total Cash Inflows */}
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                  <div className="glass-card p-3.5 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Expected Due</p>
+                    <p className="text-xl font-black text-amber-950 mt-1">
+                      ₹{(dailyData?.summary?.expectedDue || 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
+                      Route scheduled target
+                    </span>
+                  </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Amount</p>
-                <p className="text-xl font-black text-emerald-700 mt-1">
-                  ₹{(dailyData?.summary?.collectedAmount || dailyData?.summary?.totalCollected || 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] text-emerald-800 font-semibold block mt-0.5">
-                  Repayments on route • {dailyData?.payments?.length || 0} Receipts
-                </span>
-              </div>
+                  <div className="glass-card p-3.5 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Amount</p>
+                    <p className="text-xl font-black text-emerald-700 mt-1">
+                      ₹{(dailyData?.summary?.collectedAmount ?? 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] text-emerald-800 font-semibold block mt-0.5">
+                      {(dailyData?.summary?.offRouteCollected || 0) > 0
+                        ? `₹${(dailyData?.summary?.routeCollected || 0).toLocaleString('en-IN')} route + ₹${(dailyData?.summary?.offRouteCollected || 0).toLocaleString('en-IN')} recovery • ${dailyData?.payments?.length || 0} Receipts`
+                        : `Repayments on route • ${dailyData?.payments?.length || 0} Receipts`}
+                    </span>
+                  </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Shortfall</p>
-                <p className="text-xl font-black text-rose-600 mt-1">
-                  ₹{(dailyData?.summary?.shortfall || 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
-                  Expected due − route collected
-                </span>
-              </div>
+                  <div className="glass-card p-3.5 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Shortfall</p>
+                    <p className="text-xl font-black text-rose-600 mt-1">
+                      ₹{(dailyData?.summary?.shortfall ?? 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
+                      {isDateRangeMode ? 'Unpaid due balance in range' : 'Route uncollected target'}
+                    </span>
+                  </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Document Charges</p>
-                <p className="text-xl font-black text-amber-900 mt-1">
-                  ₹{(dailyData?.summary?.docCharges || 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] text-amber-800 font-medium block mt-0.5">
-                  Collected upfront on loans given
-                </span>
-              </div>
+                  <div className="glass-card p-3.5 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Document Charges</p>
+                    <p className="text-xl font-black text-amber-900 mt-1">
+                      ₹{(dailyData?.summary?.docCharges || 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] text-amber-800 font-medium block mt-0.5">
+                      Collected upfront on loans given
+                    </span>
+                  </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-emerald-300 bg-emerald-50/40 shadow-xs">
-                <p className="text-[10px] font-bold text-emerald-900 uppercase tracking-wider">Total Collected</p>
-                <p className="text-xl font-black text-emerald-800 mt-1">
-                  ₹{(dailyData?.summary?.totalCollected || 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] text-emerald-700 font-bold block mt-0.5">
-                  Repayments + Upfront Doc Charges
-                </span>
-              </div>
-            </div>
+                  <div className="glass-card p-3.5 rounded-2xl border-emerald-400/50 dark:border-emerald-700/50">
+                    <p className="text-[10px] font-bold text-emerald-900 uppercase tracking-wider">Total Collected</p>
+                    <p className="text-xl font-black text-emerald-800 mt-1">
+                      ₹{(dailyData?.summary?.totalCollected || 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] text-emerald-700 font-bold block mt-0.5">
+                      Repayments + Upfront Doc Charges
+                    </span>
+                  </div>
+                </div>
 
-            {/* Row 2: Loans Disbursed, Interest Given & Collections Component Breakdown */}
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Total Loan Given</p>
-                <p className="text-xl font-black text-stone-900 mt-1">
-                  ₹{(dailyData?.summary?.totalLoanGiven ?? dailyData?.summary?.totalDisbursed ?? 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] font-black text-amber-800 bg-amber-100/70 px-1.5 py-0.5 rounded border border-amber-300/60 inline-block mt-0.5">
-                  {dailyData?.summary?.disbursementCount || 0} Loans Given
-                </span>
-              </div>
+                {/* Row 2: Loans Disbursed, Interest Given & Collections Component Breakdown */}
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                  <div className="glass-card p-3.5 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Total Loan Given</p>
+                    <p className="text-xl font-black text-stone-900 mt-1">
+                      ₹{(dailyData?.summary?.totalLoanGiven ?? dailyData?.summary?.totalDisbursed ?? 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] font-black text-amber-800 bg-amber-100/70 px-1.5 py-0.5 rounded border border-amber-300/60 inline-block mt-0.5">
+                      {dailyData?.summary?.disbursementCount || 0} Loans Given
+                    </span>
+                  </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Contractual Interest</p>
-                <p className="text-xl font-black text-amber-900 mt-1">
-                  ₹{(dailyData?.summary?.interestGiven || 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
-                  Contractual interest to collect on loans given
-                </span>
-              </div>
+                  <div className="glass-card p-3.5 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Contractual Interest</p>
+                    <p className="text-xl font-black text-amber-900 mt-1">
+                      ₹{(dailyData?.summary?.interestGiven || 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
+                      Contractual interest to collect on loans given
+                    </span>
+                  </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Principal</p>
-                <p className="text-xl font-black text-stone-900 mt-1">
-                  ₹{(dailyData?.summary?.collectedPrincipal || 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
-                  Principal portion realized
-                </span>
-              </div>
+                  <div className="glass-card p-3.5 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Principal</p>
+                    <p className="text-xl font-black text-stone-900 mt-1">
+                      ₹{(dailyData?.summary?.collectedPrincipal || 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
+                      Principal portion realized
+                    </span>
+                  </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Interest</p>
-                <p className="text-xl font-black text-amber-800 mt-1">
-                  ₹{(dailyData?.summary?.collectedInterest || 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
-                  Interest portion realized
-                </span>
-              </div>
+                  <div className="glass-card p-3.5 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Interest</p>
+                    <p className="text-xl font-black text-amber-800 mt-1">
+                      ₹{(dailyData?.summary?.collectedInterest || 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
+                      Interest portion realized
+                    </span>
+                  </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Savings</p>
-                <p className="text-xl font-black text-emerald-700 mt-1">
-                  ₹{(dailyData?.summary?.collectedSavings || 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
-                  Savings portion realized
-                </span>
-              </div>
-            </div>
+                  <div className="glass-card p-3.5 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Savings</p>
+                    <p className="text-xl font-black text-emerald-700 mt-1">
+                      ₹{(dailyData?.summary?.collectedSavings || 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
+                      Savings portion realized
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
+
+          {!isDailyLoading && (
+            <ReportOperationalStrip
+              totalCash={dailyData?.summary?.totalCash}
+              totalDigital={dailyData?.summary?.totalDigital}
+              totalExpenses={dailyData?.summary?.totalExpenses}
+              expenseCount={dailyData?.expenses?.length || 0}
+              netCashflow={dailyData?.summary?.netCashflow}
+              routeCollected={dailyData?.summary?.routeCollected}
+              offRouteCollected={dailyData?.summary?.offRouteCollected}
+            />
+          )}
 
           {/* Collections Received Table */}
-          <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
-            <div className="p-4 bg-[#f6f0e4] border-b border-[#ded3be] flex items-center justify-between">
-              <h3 className="text-sm font-black text-stone-900 flex items-center gap-2">
-                <Coins className="w-4 h-4 text-emerald-700" />
-                <span>Collections Received ({dailyData?.payments?.length || 0})</span>
-              </h3>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#fbf7f0] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
-                  <tr>
-                    <th className="px-4 py-3">Receipt #</th>
-                    {isDateRangeMode && <th className="px-4 py-3">Date</th>}
-                    <th className="px-4 py-3">Borrower / Phone</th>
-                    <th className="px-4 py-3">Group & Day</th>
-                    <th className="px-4 py-3">Collector</th>
-                    <th className="px-4 py-3">Mode</th>
-                    <th className="px-4 py-3 text-right">Amount (₹)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#ece3d4]">
-                  {isDailyLoading ? (
-                    <tr><td colSpan={isDateRangeMode ? 7 : 6} className="text-center py-8 text-stone-400">Loading daily transactions...</td></tr>
-                  ) : dailyData?.payments?.length > 0 ? (
-                    dailyData.payments.map((p: any) => (
-                      <tr key={p._id} className="hover:bg-[#faf6ee] transition">
-                        <td className="px-4 py-3 font-mono font-bold text-stone-800">{p.receiptNumber}</td>
-                        {isDateRangeMode && (
-                          <td className="px-4 py-3 font-mono text-[11px] text-stone-600">
-                            {p.paymentDate ? new Date(p.paymentDate).toLocaleDateString('en-IN') : '-'}
-                          </td>
-                        )}
-                        <td className="px-4 py-3">
-                          <span className="font-bold text-stone-900 block">{p.customerId?.name}</span>
-                          <span className="font-mono text-[11px] text-stone-500">{p.customerId?.phone || '-'}</span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="font-semibold text-stone-800 block">{p.groupId?.name}</span>
-                          <span className="text-[10px] font-bold uppercase text-amber-800">{p.groupId?.collectionDay}</span>
-                        </td>
-                        <td className="px-4 py-3 font-medium text-stone-700">{p.collectorId?.name || 'Staff'}</td>
-                        <td className="px-4 py-3">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#f6f0e4] text-stone-800 border border-[#ded3be]">
-                            {p.paymentMethod}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-right font-black text-emerald-700 text-sm">
-                          ₹{p.amount?.toLocaleString('en-IN')}
-                        </td>
-                      </tr>
-                    ))
-                  ) : (
-                    <tr><td colSpan={isDateRangeMode ? 7 : 6} className="text-center py-8 text-stone-400">No collections recorded in this period.</td></tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <CollectionsDetailTable
+            payments={dailyData?.payments || []}
+            isLoading={isDailyLoading}
+            showDate={isDateRangeMode}
+            showBranch={!selectedBranchId}
+          />
 
           {/* Loans Disbursed Table */}
-          <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
-            <div className="p-4 bg-[#f6f0e4] border-b border-[#ded3be] flex items-center justify-between">
-              <h3 className="text-sm font-black text-stone-900 flex items-center gap-2">
-                <HandCoins className="w-4 h-4 text-amber-800" />
-                <span>Loans Disbursed ({dailyData?.disbursements?.length || 0})</span>
-              </h3>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#fbf7f0] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
-                  <tr>
-                    <th className="px-4 py-3">Account #</th>
-                    {isDateRangeMode && <th className="px-4 py-3">Date</th>}
-                    <th className="px-4 py-3">Borrower / Phone</th>
-                    <th className="px-4 py-3">Group Name</th>
-                    <th className="px-4 py-3">Principal (₹)</th>
-                    <th className="px-4 py-3">Doc Charge (₹)</th>
-                    <th className="px-4 py-3">Contract Payable (₹)</th>
-                    <th className="px-4 py-3 text-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#ece3d4]">
-                  {isDailyLoading ? (
-                    <tr><td colSpan={isDateRangeMode ? 8 : 7} className="text-center py-8 text-stone-400">Loading disbursements...</td></tr>
-                  ) : dailyData?.disbursements?.length > 0 ? (
-                    dailyData.disbursements.map((d: any) => (
-                      <tr key={d._id} className="hover:bg-[#faf6ee] transition font-medium">
-                        <td className="px-4 py-3 font-mono font-bold text-stone-800">{d.loanNumber}</td>
-                        {isDateRangeMode && (
-                          <td className="px-4 py-3 font-mono text-[11px] text-stone-600">
-                            {d.disbursedDate ? new Date(d.disbursedDate).toLocaleDateString('en-IN') : '-'}
-                          </td>
-                        )}
-                        <td className="px-4 py-3">
-                          <span className="font-bold text-stone-900 block">{d.customerId?.name}</span>
-                          <span className="font-mono text-[11px] text-stone-500">{d.customerId?.phone || '-'}</span>
-                        </td>
-                        <td className="px-4 py-3 font-semibold text-amber-950">{d.groupId?.name || '-'}</td>
-                        <td className="px-4 py-3 font-black text-stone-900">₹{d.principal?.toLocaleString('en-IN')}</td>
-                        <td className="px-4 py-3 font-bold text-amber-800">₹{d.docCharges?.toLocaleString('en-IN')}</td>
-                        <td className="px-4 py-3 font-bold text-stone-700">₹{d.totalPayable?.toLocaleString('en-IN')}</td>
-                        <td className="px-4 py-3 text-right">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                            {d.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))
-                  ) : (
-                    <tr><td colSpan={isDateRangeMode ? 8 : 7} className="text-center py-8 text-stone-400 font-medium">No loans disbursed in this period.</td></tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <DisbursementsDetailTable
+            disbursements={dailyData?.disbursements || []}
+            isLoading={isDailyLoading}
+            showDate={isDateRangeMode}
+            showBranch={!selectedBranchId}
+          />
+
+          {/* Approved Operational Expenses Table */}
+          <ExpensesDetailTable
+            expenses={dailyData?.expenses || []}
+            isLoading={isDailyLoading}
+            showBranch={!selectedBranchId}
+          />
         </div>
       )}
 
@@ -613,56 +601,73 @@ export const Reports: React.FC = () => {
       {/* ======================================================== */}
       {activeTab === 'WEEKLY' && (
         <div className="space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
             <div>
               <h3 className="text-sm font-black text-stone-900">Weekly Route Performance & Collections</h3>
-              <p className="text-xs text-stone-500">Field Route collection register analysis (Monday to Sunday)</p>
+              <p className="text-xs text-stone-500">
+                Field Route collection register analysis (Monday to Sunday
+                {weeklyData?.weekStartDate && weeklyData?.weekEndDate
+                  ? ` • ${new Date(`${weeklyData.weekStartDate}T12:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' })} – ${new Date(`${weeklyData.weekEndDate}T12:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })}`
+                  : ''})
+              </p>
             </div>
 
             <button
               onClick={() => handleExport('weekly/export')}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-[#251b14] hover:bg-[#34271e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+              disabled={exportLoading === 'weekly/export'}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#251b14] hover:bg-[#34271e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5 text-amber-400" />
-              <span>Export Weekly Report (.xlsx)</span>
+              <span>{exportLoading === 'weekly/export' ? 'Exporting...' : 'Export Weekly Report (.xlsx)'}</span>
             </button>
           </div>
 
           {/* Weekly 10 Canonical Summary KPI Cards */}
           <div className="space-y-3">
+            {isWeeklyLoading ? (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                  <GlassStatCardSkeleton count={5} />
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                  <GlassStatCardSkeleton count={5} />
+                </div>
+              </>
+            ) : (
+              <>
             {/* Row 1: Weekly Route Targets & Total Inflows */}
             <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Expected Due</p>
                 <p className="text-xl font-black text-amber-950 mt-1">
-                  ₹{(weeklyData?.summary?.expectedDue || weeklyData?.summary?.weeklyExpected || 0).toLocaleString('en-IN')}
+                  ₹{(weeklyData?.summary?.expectedDue ?? weeklyData?.summary?.weeklyExpected ?? 0).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
                   {weeklyData?.summary?.totalScheduledGroups || 0} Groups • {weeklyData?.summary?.totalActiveBorrowers || 0} Borrowers
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Amount</p>
                 <p className="text-xl font-black text-emerald-700 mt-1">
-                  ₹{(weeklyData?.summary?.collectedAmount || weeklyData?.summary?.weeklyCollected || 0).toLocaleString('en-IN')}
+                  ₹{(weeklyData?.summary?.collectedAmount ?? weeklyData?.summary?.weeklyCollected ?? 0).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] text-emerald-800 font-semibold block mt-0.5">
-                  {weeklyData?.summary?.overallEfficiency || 0}% Route Efficiency
+                  {weeklyData?.summary?.routeEfficiency ?? weeklyData?.summary?.overallEfficiency ?? 0}% Route • {weeklyData?.payments?.length || 0} Receipts
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Shortfall</p>
                 <p className="text-xl font-black text-rose-600 mt-1">
-                  ₹{(weeklyData?.summary?.shortfall || weeklyData?.summary?.weeklyShortfall || 0).toLocaleString('en-IN')}
+                  ₹{(weeklyData?.summary?.shortfall ?? weeklyData?.summary?.weeklyShortfall ?? 0).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
-                  Weekly route deficit
+                  Weekly scheduled route deficit
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Document Charges</p>
                 <p className="text-xl font-black text-amber-900 mt-1">
                   ₹{(weeklyData?.summary?.docCharges || 0).toLocaleString('en-IN')}
@@ -672,10 +677,10 @@ export const Reports: React.FC = () => {
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-emerald-300 bg-emerald-50/40 shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl border-emerald-400/50 dark:border-emerald-700/50">
                 <p className="text-[10px] font-bold text-emerald-900 uppercase tracking-wider">Total Collected</p>
                 <p className="text-xl font-black text-emerald-800 mt-1">
-                  ₹{(weeklyData?.summary?.totalCollected ?? (((weeklyData?.summary?.collectedAmount || weeklyData?.summary?.weeklyCollected || 0)) + (weeklyData?.summary?.docCharges || 0))).toLocaleString('en-IN')}
+                  ₹{(weeklyData?.summary?.totalCollected ?? (((weeklyData?.summary?.collectedAmount ?? weeklyData?.summary?.weeklyCollected ?? 0)) + (weeklyData?.summary?.docCharges || 0))).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] text-emerald-700 font-bold block mt-0.5">
                   Repayments + Upfront Doc Charges
@@ -685,17 +690,17 @@ export const Reports: React.FC = () => {
 
             {/* Row 2: Weekly Disbursed Principal, Interest Given & Collections Component Breakdown */}
             <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Total Loan Given</p>
                 <p className="text-xl font-black text-stone-900 mt-1">
-                  ₹{(weeklyData?.summary?.totalLoanGiven || weeklyData?.summary?.weeklyDisbursedAmount || 0).toLocaleString('en-IN')}
+                  ₹{(weeklyData?.summary?.totalLoanGiven ?? weeklyData?.summary?.weeklyDisbursedAmount ?? 0).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] font-black text-amber-800 bg-amber-100/70 px-1.5 py-0.5 rounded border border-amber-300/60 inline-block mt-0.5">
-                  {weeklyData?.summary?.disbursementCount || weeklyData?.summary?.weeklyDisbursedCount || 0} Loans Given
+                  {weeklyData?.summary?.disbursementCount ?? weeklyData?.summary?.weeklyDisbursedCount ?? 0} Loans Given
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Contractual Interest</p>
                 <p className="text-xl font-black text-amber-900 mt-1">
                   ₹{(weeklyData?.summary?.interestGiven || 0).toLocaleString('en-IN')}
@@ -705,7 +710,7 @@ export const Reports: React.FC = () => {
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Principal</p>
                 <p className="text-xl font-black text-stone-900 mt-1">
                   ₹{(weeklyData?.summary?.collectedPrincipal || 0).toLocaleString('en-IN')}
@@ -715,7 +720,7 @@ export const Reports: React.FC = () => {
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Interest</p>
                 <p className="text-xl font-black text-amber-800 mt-1">
                   ₹{(weeklyData?.summary?.collectedInterest || 0).toLocaleString('en-IN')}
@@ -725,7 +730,7 @@ export const Reports: React.FC = () => {
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Savings</p>
                 <p className="text-xl font-black text-emerald-700 mt-1">
                   ₹{(weeklyData?.summary?.collectedSavings || 0).toLocaleString('en-IN')}
@@ -735,55 +740,150 @@ export const Reports: React.FC = () => {
                 </span>
               </div>
             </div>
-          </div>
+          </>
+        )}
+      </div>
 
-          {/* Day-by-Day Breakdown Table (Includes Loans Disbursed) */}
-          <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
-            <div className="p-4 bg-[#f6f0e4] border-b border-[#ded3be]">
-              <h3 className="text-sm font-black text-stone-900">Route Day Breakdown</h3>
+          {!isWeeklyLoading && (
+            <ReportOperationalStrip
+              totalCash={weeklyData?.summary?.totalCash}
+              totalDigital={weeklyData?.summary?.totalDigital}
+              totalExpenses={weeklyData?.summary?.totalExpenses}
+              expenseCount={weeklyData?.expenses?.length || 0}
+              netCashflow={weeklyData?.summary?.netCashflow}
+              routeCollected={weeklyData?.summary?.routeCollected}
+              offRouteCollected={weeklyData?.summary?.offRouteCollected}
+            />
+          )}
+
+          {/* Day-by-Day Breakdown Table (Route Target, On-Route, Late Recoveries, Disbursed & Expenses) */}
+          <div className="glass-card rounded-2xl overflow-hidden">
+            <div className="p-4 bg-[#f6f0e4] border-b border-[#ded3be] flex items-center justify-between">
+              <h3 className="text-sm font-black text-stone-900">Route Day Breakdown (Mon–Sun)</h3>
+              <span className="text-[11px] font-bold text-stone-600">
+                On-Route + Off-Route Recoveries = Total Collected
+              </span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#fbf7f0] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
                   <tr>
-                    <th className="px-4 py-3">Route Day</th>
-                    <th className="px-4 py-3">Scheduled Groups</th>
-                    <th className="px-4 py-3">Active Borrowers</th>
-                    <th className="px-4 py-3">Expected Target (₹)</th>
-                    <th className="px-4 py-3">Collected (₹)</th>
-                    <th className="px-4 py-3">Shortfall (₹)</th>
-                    <th className="px-4 py-3">Disbursed (₹)</th>
-                    <th className="px-4 py-3 text-right">Recovery Rate</th>
+                    <SortableTh label="Route Day" sortKey="day" sortState={reportSorts.weeklyDays || null} onSort={(k, d) => toggleReportSort('weeklyDays', k, d)} />
+                    <SortableTh label="Groups" sortKey="groupsCount" sortState={reportSorts.weeklyDays || null} onSort={(k, d) => toggleReportSort('weeklyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Borrowers" sortKey="borrowersCount" sortState={reportSorts.weeklyDays || null} onSort={(k, d) => toggleReportSort('weeklyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Expected Target (₹)" sortKey="expected" sortState={reportSorts.weeklyDays || null} onSort={(k, d) => toggleReportSort('weeklyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="On-Route (₹)" sortKey="routeCollected" sortState={reportSorts.weeklyDays || null} onSort={(k, d) => toggleReportSort('weeklyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Recovery (₹)" sortKey="offRouteCollected" sortState={reportSorts.weeklyDays || null} onSort={(k, d) => toggleReportSort('weeklyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Total Collected (₹)" sortKey="collected" sortState={reportSorts.weeklyDays || null} onSort={(k, d) => toggleReportSort('weeklyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Shortfall (₹)" sortKey="shortfall" sortState={reportSorts.weeklyDays || null} onSort={(k, d) => toggleReportSort('weeklyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Disbursed (₹)" sortKey="disbursedAmount" sortState={reportSorts.weeklyDays || null} onSort={(k, d) => toggleReportSort('weeklyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Expenses (₹)" sortKey="expensesAmount" sortState={reportSorts.weeklyDays || null} onSort={(k, d) => toggleReportSort('weeklyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Route %" sortKey="routeEfficiency" sortState={reportSorts.weeklyDays || null} onSort={(k, d) => toggleReportSort('weeklyDays', k, d)} align="right" defaultDir="desc" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ece3d4]">
                   {isWeeklyLoading ? (
-                    <tr><td colSpan={8} className="text-center py-8 text-stone-400">Loading weekly routes...</td></tr>
-                  ) : weeklyData?.days?.map((d: any) => (
+                    <tr><td colSpan={11} className="text-center py-8 text-stone-400">Loading weekly routes...</td></tr>
+                  ) : sortRowsByKey(weeklyData?.days || [], reportSorts.weeklyDays || null, {
+                    day: (d: any) => d.dateKey || d.day || '',
+                    groupsCount: (d: any) => Number(d.groupsCount || 0),
+                    borrowersCount: (d: any) => Number(d.borrowersCount || 0),
+                    expected: (d: any) => Number(d.expected || 0),
+                    routeCollected: (d: any) => Number(d.routeCollected ?? d.collected ?? 0),
+                    offRouteCollected: (d: any) => Number(d.offRouteCollected || 0),
+                    collected: (d: any) => Number(d.collected || 0),
+                    shortfall: (d: any) => Number(d.shortfall || 0),
+                    disbursedAmount: (d: any) => Number(d.disbursedAmount || 0),
+                    expensesAmount: (d: any) => Number(d.expensesAmount || 0),
+                    routeEfficiency: (d: any) => Number(d.routeEfficiency ?? d.efficiency ?? 0)
+                  }).map((d: any) => (
                     <tr key={d.day} className="hover:bg-[#faf6ee] transition font-medium">
-                      <td className="px-4 py-3 font-bold text-stone-900 flex items-center gap-2">
-                        <span className="w-2 h-2 rounded-full bg-amber-600" />
-                        <span>{d.day} ROUTE</span>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2 font-bold text-stone-900">
+                          <span className="w-2 h-2 rounded-full bg-amber-600 shrink-0" />
+                          <span>{d.day}</span>
+                        </div>
+                        {d.dateKey && (
+                          <span className="font-mono text-[10px] text-stone-500 pl-4 block">
+                            {new Date(`${d.dateKey}T12:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' })}
+                          </span>
+                        )}
                       </td>
-                      <td className="px-4 py-3">{d.groupsCount} Groups</td>
-                      <td className="px-4 py-3">{d.borrowersCount} Borrowers</td>
-                      <td className="px-4 py-3 font-bold text-stone-900">₹{d.expected?.toLocaleString('en-IN')}</td>
-                      <td className="px-4 py-3 font-bold text-emerald-700">₹{d.collected?.toLocaleString('en-IN')}</td>
-                      <td className="px-4 py-3 font-bold text-rose-700">₹{d.shortfall?.toLocaleString('en-IN')}</td>
-                      <td className="px-4 py-3 font-bold text-amber-950">
+                      <td className="px-4 py-3 text-right">{d.groupsCount}</td>
+                      <td className="px-4 py-3 text-right">{d.borrowersCount}</td>
+                      <td className="px-4 py-3 text-right font-bold text-stone-900">₹{(d.expected || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-3 text-right font-bold text-emerald-700">₹{(d.routeCollected ?? d.collected ?? 0).toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-3 text-right font-semibold text-amber-800">₹{(d.offRouteCollected || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-3 text-right font-black text-emerald-800">₹{(d.collected || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-3 text-right font-bold text-rose-700">₹{(d.shortfall || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-3 text-right font-bold text-amber-950 whitespace-nowrap">
                         {d.disbursedAmount > 0 ? `₹${d.disbursedAmount.toLocaleString('en-IN')} (${d.disbursedCount})` : '₹0'}
+                      </td>
+                      <td className="px-4 py-3 text-right font-bold text-rose-700 whitespace-nowrap">
+                        ₹{(d.expensesAmount || 0).toLocaleString('en-IN')}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-                          {d.efficiency}%
+                          {d.routeEfficiency ?? d.efficiency ?? 0}%
                         </span>
                       </td>
                     </tr>
                   ))}
                 </tbody>
+                {!isWeeklyLoading && weeklyData?.days?.length > 0 && (
+                  <tfoot className="bg-[#f6f0e4] border-t-2 border-[#ded3be] font-black text-stone-900">
+                    <tr>
+                      <td className="px-4 py-2.5 text-xs uppercase tracking-wider">Weekly Total</td>
+                      <td className="px-4 py-2.5 text-right">{weeklyData?.summary?.totalScheduledGroups || 0}</td>
+                      <td className="px-4 py-2.5 text-right">{weeklyData?.summary?.totalActiveBorrowers || 0}</td>
+                      <td className="px-4 py-2.5 text-right">₹{(weeklyData?.summary?.expectedDue || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-2.5 text-right text-emerald-700">₹{(weeklyData?.summary?.routeCollected || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-2.5 text-right text-amber-800">₹{(weeklyData?.summary?.offRouteCollected || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-2.5 text-right text-emerald-800">₹{(weeklyData?.summary?.collectedAmount || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-2.5 text-right text-rose-700">₹{(weeklyData?.summary?.shortfall || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-2.5 text-right">₹{(weeklyData?.summary?.totalLoanGiven || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-2.5 text-right text-rose-700">₹{(weeklyData?.summary?.totalExpenses || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-4 py-2.5 text-right">{weeklyData?.summary?.routeEfficiency ?? weeklyData?.summary?.overallEfficiency ?? 0}%</td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           </div>
+
+          {/* Group-Wise Weekly Route Register */}
+          <WeeklyGroupsRegisterTable
+            days={weeklyData?.days || []}
+            isLoading={isWeeklyLoading}
+            showBranch={!selectedBranchId}
+          />
+
+          {/* Weekly Detailed Tables (Matching Daily Reports) */}
+          <CollectionsDetailTable
+            payments={weeklyData?.payments || []}
+            isLoading={isWeeklyLoading}
+            showDate
+            showBranch={!selectedBranchId}
+            title="Weekly Collections Received"
+            emptyText="No collections recorded this week."
+          />
+
+          <DisbursementsDetailTable
+            disbursements={weeklyData?.disbursements || []}
+            isLoading={isWeeklyLoading}
+            showDate
+            showBranch={!selectedBranchId}
+            title="Loans Disbursed This Week"
+            emptyText="No loans disbursed this week."
+          />
+
+          <ExpensesDetailTable
+            expenses={weeklyData?.expenses || []}
+            isLoading={isWeeklyLoading}
+            showBranch={!selectedBranchId}
+            title="Weekly Approved Operational Expenses"
+            emptyText="No approved expenses recorded this week."
+          />
         </div>
       )}
 
@@ -792,9 +892,9 @@ export const Reports: React.FC = () => {
       {/* ======================================================== */}
       {activeTab === 'MONTHLY' && (
         <div className="space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
             <div className="flex items-center gap-3">
-              <span className="text-xs font-bold text-stone-700">Select Month & Year:</span>
+              <span className="text-xs font-bold text-stone-700">Select Month &amp; Year:</span>
               <select
                 value={selectedMonth}
                 onChange={(e) => setSelectedMonth(Number(e.target.value))}
@@ -816,62 +916,74 @@ export const Reports: React.FC = () => {
             </div>
 
             <button
-              onClick={() => handleExport('monthly/export', { year: selectedYear, month: selectedMonth })}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-[#251b14] hover:bg-[#34271e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+              onClick={() => handleExport('monthly/export', { year: selectedYear, month: selectedMonth }, `monthly_report_${selectedYear}_${selectedMonth}`)}
+              disabled={exportLoading === 'monthly/export'}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#251b14] hover:bg-[#34271e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5 text-amber-400" />
-              <span>Export Monthly Report (.xlsx)</span>
+              <span>{exportLoading === 'monthly/export' ? 'Exporting...' : 'Export Monthly Report (.xlsx)'}</span>
             </button>
           </div>
 
           {/* Monthly 10 Canonical Summary KPI Cards */}
           <div className="space-y-3">
+            {isMonthlyLoading ? (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                  <GlassStatCardSkeleton count={5} />
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                  <GlassStatCardSkeleton count={5} />
+                </div>
+              </>
+            ) : (
+              <>
             {/* Row 1: Monthly Route Targets & Total Inflows */}
             <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Expected Due</p>
                 <p className="text-xl font-black text-amber-950 mt-1">
-                  ₹{(monthlyData?.summary?.expectedDue || monthlyData?.summary?.targetToCollect || 0).toLocaleString('en-IN')}
+                  ₹{(monthlyData?.summary?.expectedDue ?? monthlyData?.summary?.targetToCollect ?? 0).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
                   Scheduled due for {monthlyData?.monthName || 'month'}
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Amount</p>
                 <p className="text-xl font-black text-emerald-700 mt-1">
-                  ₹{(monthlyData?.summary?.collectedAmount || monthlyData?.summary?.totalCollected || 0).toLocaleString('en-IN')}
+                  ₹{(monthlyData?.summary?.collectedAmount ?? 0).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] text-emerald-800 font-semibold block mt-0.5">
-                  {monthlyData?.summary?.recoveryPercentage || 0}% Recovery Efficiency
+                  {monthlyData?.summary?.recoveryPercentage || 0}% Recovery • {monthlyData?.payments?.length || 0} Receipts
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Shortfall</p>
                 <p className="text-xl font-black text-rose-600 mt-1">
-                  ₹{(monthlyData?.summary?.shortfall ?? Math.max(0, (monthlyData?.summary?.targetToCollect || 0) - (monthlyData?.summary?.totalCollected || 0))).toLocaleString('en-IN')}
+                  ₹{(monthlyData?.summary?.shortfall ?? 0).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] text-stone-500 font-medium block mt-0.5">
-                  Uncollected this month
+                  Unpaid installments due in {monthlyData?.monthName || 'month'}
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Document Charges</p>
                 <p className="text-xl font-black text-amber-900 mt-1">
-                  ₹{(monthlyData?.summary?.docCharges || monthlyData?.summary?.totalDocCharges || 0).toLocaleString('en-IN')}
+                  ₹{(monthlyData?.summary?.docCharges ?? monthlyData?.summary?.totalDocCharges ?? 0).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] text-amber-800 font-medium block mt-0.5">
                   Collected upfront this month
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-emerald-300 bg-emerald-50/40 shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl border-emerald-400/50 dark:border-emerald-700/50">
                 <p className="text-[10px] font-bold text-emerald-900 uppercase tracking-wider">Total Collected</p>
                 <p className="text-xl font-black text-emerald-800 mt-1">
-                  ₹{(monthlyData?.summary?.totalCollected ?? (((monthlyData?.summary?.collectedAmount || 0)) + (monthlyData?.summary?.docCharges || 0))).toLocaleString('en-IN')}
+                  ₹{(monthlyData?.summary?.totalCollected ?? (((monthlyData?.summary?.collectedAmount ?? 0)) + (monthlyData?.summary?.docCharges || 0))).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] text-emerald-700 font-bold block mt-0.5">
                   Repayments + Upfront Doc Charges
@@ -881,17 +993,17 @@ export const Reports: React.FC = () => {
 
             {/* Row 2: Monthly Disbursed Principal, Interest Given & Collections Component Breakdown */}
             <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Total Loan Given</p>
                 <p className="text-xl font-black text-stone-900 mt-1">
-                  ₹{(monthlyData?.summary?.totalLoanGiven || monthlyData?.summary?.totalPrincipalDisbursed || 0).toLocaleString('en-IN')}
+                  ₹{(monthlyData?.summary?.totalLoanGiven ?? monthlyData?.summary?.totalPrincipalDisbursed ?? 0).toLocaleString('en-IN')}
                 </p>
                 <span className="text-[10px] font-black text-amber-800 bg-amber-100/70 px-1.5 py-0.5 rounded border border-amber-300/60 inline-block mt-0.5">
                   {monthlyData?.summary?.disbursementCount || 0} Loans Given
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Contractual Interest</p>
                 <p className="text-xl font-black text-amber-900 mt-1">
                   ₹{(monthlyData?.summary?.interestGiven || 0).toLocaleString('en-IN')}
@@ -901,7 +1013,7 @@ export const Reports: React.FC = () => {
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Principal</p>
                 <p className="text-xl font-black text-stone-900 mt-1">
                   ₹{(monthlyData?.summary?.collectedPrincipal || 0).toLocaleString('en-IN')}
@@ -911,7 +1023,7 @@ export const Reports: React.FC = () => {
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Interest</p>
                 <p className="text-xl font-black text-amber-800 mt-1">
                   ₹{(monthlyData?.summary?.collectedInterest || 0).toLocaleString('en-IN')}
@@ -921,7 +1033,7 @@ export const Reports: React.FC = () => {
                 </span>
               </div>
 
-              <div className="bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+              <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Collected Savings</p>
                 <p className="text-xl font-black text-emerald-700 mt-1">
                   ₹{(monthlyData?.summary?.collectedSavings || 0).toLocaleString('en-IN')}
@@ -931,54 +1043,118 @@ export const Reports: React.FC = () => {
                 </span>
               </div>
             </div>
-          </div>
+          </>
+        )}
+      </div>
 
-          {/* Monthly Disbursements List */}
-          <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
+          {!isMonthlyLoading && (
+            <ReportOperationalStrip
+              totalCash={monthlyData?.summary?.totalCash}
+              totalDigital={monthlyData?.summary?.totalDigital}
+              totalExpenses={monthlyData?.summary?.totalExpenses}
+              expenseCount={monthlyData?.expenses?.length || 0}
+              netCashflow={monthlyData?.summary?.netCashflow ?? monthlyData?.summary?.netOperationalSurplus}
+              closedLoansCount={monthlyData?.summary?.closedLoansCount || 0}
+            />
+          )}
+
+          {/* Day-by-Day Activity Explanation Table for Selected Month */}
+          <div className="glass-card rounded-2xl overflow-hidden">
             <div className="p-4 bg-[#f6f0e4] border-b border-[#ded3be] flex items-center justify-between">
               <h3 className="text-sm font-black text-stone-900">
-                Loans Disbursed in {monthlyData?.monthName} {monthlyData?.year} ({monthlyData?.loansDisbursed?.length || 0})
+                Day-by-Day Ledger Summary — {monthlyData?.monthName} {monthlyData?.year}
               </h3>
+              <span className="text-[11px] font-bold text-stone-600">
+                {monthlyData?.dailyBreakdown?.length || 0} Active Days
+              </span>
             </div>
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto max-h-[440px] overflow-y-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-[#fbf7f0] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
+                <thead className="bg-[#fbf7f0] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be] sticky top-0 z-10">
                   <tr>
-                    <th className="px-4 py-3">Loan Account #</th>
-                    <th className="px-4 py-3">Borrower Name</th>
-                    <th className="px-4 py-3">Disbursed Date</th>
-                    <th className="px-4 py-3">Group</th>
-                    <th className="px-4 py-3">Principal (₹)</th>
-                    <th className="px-4 py-3">Doc Charge (₹)</th>
-                    <th className="px-4 py-3 text-right">Status</th>
+                    <SortableTh label="Date & Day" sortKey="dateKey" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} />
+                    <SortableTh label="Receipts" sortKey="collectionCount" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Collections (₹)" sortKey="collectedAmount" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Cash / Digital" sortKey="cashAmount" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Disbursed (₹)" sortKey="disbursedAmount" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Doc Charges (₹)" sortKey="docCharges" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Expenses (₹)" sortKey="expensesAmount" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Scheduled Due (₹)" sortKey="expectedDue" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Net Day Cashflow (₹)" sortKey="netCashflow" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ece3d4]">
                   {isMonthlyLoading ? (
-                    <tr><td colSpan={7} className="text-center py-8 text-stone-400">Loading monthly ledger...</td></tr>
-                  ) : monthlyData?.loansDisbursed?.length > 0 ? (
-                    monthlyData.loansDisbursed.map((l: any) => (
-                      <tr key={l._id} className="hover:bg-[#faf6ee] transition font-medium">
-                        <td className="px-4 py-3 font-mono font-bold text-stone-800">{l.loanNumber}</td>
-                        <td className="px-4 py-3 font-bold text-stone-900">{l.customerId?.name}</td>
-                        <td className="px-4 py-3 text-stone-600">{new Date(l.disbursedDate).toLocaleDateString('en-IN')}</td>
-                        <td className="px-4 py-3 text-amber-900 font-semibold">{l.groupId?.name || '-'}</td>
-                        <td className="px-4 py-3 font-bold text-stone-900">₹{l.principal?.toLocaleString('en-IN')}</td>
-                        <td className="px-4 py-3 font-bold text-amber-800">₹{l.docCharges?.toLocaleString('en-IN')}</td>
-                        <td className="px-4 py-3 text-right">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                            {l.status}
+                    <tr><td colSpan={9} className="text-center py-8 text-stone-400">Loading day-by-day summary...</td></tr>
+                  ) : monthlyData?.dailyBreakdown?.length > 0 ? (
+                    sortRowsByKey(monthlyData.dailyBreakdown, reportSorts.monthlyDays || null, {
+                      dateKey: (d: any) => d.dateKey || '',
+                      collectionCount: (d: any) => Number(d.collectionCount || 0),
+                      collectedAmount: (d: any) => Number(d.collectedAmount || 0),
+                      cashAmount: (d: any) => Number(d.cashAmount || 0),
+                      disbursedAmount: (d: any) => Number(d.disbursedAmount || 0),
+                      docCharges: (d: any) => Number(d.docCharges || 0),
+                      expensesAmount: (d: any) => Number(d.expensesAmount || 0),
+                      expectedDue: (d: any) => Number(d.expectedDue || 0),
+                      netCashflow: (d: any) => Number(d.netCashflow || 0)
+                    }).map((d: any) => (
+                      <tr key={d.dateKey} className="hover:bg-[#faf6ee] transition font-medium">
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="font-bold text-stone-900 block">
+                            {new Date(`${d.dateKey}T12:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })}
                           </span>
+                          <span className="text-[10px] font-bold uppercase text-amber-800">{d.weekday}</span>
+                        </td>
+                        <td className="px-4 py-3 text-right">{d.collectionCount}</td>
+                        <td className="px-4 py-3 text-right font-bold text-emerald-700">₹{(d.collectedAmount || 0).toLocaleString('en-IN')}</td>
+                        <td className="px-4 py-3 text-right font-mono text-[11px] text-stone-600 whitespace-nowrap">
+                          ₹{(d.cashAmount || 0).toLocaleString('en-IN')} / ₹{(d.digitalAmount || 0).toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-4 py-3 text-right font-bold text-stone-900 whitespace-nowrap">
+                          {d.disbursedAmount > 0 ? `₹${d.disbursedAmount.toLocaleString('en-IN')} (${d.disbursementCount})` : '₹0'}
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold text-amber-800">₹{(d.docCharges || 0).toLocaleString('en-IN')}</td>
+                        <td className="px-4 py-3 text-right font-bold text-rose-700">₹{(d.expensesAmount || 0).toLocaleString('en-IN')}</td>
+                        <td className="px-4 py-3 text-right font-semibold text-stone-700">₹{(d.expectedDue || 0).toLocaleString('en-IN')}</td>
+                        <td className={`px-4 py-3 text-right font-black whitespace-nowrap ${(d.netCashflow || 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                          {(d.netCashflow || 0) < 0 ? '-' : ''}₹{Math.abs(d.netCashflow || 0).toLocaleString('en-IN')}
                         </td>
                       </tr>
                     ))
                   ) : (
-                    <tr><td colSpan={7} className="text-center py-8 text-stone-400">No loans disbursed during this month.</td></tr>
+                    <tr><td colSpan={9} className="text-center py-8 text-stone-400">No financial activity recorded during this month.</td></tr>
                   )}
                 </tbody>
               </table>
             </div>
           </div>
+
+          {/* Monthly Detailed Tables (Matching Daily Reports) */}
+          <CollectionsDetailTable
+            payments={monthlyData?.payments || []}
+            isLoading={isMonthlyLoading}
+            showDate
+            showBranch={!selectedBranchId}
+            title={`Collections Received in ${monthlyData?.monthName || ''} ${monthlyData?.year || ''}`}
+            emptyText="No collections recorded during this month."
+          />
+
+          <DisbursementsDetailTable
+            disbursements={monthlyData?.loansDisbursed || []}
+            isLoading={isMonthlyLoading}
+            showDate
+            showBranch={!selectedBranchId}
+            title={`Loans Disbursed in ${monthlyData?.monthName || ''} ${monthlyData?.year || ''}`}
+            emptyText="No loans disbursed during this month."
+          />
+
+          <ExpensesDetailTable
+            expenses={monthlyData?.expenses || []}
+            isLoading={isMonthlyLoading}
+            showBranch={!selectedBranchId}
+            title={`Approved Expenses in ${monthlyData?.monthName || ''} ${monthlyData?.year || ''}`}
+            emptyText="No approved expenses recorded during this month."
+          />
         </div>
       )}
 
@@ -987,7 +1163,7 @@ export const Reports: React.FC = () => {
       {/* ======================================================== */}
       {activeTab === 'PENDING_EMI' && (
         <div className="space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-xs font-bold text-stone-700">Route Day:</span>
@@ -1068,33 +1244,39 @@ export const Reports: React.FC = () => {
 
           {/* Pending KPI Cards */}
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-            <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs">
-              <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Delinquent Borrowers</p>
-              <p className="text-xl font-black text-rose-700 mt-0.5">
-                {pendingData?.summary?.totalBorrowers || 0} Accounts
-              </p>
-              <span className="text-[10px] text-stone-500 font-medium">Pending field follow-up</span>
-            </div>
+            {isPendingLoading ? (
+              <GlassStatCardSkeleton count={3} />
+            ) : (
+              <>
+                <div className="glass-card p-4 rounded-2xl">
+                  <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Delinquent Borrowers</p>
+                  <p className="text-xl font-black text-rose-700 mt-0.5">
+                    {pendingData?.summary?.totalBorrowers || 0} Accounts
+                  </p>
+                  <span className="text-[10px] text-stone-500 font-medium">Pending field follow-up</span>
+                </div>
 
-            <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs">
-              <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Total Pending EMI Amount</p>
-              <p className="text-xl font-black text-rose-800 mt-0.5">
-                ₹{(pendingData?.summary?.totalOverdueAmount || 0).toLocaleString('en-IN')}
-              </p>
-              <span className="text-[10px] text-rose-700 font-bold">Uncollected installments</span>
-            </div>
+                <div className="glass-card p-4 rounded-2xl">
+                  <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">Total Pending EMI Amount</p>
+                  <p className="text-xl font-black text-rose-800 mt-0.5">
+                    ₹{(pendingData?.summary?.totalOverdueAmount || 0).toLocaleString('en-IN')}
+                  </p>
+                  <span className="text-[10px] text-rose-700 font-bold">Uncollected installments</span>
+                </div>
 
-            <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs">
-              <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">High Risk Delinquency (&ge;3 Weeks)</p>
-              <p className="text-xl font-black text-amber-950 mt-0.5">
-                {pendingData?.summary?.highRiskCount || 0} Borrowers
-              </p>
-              <span className="text-[10px] text-amber-900 font-semibold">Immediate escalation required</span>
-            </div>
+                <div className="glass-card p-4 rounded-2xl">
+                  <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">High Risk Delinquency (&ge;3 Weeks)</p>
+                  <p className="text-xl font-black text-amber-950 mt-0.5">
+                    {pendingData?.summary?.highRiskCount || 0} Borrowers
+                  </p>
+                  <span className="text-[10px] text-amber-900 font-semibold">Immediate escalation required</span>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Pending Table */}
-          <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
+          <div className="glass-card rounded-2xl overflow-hidden">
             <div className="p-4 bg-[#f6f0e4] border-b border-[#ded3be]">
               <h3 className="text-sm font-black text-stone-900">
                 Overdue & Delinquent Borrower Register ({pendingData?.pendingList?.length || 0})
@@ -1104,20 +1286,28 @@ export const Reports: React.FC = () => {
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#fbf7f0] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
                   <tr>
-                    <th className="px-4 py-3">Borrower & Phone</th>
-                    <th className="px-4 py-3">Nominee Phone</th>
-                    <th className="px-4 py-3">Group & Day</th>
-                    <th className="px-4 py-3">Overdue Weeks</th>
-                    <th className="px-4 py-3">Pending Amount (₹)</th>
-                    <th className="px-4 py-3">Assigned Staff</th>
-                    <th className="px-4 py-3">Staff Remarks</th>
+                    <SortableTh label="Borrower & Phone" sortKey="customerName" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
+                    <SortableTh label="Nominee Phone" sortKey="nomineePhone" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
+                    <SortableTh label="Group & Day" sortKey="groupName" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
+                    <SortableTh label="Overdue Weeks" sortKey="overdueWeeks" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} defaultDir="desc" />
+                    <SortableTh label="Pending Amount (₹)" sortKey="actualPending" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} defaultDir="desc" />
+                    <SortableTh label="Assigned Staff" sortKey="collector" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
+                    <SortableTh label="Staff Remarks" sortKey="remarks" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#ece3d4]">
                   {isPendingLoading ? (
                     <tr><td colSpan={7} className="text-center py-8 text-stone-400">Loading overdue follow-ups...</td></tr>
                   ) : pendingData?.pendingList?.length > 0 ? (
-                    pendingData.pendingList.map((p: any) => (
+                    sortRowsByKey(pendingData.pendingList, reportSorts.pendingEmi || null, {
+                      customerName: (p: any) => p.customerName || '',
+                      nomineePhone: (p: any) => p.nomineePhone || '',
+                      groupName: (p: any) => p.groupName || '',
+                      overdueWeeks: (p: any) => Number(p.overdueWeeks || 0),
+                      actualPending: (p: any) => Number(p.actualPending || 0),
+                      collector: (p: any) => p.collector || 'Staff',
+                      remarks: (p: any) => p.remarks || ''
+                    }).map((p: any) => (
                       <tr key={p.id} className="hover:bg-[#faf6ee] transition font-medium">
                         <td className="px-4 py-3">
                           <span className="font-bold text-stone-900 block">{p.customerName}</span>
@@ -1154,7 +1344,7 @@ export const Reports: React.FC = () => {
                           ₹{p.actualPending?.toLocaleString('en-IN')}
                         </td>
                         <td className="px-4 py-3 text-stone-700 font-bold">{p.collector || 'Staff'}</td>
-                        <td className="px-4 py-3 text-stone-600 text-[11px] italic max-w-xs truncate">
+                        <td className="px-4 py-3 text-stone-600 text-[11px] italic min-w-[180px] whitespace-normal break-words">
                           {p.remarks || 'Follow-up pending'}
                         </td>
                       </tr>
@@ -1181,14 +1371,38 @@ export const Reports: React.FC = () => {
             return (
               row.customerName?.toLowerCase().includes(q) ||
               row.groupName?.toLowerCase().includes(q) ||
+              row.loanNo?.toLowerCase().includes(q) ||
+              String(row.groupCode || '').toLowerCase().includes(q) ||
               row.loanDate?.toLowerCase().includes(q)
             );
           }
           return true;
         });
 
-        // Sort filtered PnL rows
+        // Sort filtered PnL rows (handles S.No, Group#, Text, Dates, Weekly p/i/s/tot columns, and Summary Totals)
         const sortedPnlRows = [...filteredPnlRows].sort((a: any, b: any) => {
+          if (pnlSortCol.startsWith('w:')) {
+            const [, wkStr, field] = pnlSortCol.split(':');
+            const wkNum = Number(wkStr);
+            const numA = Number(a.weeks?.[wkNum]?.[field] || 0);
+            const numB = Number(b.weeks?.[wkNum]?.[field] || 0);
+            return pnlSortDir === 'asc' ? numA - numB : numB - numA;
+          }
+
+          if (
+            pnlSortCol === 'principalAmt' ||
+            pnlSortCol === 'totalCollAmt' ||
+            pnlSortCol === 'totalPrincipal' ||
+            pnlSortCol === 'totalInterest' ||
+            pnlSortCol === 'totalSavings' ||
+            pnlSortCol === 'totalCollected' ||
+            pnlSortCol === 'docCharge'
+          ) {
+            const numA = Number(a[pnlSortCol] || 0);
+            const numB = Number(b[pnlSortCol] || 0);
+            return pnlSortDir === 'asc' ? numA - numB : numB - numA;
+          }
+
           const valA = a[pnlSortCol];
           const valB = b[pnlSortCol];
 
@@ -1218,41 +1432,71 @@ export const Reports: React.FC = () => {
           return pnlSortDir === 'asc' ? comp : -comp;
         });
 
-        // Calculate filtered Expenses rows
-        const filteredExpenseRows = (plData?.expenseRows || []).filter((e: any) => {
-          if (plExpenseCategory !== 'ALL' && e.particulars !== plExpenseCategory) return false;
-          if (plExpenseSearch.trim()) {
-            const q = plExpenseSearch.toLowerCase();
-            return (
-              e.particulars?.toLowerCase().includes(q) ||
-              e.remarks?.toLowerCase().includes(q) ||
-              e.date?.toLowerCase().includes(q) ||
-              e.staffName?.toLowerCase().includes(q)
-            );
-          }
-          return true;
+        // Calculate filtered Expenses rows (attach stable 1-based _sNo before sorting)
+        const baseExpenseRows = (plData?.expenseRows || [])
+          .filter((e: any) => {
+            if (plExpenseCategory !== 'ALL' && e.particulars !== plExpenseCategory) return false;
+            if (plExpenseSearch.trim()) {
+              const q = plExpenseSearch.toLowerCase();
+              return (
+                e.particulars?.toLowerCase().includes(q) ||
+                e.remarks?.toLowerCase().includes(q) ||
+                e.date?.toLowerCase().includes(q) ||
+                e.staffName?.toLowerCase().includes(q)
+              );
+            }
+            return true;
+          })
+          .map((e: any, idx: number) => ({ ...e, _sNo: idx + 1 }));
+
+        const parseExpDate = (dStr: string) => {
+          if (!dStr || dStr === '-') return 0;
+          const p = String(dStr).split('/');
+          if (p.length === 3) return new Date(parseInt(p[2], 10), parseInt(p[1], 10) - 1, parseInt(p[0], 10)).getTime();
+          return Date.parse(dStr) || 0;
+        };
+
+        const filteredExpenseRows = sortRowsByKey(baseExpenseRows, reportSorts.pnlExpenses || null, {
+          sNo: (e: any) => e._sNo,
+          date: (e: any) => parseExpDate(e.date),
+          particulars: (e: any) => e.particulars || '',
+          amount: (e: any) => Number(e.amount || 0),
+          remarks: (e: any) => e.remarks || '',
+          staffName: (e: any) => e.staffName || e.paymentMethod || 'CASH'
         });
 
         const distinctCategories = Array.from(
           new Set<string>((plData?.expenseRows || []).map((e: any) => e.particulars).filter(Boolean))
         ).sort();
 
-        // Calculate displayed weeks
+        // Calculate dynamic 15-week chunks up to maxAvailableWeeks (handles 5-week months cleanly AND 64+ week ranges!)
         const maxAvailableWeeks = plData?.maxWeeks || 50;
+        const weekChunkOptions: { value: string; label: string; start: number; end: number }[] = [];
+        for (let sW = 1; sW <= maxAvailableWeeks; sW += 15) {
+          const eW = Math.min(sW + 14, maxAvailableWeeks);
+          weekChunkOptions.push({
+            value: `${sW}-${eW}`,
+            label: `Weeks ${sW} – ${eW}`,
+            start: sW,
+            end: eW
+          });
+        }
+
+        const effectiveWeekRange =
+          plWeekRange === 'ALL'
+            ? 'ALL'
+            : weekChunkOptions.some((c) => c.value === plWeekRange)
+              ? plWeekRange
+              : (weekChunkOptions[0]?.value || 'ALL');
+
         let startW = 1;
-        let endW = 15;
-        if (plWeekRange === '16-30') {
-          startW = 16;
-          endW = 30;
-        } else if (plWeekRange === '31-50') {
-          startW = 31;
-          endW = Math.max(50, maxAvailableWeeks);
-        } else if (plWeekRange === 'ALL') {
-          startW = 1;
-          endW = maxAvailableWeeks;
-        } else {
-          startW = 1;
-          endW = 15;
+        let endW = maxAvailableWeeks;
+        if (effectiveWeekRange !== 'ALL') {
+          const matchedChunk = weekChunkOptions.find((c) => c.value === effectiveWeekRange);
+          if (matchedChunk) {
+            startW = matchedChunk.start;
+            endW = matchedChunk.end;
+          }
         }
 
         const displayedWeeks: number[] = [];
@@ -1298,37 +1542,48 @@ export const Reports: React.FC = () => {
         });
 
         const totalFilteredExpenses = filteredExpenseRows.reduce((sum: number, e: any) => sum + (e.amount || 0), 0);
+        const totalPnlPages = pnlPageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(sortedPnlRows.length / pnlPageSize));
+        const safePnlPage = Math.min(pnlPage, totalPnlPages);
+        const visiblePnlRows = pnlPageSize === 'ALL'
+          ? sortedPnlRows
+          : sortedPnlRows.slice((safePnlPage - 1) * pnlPageSize, safePnlPage * pnlPageSize);
+        const hasPnlRegisterFilter = plDayFilter !== 'ALL' || plSearch.trim() !== '';
 
         return (
           <div className="space-y-6">
             {/* Controls Bar: All-Time vs Range & Export Actions */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#fffdfa] p-3.5 rounded-2xl border border-[#ded3be] shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
               <div className="flex flex-wrap items-center gap-3">
                 <div>
-                  <h3 className="text-sm font-black text-stone-900">Profit & Loss Financial Statement & Ledgers</h3>
-                  <p className="text-xs text-stone-500">Operating revenues, weekly collections register, documentation fees, and operational expenditure</p>
+                  <h3 className="text-sm font-black text-stone-900">Profit &amp; Loss Financial Statement &amp; Ledgers</h3>
+                  <p className="text-xs text-stone-500">
+                    Operating revenues, weekly collections register, documentation fees, and operational expenditure
+                    {plIsRangeMode && plData?.totals
+                      ? ` • ${plData.totals.disbursedInPeriodCount || 0} Loans Disbursed (₹${(plData.totals.totalPrinDisbursed || 0).toLocaleString('en-IN')}) in Range`
+                      : ''}
+                  </p>
                 </div>
 
                 {/* Range Toggle */}
-                <div className="flex items-center bg-[#ece3d4] p-1 rounded-xl border border-[#ded3be]">
+                <div className="flex items-center bg-[#ece3d4] dark:bg-[#18120e] p-1 rounded-xl border border-[#ded3be] dark:border-[#442a1b]">
                   <button
                     type="button"
-                    onClick={() => setPlIsRangeMode(false)}
+                    onClick={() => { setPlIsRangeMode(false); setPnlPage(1); }}
                     className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
                       !plIsRangeMode
-                        ? 'bg-[#251b14] text-amber-300 shadow-xs'
-                        : 'text-stone-700 hover:text-stone-900'
+                        ? 'bg-[#251b14] dark:bg-amber-600/25 text-amber-300 dark:!text-amber-300 border border-transparent dark:border-amber-500/50 shadow-xs'
+                        : 'text-stone-700 dark:!text-stone-300 hover:text-stone-900 dark:hover:!text-white'
                     }`}
                   >
                     All-Time
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPlIsRangeMode(true)}
+                    onClick={() => { setPlIsRangeMode(true); setPnlPage(1); }}
                     className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
                       plIsRangeMode
-                        ? 'bg-[#251b14] text-amber-300 shadow-xs'
-                        : 'text-stone-700 hover:text-stone-900'
+                        ? 'bg-[#251b14] dark:bg-amber-600/25 text-amber-300 dark:!text-amber-300 border border-transparent dark:border-amber-500/50 shadow-xs'
+                        : 'text-stone-700 dark:!text-stone-300 hover:text-stone-900 dark:hover:!text-white'
                     }`}
                   >
                     Date-to-Date Range
@@ -1341,14 +1596,14 @@ export const Reports: React.FC = () => {
                     <input
                       type="date"
                       value={plStartDate}
-                      onChange={(e) => setPlStartDate(e.target.value)}
+                      onChange={(e) => { setPlStartDate(e.target.value); setPnlPage(1); }}
                       className="px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
                     />
                     <span className="text-xs font-bold text-stone-700">To Date:</span>
                     <input
                       type="date"
                       value={plEndDate}
-                      onChange={(e) => setPlEndDate(e.target.value)}
+                      onChange={(e) => { setPlEndDate(e.target.value); setPnlPage(1); }}
                       className="px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
                     />
                   </div>
@@ -1360,7 +1615,7 @@ export const Reports: React.FC = () => {
                 <button
                   onClick={() => handleExport('profit-loss/export', plIsRangeMode ? { startDate: plStartDate, endDate: plEndDate } : {}, 'profit_loss_workbook')}
                   disabled={exportLoading === 'profit-loss/export'}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#251b14] hover:bg-[#34271e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#251b14] hover:bg-[#34271e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5 text-amber-400" />
                   <span>{exportLoading === 'profit-loss/export' ? 'Exporting...' : 'Export P&L Workbook (.xlsx)'}</span>
@@ -1369,9 +1624,9 @@ export const Reports: React.FC = () => {
                 <button
                   onClick={() => handleExport('expenses/export', plIsRangeMode ? { startDate: plStartDate, endDate: plEndDate } : {}, 'expenses_register')}
                   disabled={exportLoading === 'expenses/export'}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 bg-white hover:bg-[#faf6ee] text-stone-800 border border-[#ded3be] rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-[#2c1c12] hover:bg-[#faf6ee] dark:hover:bg-[#382419] text-stone-800 dark:!text-amber-200 border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50"
                 >
-                  <Download className="w-3.5 h-3.5 text-amber-600" />
+                  <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                   <span>{exportLoading === 'expenses/export' ? 'Exporting...' : 'Export Expenses (.xlsx)'}</span>
                 </button>
               </div>
@@ -1379,52 +1634,68 @@ export const Reports: React.FC = () => {
 
             {/* P&L Top Cards */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              <div className="bg-[#fffdfa] dark:bg-[#1f1712] p-4 rounded-2xl border border-[#ded3be] dark:border-[#382d24] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Total Operating Revenue</p>
-                <p className="text-xl font-black text-emerald-700 dark:text-emerald-400 mt-0.5">
-                  ₹{(plData?.revenue?.totalRevenue || 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Interest + Documentation charges</span>
-              </div>
+              {isPlLoading ? (
+                <GlassStatCardSkeleton count={4} />
+              ) : (
+                <>
+                  <div className="glass-card p-4 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Total Operating Revenue</p>
+                    <p className="text-xl font-black text-emerald-700 dark:text-emerald-400 mt-0.5">
+                      ₹{(plData?.revenue?.totalRevenue || 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">
+                      Interest ₹{(plData?.revenue?.interestEarned || 0).toLocaleString('en-IN')} + Doc ₹{(plData?.revenue?.docCharges || 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
 
-              <div className="bg-[#fffdfa] dark:bg-[#1f1712] p-4 rounded-2xl border border-[#ded3be] dark:border-[#382d24] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Total Operating Expenses</p>
-                <p className="text-xl font-black text-rose-700 dark:text-rose-400 mt-0.5">
-                  ₹{(plData?.expenses?.totalExpenses || 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Travel, fuel, rent & salaries</span>
-              </div>
+                  <div className="glass-card p-4 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Total Operating Expenses</p>
+                    <p className="text-xl font-black text-rose-700 dark:text-rose-400 mt-0.5">
+                      ₹{(plData?.expenses?.totalExpenses || 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Travel, fuel, rent, salaries &amp; allowances</span>
+                  </div>
 
-              <div className="bg-[#fffdfa] dark:bg-[#1f1712] p-4 rounded-2xl border border-[#ded3be] dark:border-[#382d24] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Net Operating Profit</p>
-                <p className={`text-xl font-black mt-0.5 ${(plData?.netProfit || 0) >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
-                  ₹{(plData?.netProfit || 0).toLocaleString('en-IN')}
-                </p>
-                <span className="text-[10px] text-emerald-800 dark:text-emerald-300 font-bold">Surplus after all overheads</span>
-              </div>
+                  <div className="glass-card p-4 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Net Operating Profit</p>
+                    <p className={`text-xl font-black mt-0.5 ${(plData?.netProfit || 0) >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                      ₹{(plData?.netProfit || 0).toLocaleString('en-IN')}
+                    </p>
+                    <span className="text-[10px] text-emerald-800 dark:text-emerald-300 font-bold">
+                      {(plData?.summary?.badDebtCount || 0) > 0
+                        ? `After Bad Debt (${plData.summary.badDebtCount}): ₹${(plData.summary.netProfitAfterBadDebt || 0).toLocaleString('en-IN')}`
+                        : 'Surplus after all overheads'}
+                    </span>
+                  </div>
 
-              <div className="bg-[#fffdfa] dark:bg-[#1f1712] p-4 rounded-2xl border border-[#ded3be] dark:border-[#382d24] shadow-xs">
-                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Operating Margin</p>
-                <p className="text-xl font-black text-amber-950 dark:text-amber-400 mt-0.5">
-                  {plData?.profitMargin || 0}%
-                </p>
-                <span className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Net profit / Total revenue</span>
-              </div>
+                  <div className="glass-card p-4 rounded-2xl">
+                    <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">
+                      {plIsRangeMode ? 'Period Disbursements / Margin' : 'Operating Margin'}
+                    </p>
+                    <p className="text-xl font-black text-amber-950 dark:text-amber-400 mt-0.5">
+                      {plData?.profitMargin || 0}%
+                    </p>
+                    <span className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">
+                      {plData?.totals?.disbursedInPeriodCount || 0} New Loans • ₹{(plData?.totals?.totalPrinDisbursed || 0).toLocaleString('en-IN')} Given
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* View Mode Switcher */}
-            <div className="flex items-center gap-2 p-1.5 bg-[#f6f0e4] border border-[#ded3be] rounded-2xl w-fit flex-wrap">
+            <div className="flex items-center gap-2 p-1.5 bg-[#f6f0e4] dark:bg-[#18120e] border border-[#ded3be] dark:border-[#442a1b] rounded-2xl w-fit flex-wrap">
               <button
                 type="button"
                 onClick={() => setPlViewMode('REGISTER')}
                 className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
                   plViewMode === 'REGISTER'
-                    ? 'bg-[#251b14] text-amber-300 shadow-xs'
-                    : 'text-stone-700 hover:text-stone-900'
+                    ? 'bg-[#251b14] dark:bg-amber-600/25 text-amber-300 dark:!text-amber-300 border border-transparent dark:border-amber-500/50 shadow-xs'
+                    : 'text-stone-700 dark:!text-stone-300 hover:text-stone-900 dark:hover:!text-white'
                 }`}
               >
                 <BookOpen className="w-4 h-4 text-amber-400" />
-                <span>Loan P&L Register ({filteredPnlRows.length})</span>
+                <span>Loan P&amp;L Register ({filteredPnlRows.length})</span>
               </button>
 
               <button
@@ -1432,8 +1703,8 @@ export const Reports: React.FC = () => {
                 onClick={() => setPlViewMode('EXPENSES')}
                 className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
                   plViewMode === 'EXPENSES'
-                    ? 'bg-[#251b14] text-amber-300 shadow-xs'
-                    : 'text-stone-700 hover:text-stone-900'
+                    ? 'bg-[#251b14] dark:bg-amber-600/25 text-amber-300 dark:!text-amber-300 border border-transparent dark:border-amber-500/50 shadow-xs'
+                    : 'text-stone-700 dark:!text-stone-300 hover:text-stone-900 dark:hover:!text-white'
                 }`}
               >
                 <Receipt className="w-4 h-4 text-amber-400" />
@@ -1445,19 +1716,19 @@ export const Reports: React.FC = () => {
                 onClick={() => setPlViewMode('STATEMENT')}
                 className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
                   plViewMode === 'STATEMENT'
-                    ? 'bg-[#251b14] text-amber-300 shadow-xs'
-                    : 'text-stone-700 hover:text-stone-900'
+                    ? 'bg-[#251b14] dark:bg-amber-600/25 text-amber-300 dark:!text-amber-300 border border-transparent dark:border-amber-500/50 shadow-xs'
+                    : 'text-stone-700 dark:!text-stone-300 hover:text-stone-900 dark:hover:!text-white'
                 }`}
               >
                 <TrendingUp className="w-4 h-4 text-amber-400" />
-                <span>Executive P&L Statement</span>
+                <span>Executive P&amp;L Statement</span>
               </button>
             </div>
 
             {/* VIEW 1: LOAN P&L REGISTER (Template Matching) */}
             {plViewMode === 'REGISTER' && (
               <div className="space-y-4">
-                <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
+                <div className="glass-card rounded-2xl overflow-hidden">
                   {/* Search & Week Filter Header */}
                   <div className="p-3 bg-[#f6f0e4] border-b border-[#ded3be] flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2 flex-1 min-w-[260px]">
@@ -1466,7 +1737,7 @@ export const Reports: React.FC = () => {
                         type="text"
                         placeholder="Search by borrower name, group, date..."
                         value={plSearch}
-                        onChange={(e) => setPlSearch(e.target.value)}
+                        onChange={(e) => { setPlSearch(e.target.value); setPnlPage(1); }}
                         className="w-full px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-medium text-stone-900 focus:outline-none focus:border-amber-600 shadow-2xs"
                       />
                     </div>
@@ -1477,7 +1748,7 @@ export const Reports: React.FC = () => {
                         <span className="text-[11px] font-bold text-stone-600">Day:</span>
                         <select
                           value={plDayFilter}
-                          onChange={(e) => setPlDayFilter(e.target.value)}
+                          onChange={(e) => { setPlDayFilter(e.target.value); setPnlPage(1); }}
                           className="px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
                         >
                           <option value="ALL">All Days</option>
@@ -1493,32 +1764,52 @@ export const Reports: React.FC = () => {
 
                       {/* Week Range Filter */}
                       <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] font-bold text-stone-600">Weeks:</span>
+                        <span className="text-[11px] font-bold text-stone-600">
+                          {plData?.weekMode === 'CALENDAR_RANGE' ? 'Range Weeks:' : 'Weeks:'}
+                        </span>
                         <select
-                          value={plWeekRange}
+                          value={effectiveWeekRange}
                           onChange={(e) => setPlWeekRange(e.target.value)}
                           className="px-3 py-1.5 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-amber-600 cursor-pointer shadow-2xs"
                         >
-                          <option value="1-15">Weeks 1 – 15</option>
-                          <option value="16-30">Weeks 16 – 30</option>
-                          <option value="31-50">Weeks 31 – 50</option>
-                          <option value="ALL">All Weeks (1 – {maxAvailableWeeks})</option>
+                          {weekChunkOptions.map((chunk) => (
+                            <option key={chunk.value} value={chunk.value}>
+                              {chunk.label}
+                            </option>
+                          ))}
+                          {maxAvailableWeeks > 15 && (
+                            <option value="ALL">All Weeks (1 – {maxAvailableWeeks})</option>
+                          )}
                         </select>
                       </div>
 
-                      <span className="text-xs font-bold text-stone-500 bg-[#ece3d4] px-2.5 py-1.5 rounded-xl border border-[#ded3be]">
-                        {filteredPnlRows.length} Loans
-                      </span>
+                      {/* Rows Per Page */}
+                      <div className="flex items-center gap-1">
+                        {([50, 100, 'ALL'] as (number | 'ALL')[]).map((sz) => (
+                          <button
+                            key={sz}
+                            type="button"
+                            onClick={() => { setPnlPageSize(sz); setPnlPage(1); }}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                              pnlPageSize === sz
+                                ? 'bg-[#251b14] dark:bg-amber-600/25 text-amber-300 dark:!text-amber-300 border border-transparent dark:border-amber-500/50'
+                                : 'bg-white dark:bg-[#18120e] border border-[#ded3be] dark:border-[#442a1b] text-stone-600 dark:!text-stone-300'
+                            }`}
+                          >
+                            {sz === 'ALL' ? `All (${filteredPnlRows.length})` : sz}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
                   {/* Full Ledger Table with 2-Row Header */}
                   <div className="overflow-x-auto max-h-[640px] overflow-y-auto">
                     <table className="w-full text-left text-xs border-collapse">
-                      <thead className="bg-[#fbf7f0] text-amber-950 font-bold uppercase tracking-wider sticky top-0 z-20 shadow-xs">
+                      <thead className="bg-[#fbf7f0] dark:bg-[#2c1c12] text-amber-950 font-bold uppercase tracking-wider sticky top-0 z-20 shadow-xs">
                         {/* Row 1 Headers */}
                         <tr className="border-b border-[#ece3d4]">
-                          <th className="px-3 py-2 border-r border-[#ece3d4] sticky left-0 bg-[#fbf7f0] z-30" rowSpan={2}>
+                          <th className="px-3 py-2 border-r border-[#ece3d4] sticky left-0 bg-[#fbf7f0] dark:bg-[#2c1c12] z-30" rowSpan={2}>
                             <button
                               type="button"
                               onClick={() => handlePnlSort('sNo')}
@@ -1609,52 +1900,131 @@ export const Reports: React.FC = () => {
                             </button>
                           </th>
                           {displayedWeeks.map(w => (
-                            <th key={`h1-w-${w}`} colSpan={4} className="px-2 py-1 text-center border-r border-[#ece3d4] bg-amber-100/60 font-black text-amber-950">
-                              {w} WEEK
+                            <th key={`h1-w-${w}`} colSpan={4} className="px-2 py-1 text-center border-r border-[#ece3d4] bg-amber-100/60 dark:bg-amber-950/50 font-black text-amber-950 dark:text-amber-200">
+                              <span>{w} WEEK</span>
+                              {plData?.weekMode === 'CALENDAR_RANGE' && plData?.weekRanges?.[w] && (
+                                <span className="block text-[9px] font-semibold text-amber-800 dark:text-amber-300/80 whitespace-nowrap">
+                                  {plData.weekRanges[w]}
+                                </span>
+                              )}
                             </th>
                           ))}
-                          <th className="px-3 py-2 text-right border-r border-[#ece3d4] min-w-[110px]" rowSpan={2}>Principal Amt</th>
-                          <th className="px-3 py-2 text-right border-r border-[#ece3d4] min-w-[110px]" rowSpan={2}>Total Coll Amt</th>
-                          <th colSpan={4} className="px-2 py-1 text-center border-r border-[#ece3d4] bg-emerald-100 font-black text-emerald-950">
+                          <th className="px-3 py-2 text-right border-r border-[#ece3d4] min-w-[110px]" rowSpan={2}>
+                            <button
+                              type="button"
+                              onClick={() => handlePnlSort('principalAmt', 'desc')}
+                              className="inline-flex items-center justify-end gap-1 hover:text-amber-700 cursor-pointer w-full font-bold"
+                            >
+                              <span>Principal Amt</span>
+                              {pnlSortCol === 'principalAmt' ? (
+                                pnlSortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                              ) : (
+                                <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                              )}
+                            </button>
+                          </th>
+                          <th className="px-3 py-2 text-right border-r border-[#ece3d4] min-w-[110px]" rowSpan={2}>
+                            <button
+                              type="button"
+                              onClick={() => handlePnlSort('totalCollAmt', 'desc')}
+                              className="inline-flex items-center justify-end gap-1 hover:text-amber-700 cursor-pointer w-full font-bold"
+                            >
+                              <span>Total Coll Amt</span>
+                              {pnlSortCol === 'totalCollAmt' ? (
+                                pnlSortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                              ) : (
+                                <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                              )}
+                            </button>
+                          </th>
+                          <th colSpan={4} className="px-2 py-1 text-center border-r border-[#ece3d4] bg-emerald-100 dark:bg-emerald-950/60 font-black text-emerald-950 dark:text-emerald-200">
                             TOTAL
                           </th>
-                          <th className="px-3 py-2 text-right bg-amber-50 text-amber-900 min-w-[120px]" rowSpan={2}>Document Charge</th>
+                          <th className="px-3 py-2 text-right bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 min-w-[120px]" rowSpan={2}>
+                            <button
+                              type="button"
+                              onClick={() => handlePnlSort('docCharge', 'desc')}
+                              className="inline-flex items-center justify-end gap-1 hover:text-amber-700 cursor-pointer w-full font-bold"
+                            >
+                              <span>Document Charge</span>
+                              {pnlSortCol === 'docCharge' ? (
+                                pnlSortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                              ) : (
+                                <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                              )}
+                            </button>
+                          </th>
                         </tr>
 
                         {/* Row 2 Subheaders */}
-                        <tr className="text-[10px] text-stone-600 bg-[#f6f0e4] border-b border-[#ded3be]">
+                        <tr className="text-[10px] text-stone-600 bg-[#f6f0e4] dark:bg-[#25170e] border-b border-[#ded3be]">
                           {displayedWeeks.map(w => (
                             <React.Fragment key={`h2-w-${w}`}>
-                              <th className="px-1.5 py-1 text-right border-r border-[#ece3d4]">Prin</th>
-                              <th className="px-1.5 py-1 text-right border-r border-[#ece3d4]">Int</th>
-                              <th className="px-1.5 py-1 text-right border-r border-[#ece3d4]">Sav</th>
-                              <th className="px-1.5 py-1 text-right border-r border-[#ded3be] font-bold text-amber-950 bg-amber-50/60">Tot</th>
+                              {([
+                                { f: 'p', lbl: 'Prin', cls: '' },
+                                { f: 'i', lbl: 'Int', cls: '' },
+                                { f: 's', lbl: 'Sav', cls: '' },
+                                { f: 'tot', lbl: 'Tot', cls: 'font-bold text-amber-950 dark:text-amber-200 bg-amber-50/60 dark:bg-amber-950/40 border-[#ded3be]' }
+                              ] as const).map(({ f, lbl, cls }) => {
+                                const wKey = `w:${w}:${f}`;
+                                return (
+                                  <th
+                                    key={wKey}
+                                    onClick={() => handlePnlSort(wKey, 'desc')}
+                                    className={`px-1.5 py-1 text-right border-r border-[#ece3d4] cursor-pointer select-none hover:bg-black/5 dark:hover:bg-white/10 ${cls}`}
+                                    title={`Sort by Week ${w} ${lbl}`}
+                                  >
+                                    <span className="inline-flex items-center justify-end gap-0.5">
+                                      <span>{lbl}</span>
+                                      {pnlSortCol === wKey && (pnlSortDir === 'asc' ? <ArrowUp className="w-2.5 h-2.5 text-amber-700" /> : <ArrowDown className="w-2.5 h-2.5 text-amber-700" />)}
+                                    </span>
+                                  </th>
+                                );
+                              })}
                             </React.Fragment>
                           ))}
-                          <th className="px-2 py-1 text-right border-r border-[#ece3d4] bg-emerald-50">Principal</th>
-                          <th className="px-2 py-1 text-right border-r border-[#ece3d4] bg-emerald-50">Interest</th>
-                          <th className="px-2 py-1 text-right border-r border-[#ece3d4] bg-emerald-50">Savings</th>
-                          <th className="px-2 py-1 text-right border-r border-[#ded3be] bg-emerald-100 font-black text-emerald-950">Total</th>
+                          {([
+                            { col: 'totalPrincipal', lbl: 'Principal', cls: 'bg-emerald-50 dark:bg-emerald-950/40' },
+                            { col: 'totalInterest', lbl: 'Interest', cls: 'bg-emerald-50 dark:bg-emerald-950/40' },
+                            { col: 'totalSavings', lbl: 'Savings', cls: 'bg-emerald-50 dark:bg-emerald-950/40' },
+                            { col: 'totalCollected', lbl: 'Total', cls: 'bg-emerald-100 dark:bg-emerald-950/60 font-black text-emerald-950 dark:text-emerald-200 border-[#ded3be]' }
+                          ] as const).map(({ col, lbl, cls }) => (
+                            <th
+                              key={col}
+                              onClick={() => handlePnlSort(col, 'desc')}
+                              className={`px-2 py-1 text-right border-r border-[#ece3d4] cursor-pointer select-none hover:bg-emerald-200/50 dark:hover:bg-emerald-900/50 ${cls}`}
+                              title={`Sort by TOTAL ${lbl}`}
+                            >
+                              <span className="inline-flex items-center justify-end gap-1">
+                                <span>{lbl}</span>
+                                {pnlSortCol === col ? (
+                                  pnlSortDir === 'asc' ? <ArrowUp className="w-2.5 h-2.5 text-emerald-700" /> : <ArrowDown className="w-2.5 h-2.5 text-emerald-700" />
+                                ) : (
+                                  <ArrowUpDown className="w-2.5 h-2.5 opacity-30 hover:opacity-100" />
+                                )}
+                              </span>
+                            </th>
+                          ))}
                         </tr>
                       </thead>
 
-                      <tbody className="divide-y divide-[#ece3d4] bg-white font-mono text-[11px]">
-                        {sortedPnlRows.length === 0 ? (
+                      <tbody className="divide-y divide-[#ece3d4] bg-white dark:bg-[#23160e] font-mono text-[11px]">
+                        {visiblePnlRows.length === 0 ? (
                           <tr>
-                            <td colSpan={10 + displayedWeeks.length * 4} className="p-8 text-center text-stone-500 font-sans">
+                            <td colSpan={11 + displayedWeeks.length * 4} className="p-8 text-center text-stone-500 font-sans">
                               No loan records found matching the selected filter.
                             </td>
                           </tr>
                         ) : (
-                          sortedPnlRows.map((row: any, idx: number) => (
-                            <tr key={row.loanId || idx} className="hover:bg-amber-50/40 transition">
-                              <td className="px-3 py-2 text-stone-500 border-r border-[#ece3d4] sticky left-0 bg-white group-hover:bg-amber-50">
-                                {pnlSortCol === 'sNo' && pnlSortDir === 'desc' ? row.sNo : idx + 1}
+                          visiblePnlRows.map((row: any, idx: number) => (
+                            <tr key={row.loanId || idx} className="group hover:bg-amber-50/40 dark:hover:bg-[#2c1c12] transition">
+                              <td className="px-3 py-2 text-stone-500 border-r border-[#ece3d4] sticky left-0 bg-white dark:bg-[#23160e] group-hover:bg-amber-50 dark:group-hover:bg-[#2c1c12]">
+                                {pnlSortCol === 'sNo' && pnlSortDir === 'desc' ? row.sNo : (safePnlPage - 1) * (pnlPageSize === 'ALL' ? sortedPnlRows.length : pnlPageSize) + idx + 1}
                               </td>
                               <td className="px-2 py-2 text-center border-r border-[#ece3d4] font-bold text-amber-900 dark:text-amber-300 font-sans">
                                 {row.groupCode ? `#${row.groupCode}` : '-'}
                               </td>
-                              <td className="px-3 py-2 font-bold font-sans text-stone-900 border-r border-[#ece3d4] bg-white group-hover:bg-amber-50 whitespace-nowrap">
+                              <td className="px-3 py-2 font-bold font-sans text-stone-900 border-r border-[#ece3d4] whitespace-nowrap">
                                 {row.customerName}
                               </td>
                               <td className="px-3 py-2 font-sans text-stone-700 border-r border-[#ece3d4] whitespace-nowrap">
@@ -1675,13 +2045,13 @@ export const Reports: React.FC = () => {
                                     <td className="px-1.5 py-2 text-right border-r border-[#ece3d4] text-stone-600">
                                       {wk?.p ? wk.p.toLocaleString('en-IN') : '-'}
                                     </td>
-                                    <td className="px-1.5 py-2 text-right border-r border-[#ece3d4] text-amber-800">
+                                    <td className="px-1.5 py-2 text-right border-r border-[#ece3d4] text-amber-800 dark:text-amber-300">
                                       {wk?.i ? wk.i.toLocaleString('en-IN') : '-'}
                                     </td>
-                                    <td className="px-1.5 py-2 text-right border-r border-[#ece3d4] text-emerald-700">
+                                    <td className="px-1.5 py-2 text-right border-r border-[#ece3d4] text-emerald-700 dark:text-emerald-400">
                                       {wk?.s ? wk.s.toLocaleString('en-IN') : '-'}
                                     </td>
-                                    <td className="px-1.5 py-2 text-right border-r border-[#ded3be] font-bold text-amber-950 bg-amber-50/30">
+                                    <td className="px-1.5 py-2 text-right border-r border-[#ded3be] font-bold text-amber-950 dark:text-amber-200 bg-amber-50/30 dark:bg-amber-950/25">
                                       {wk?.tot ? wk.tot.toLocaleString('en-IN') : '-'}
                                     </td>
                                   </React.Fragment>
@@ -1695,19 +2065,19 @@ export const Reports: React.FC = () => {
                               <td className="px-3 py-2 text-right border-r border-[#ece3d4] font-bold text-stone-900">
                                 ₹{(row.totalCollAmt || 0).toLocaleString('en-IN')}
                               </td>
-                              <td className="px-2 py-2 text-right border-r border-[#ece3d4] text-stone-800 bg-emerald-50/20">
+                              <td className="px-2 py-2 text-right border-r border-[#ece3d4] text-stone-800 bg-emerald-50/20 dark:bg-emerald-950/20">
                                 ₹{(row.totalPrincipal || 0).toLocaleString('en-IN')}
                               </td>
-                              <td className="px-2 py-2 text-right border-r border-[#ece3d4] text-amber-900 font-bold bg-emerald-50/20">
+                              <td className="px-2 py-2 text-right border-r border-[#ece3d4] text-amber-900 dark:text-amber-300 font-bold bg-emerald-50/20 dark:bg-emerald-950/20">
                                 ₹{(row.totalInterest || 0).toLocaleString('en-IN')}
                               </td>
-                              <td className="px-2 py-2 text-right border-r border-[#ece3d4] text-emerald-800 bg-emerald-50/20">
+                              <td className="px-2 py-2 text-right border-r border-[#ece3d4] text-emerald-800 dark:text-emerald-300 bg-emerald-50/20 dark:bg-emerald-950/20">
                                 ₹{(row.totalSavings || 0).toLocaleString('en-IN')}
                               </td>
-                              <td className="px-2 py-2 text-right border-r border-[#ded3be] font-black text-emerald-950 bg-emerald-100/60">
+                              <td className="px-2 py-2 text-right border-r border-[#ded3be] font-black text-emerald-950 dark:text-emerald-200 bg-emerald-100/60 dark:bg-emerald-950/45">
                                 ₹{(row.totalCollected || 0).toLocaleString('en-IN')}
                               </td>
-                              <td className="px-3 py-2 text-right font-black text-amber-900 bg-amber-50/60">
+                              <td className="px-3 py-2 text-right font-black text-amber-900 dark:text-amber-300 bg-amber-50/60 dark:bg-amber-950/35">
                                 ₹{(row.docCharge || 0).toLocaleString('en-IN')}
                               </td>
                             </tr>
@@ -1716,9 +2086,9 @@ export const Reports: React.FC = () => {
                       </tbody>
 
                       {/* Grand Totals Footer */}
-                      <tfoot className="sticky bottom-0 bg-[#f6f0e4] border-t-2 border-[#ded3be] font-black text-amber-950 text-xs shadow-md">
+                      <tfoot className="sticky bottom-0 bg-[#f6f0e4] dark:bg-[#2c1c12] border-t-2 border-[#ded3be] font-black text-amber-950 text-xs shadow-md">
                         <tr>
-                          <td colSpan={6} className="px-4 py-3 border-r border-[#ded3be] uppercase tracking-wider text-right sticky left-0 bg-[#f6f0e4] z-20">
+                          <td colSpan={6} className="px-4 py-3 border-r border-[#ded3be] uppercase tracking-wider text-right sticky left-0 bg-[#f6f0e4] dark:bg-[#2c1c12] z-20">
                             GRAND TOTAL ({filteredPnlRows.length} Loans):
                           </td>
 
@@ -1730,13 +2100,13 @@ export const Reports: React.FC = () => {
                                 <td className="px-1.5 py-3 text-right border-r border-[#ece3d4] text-[10px]">
                                   {s.p ? s.p.toLocaleString('en-IN') : '-'}
                                 </td>
-                                <td className="px-1.5 py-3 text-right border-r border-[#ece3d4] text-[10px] text-amber-800">
+                                <td className="px-1.5 py-3 text-right border-r border-[#ece3d4] text-[10px] text-amber-800 dark:text-amber-300">
                                   {s.i ? s.i.toLocaleString('en-IN') : '-'}
                                 </td>
-                                <td className="px-1.5 py-3 text-right border-r border-[#ece3d4] text-[10px] text-emerald-700">
+                                <td className="px-1.5 py-3 text-right border-r border-[#ece3d4] text-[10px] text-emerald-700 dark:text-emerald-400">
                                   {s.s ? s.s.toLocaleString('en-IN') : '-'}
                                 </td>
-                                <td className="px-1.5 py-3 text-right border-r border-[#ded3be] text-[10px] font-black bg-amber-100/60">
+                                <td className="px-1.5 py-3 text-right border-r border-[#ded3be] text-[10px] font-black bg-amber-100/60 dark:bg-amber-950/45">
                                   {s.tot ? s.tot.toLocaleString('en-IN') : '-'}
                                 </td>
                               </React.Fragment>
@@ -1750,43 +2120,77 @@ export const Reports: React.FC = () => {
                           <td className="px-3 py-3 text-right border-r border-[#ded3be] whitespace-nowrap">
                             ₹{pnlFilteredTotals.totalCollAmt.toLocaleString('en-IN')}
                           </td>
-                          <td className="px-2 py-3 text-right border-r border-[#ece3d4] bg-emerald-100/40 whitespace-nowrap">
+                          <td className="px-2 py-3 text-right border-r border-[#ece3d4] bg-emerald-100/40 dark:bg-emerald-950/35 whitespace-nowrap">
                             ₹{pnlFilteredTotals.totalPrincipal.toLocaleString('en-IN')}
                           </td>
-                          <td className="px-2 py-3 text-right border-r border-[#ece3d4] text-amber-900 bg-emerald-100/40 whitespace-nowrap">
+                          <td className="px-2 py-3 text-right border-r border-[#ece3d4] text-amber-900 dark:text-amber-300 bg-emerald-100/40 dark:bg-emerald-950/35 whitespace-nowrap">
                             ₹{pnlFilteredTotals.totalInterest.toLocaleString('en-IN')}
                           </td>
-                          <td className="px-2 py-3 text-right border-r border-[#ece3d4] text-emerald-800 bg-emerald-100/40 whitespace-nowrap">
+                          <td className="px-2 py-3 text-right border-r border-[#ece3d4] text-emerald-800 dark:text-emerald-300 bg-emerald-100/40 dark:bg-emerald-950/35 whitespace-nowrap">
                             ₹{pnlFilteredTotals.totalSavings.toLocaleString('en-IN')}
                           </td>
-                          <td className="px-2 py-3 text-right border-r border-[#ded3be] text-emerald-950 bg-emerald-200/80 font-black whitespace-nowrap">
+                          <td className="px-2 py-3 text-right border-r border-[#ded3be] text-emerald-950 dark:text-emerald-200 bg-emerald-200/80 dark:bg-emerald-950/60 font-black whitespace-nowrap">
                             ₹{pnlFilteredTotals.totalCollected.toLocaleString('en-IN')}
                           </td>
-                          <td className="px-3 py-3 text-right text-amber-900 bg-amber-100/80 font-black whitespace-nowrap">
+                          <td className="px-3 py-3 text-right text-amber-900 dark:text-amber-200 bg-amber-100/80 dark:bg-amber-950/55 font-black whitespace-nowrap">
                             ₹{pnlFilteredTotals.docCharge.toLocaleString('en-IN')}
                           </td>
                         </tr>
                       </tfoot>
                     </table>
                   </div>
+
+                  {/* Pagination Footer */}
+                  {totalPnlPages > 1 && (
+                    <div className="p-3 bg-[#fbf7f0] dark:bg-[#1a110b] border-t border-[#ded3be] flex items-center justify-between text-xs text-stone-600 dark:text-stone-300">
+                      <span>
+                        Showing {((safePnlPage - 1) * (pnlPageSize === 'ALL' ? sortedPnlRows.length : pnlPageSize)) + 1}–{Math.min(sortedPnlRows.length, safePnlPage * (pnlPageSize === 'ALL' ? sortedPnlRows.length : pnlPageSize))} of {sortedPnlRows.length} loans
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPnlPage(p => Math.max(1, p - 1))}
+                          disabled={safePnlPage <= 1}
+                          className="px-3 py-1 rounded-lg bg-white dark:bg-[#2c1c12] border border-[#ded3be] font-bold disabled:opacity-40 cursor-pointer"
+                        >
+                          Prev
+                        </button>
+                        <span className="font-bold">Page {safePnlPage} / {totalPnlPages}</span>
+                        <button
+                          type="button"
+                          onClick={() => setPnlPage(p => Math.min(totalPnlPages, p + 1))}
+                          disabled={safePnlPage >= totalPnlPages}
+                          className="px-3 py-1 rounded-lg bg-white dark:bg-[#2c1c12] border border-[#ded3be] font-bold disabled:opacity-40 cursor-pointer"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                {/* Bottom Realized Revenue Statement Card (Matching bottom of Excel template) */}
+                {/* Bottom Realized Revenue Statement Card */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="bg-[#fffdfa] dark:bg-[#1f1712] p-4 rounded-2xl border border-[#ded3be] dark:border-[#382d24] shadow-xs flex items-center justify-between">
+                  <div className="glass-card p-4 rounded-2xl flex items-center justify-between">
                     <div>
-                      <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">DOCUMENT CHARGE</p>
+                      <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">
+                        {hasPnlRegisterFilter ? 'FILTERED DOCUMENT CHARGE' : 'DOCUMENT CHARGE'}
+                      </p>
                       <p className="text-lg font-black text-amber-900 dark:text-amber-400 mt-0.5">
                         ₹{pnlFilteredTotals.docCharge.toLocaleString('en-IN')}
                       </p>
-                      <span className="text-[10px] text-stone-500 dark:text-stone-300">Collected upfront at disbursement</span>
+                      <span className="text-[10px] text-stone-500 dark:text-stone-300">
+                        {hasPnlRegisterFilter ? `Across ${filteredPnlRows.length} filtered loans` : 'Collected upfront at disbursement'}
+                      </span>
                     </div>
                     <Coins className="w-8 h-8 text-amber-600/30 dark:text-amber-400/30" />
                   </div>
 
-                  <div className="bg-[#fffdfa] dark:bg-[#1f1712] p-4 rounded-2xl border border-[#ded3be] dark:border-[#382d24] shadow-xs flex items-center justify-between">
+                  <div className="glass-card p-4 rounded-2xl flex items-center justify-between">
                     <div>
-                      <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">INTEREST REALIZED</p>
+                      <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">
+                        {hasPnlRegisterFilter ? 'FILTERED INTEREST REALIZED' : 'INTEREST REALIZED'}
+                      </p>
                       <p className="text-lg font-black text-emerald-700 dark:text-emerald-400 mt-0.5">
                         ₹{pnlFilteredTotals.totalInterest.toLocaleString('en-IN')}
                       </p>
@@ -1795,13 +2199,17 @@ export const Reports: React.FC = () => {
                     <TrendingUp className="w-8 h-8 text-emerald-600/30 dark:text-emerald-400/30" />
                   </div>
 
-                  <div className="bg-emerald-50/60 dark:bg-emerald-950/30 p-4 rounded-2xl border border-emerald-300 dark:border-emerald-800/60 shadow-xs flex items-center justify-between">
+                  <div className="glass-card p-4 rounded-2xl border-emerald-400/50 dark:border-emerald-700/50 flex items-center justify-between">
                     <div>
-                      <p className="text-[10px] font-black text-emerald-900 dark:text-emerald-300 uppercase tracking-wider">INT & DOCUMENT CHARGE</p>
+                      <p className="text-[10px] font-black text-emerald-900 dark:text-emerald-300 uppercase tracking-wider">
+                        {hasPnlRegisterFilter ? 'FILTERED INT & DOC CHARGE' : 'INT & DOCUMENT CHARGE'}
+                      </p>
                       <p className="text-xl font-black text-emerald-800 dark:text-emerald-400 mt-0.5">
                         ₹{(pnlFilteredTotals.docCharge + pnlFilteredTotals.totalInterest).toLocaleString('en-IN')}
                       </p>
-                      <span className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold">Total Operating Revenue</span>
+                      <span className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold">
+                        {hasPnlRegisterFilter ? `Filtered Subtotal (${filteredPnlRows.length} Loans)` : 'Total Operating Revenue'}
+                      </span>
                     </div>
                     <Wallet className="w-8 h-8 text-emerald-600/40 dark:text-emerald-400/40" />
                   </div>
@@ -1812,7 +2220,7 @@ export const Reports: React.FC = () => {
             {/* VIEW 2: OPERATIONAL EXPENSES REGISTER (Template Matching EXPENSES - POLLACHI) */}
             {plViewMode === 'EXPENSES' && (
               <div className="space-y-4">
-                <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
+                <div className="glass-card rounded-2xl overflow-hidden">
                   {/* Search & Category Header */}
                   <div className="p-3 bg-[#f6f0e4] border-b border-[#ded3be] flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2 flex-1 min-w-[260px]">
@@ -1839,7 +2247,7 @@ export const Reports: React.FC = () => {
                         ))}
                       </select>
 
-                      <span className="text-xs font-bold text-stone-500 bg-[#ece3d4] px-2.5 py-1.5 rounded-xl border border-[#ded3be]">
+                      <span className="text-xs font-bold text-stone-500 bg-[#ece3d4] dark:bg-[#18120e] px-2.5 py-1.5 rounded-xl border border-[#ded3be]">
                         {filteredExpenseRows.length} Expenses
                       </span>
                     </div>
@@ -1848,18 +2256,18 @@ export const Reports: React.FC = () => {
                   {/* Expenses Table */}
                   <div className="overflow-x-auto max-h-[640px] overflow-y-auto">
                     <table className="w-full text-left text-xs border-collapse">
-                      <thead className="bg-[#fbf7f0] text-amber-950 font-bold uppercase tracking-wider sticky top-0 z-10 border-b border-[#ded3be] shadow-xs">
+                      <thead className="bg-[#fbf7f0] dark:bg-[#2c1c12] text-amber-950 font-bold uppercase tracking-wider sticky top-0 z-10 border-b border-[#ded3be] shadow-xs">
                         <tr>
-                          <th className="px-3 py-2.5 border-r border-[#ece3d4] w-14">S.No</th>
-                          <th className="px-4 py-2.5 border-r border-[#ece3d4] w-28">Date</th>
-                          <th className="px-4 py-2.5 border-r border-[#ece3d4] min-w-[200px]">Particulars</th>
-                          <th className="px-4 py-2.5 text-right border-r border-[#ece3d4] w-36">Amt (₹)</th>
-                          <th className="px-4 py-2.5 min-w-[250px]">Remarks / Narration</th>
-                          <th className="px-3 py-2.5 text-stone-600 w-28">Staff / Method</th>
+                          <SortableTh label="S.No" sortKey="sNo" sortState={reportSorts.pnlExpenses || null} onSort={(k, d) => toggleReportSort('pnlExpenses', k, d)} className="px-3 py-2.5 border-r border-[#ece3d4] w-14" />
+                          <SortableTh label="Date" sortKey="date" sortState={reportSorts.pnlExpenses || null} onSort={(k, d) => toggleReportSort('pnlExpenses', k, d)} className="py-2.5 border-r border-[#ece3d4] w-28" defaultDir="desc" />
+                          <SortableTh label="Particulars" sortKey="particulars" sortState={reportSorts.pnlExpenses || null} onSort={(k, d) => toggleReportSort('pnlExpenses', k, d)} className="py-2.5 border-r border-[#ece3d4] min-w-[200px]" />
+                          <SortableTh label="Amt (₹)" sortKey="amount" sortState={reportSorts.pnlExpenses || null} onSort={(k, d) => toggleReportSort('pnlExpenses', k, d)} align="right" className="py-2.5 border-r border-[#ece3d4] w-36" defaultDir="desc" />
+                          <SortableTh label="Remarks / Narration" sortKey="remarks" sortState={reportSorts.pnlExpenses || null} onSort={(k, d) => toggleReportSort('pnlExpenses', k, d)} className="py-2.5 min-w-[250px]" />
+                          <SortableTh label="Staff / Method" sortKey="staffName" sortState={reportSorts.pnlExpenses || null} onSort={(k, d) => toggleReportSort('pnlExpenses', k, d)} className="px-3 py-2.5 text-stone-600 w-28" />
                         </tr>
                       </thead>
 
-                      <tbody className="divide-y divide-[#ece3d4] bg-white text-xs">
+                      <tbody className="divide-y divide-[#ece3d4] bg-white dark:bg-[#23160e] text-xs">
                         {filteredExpenseRows.length === 0 ? (
                           <tr>
                             <td colSpan={6} className="p-8 text-center text-stone-500">
@@ -1868,9 +2276,9 @@ export const Reports: React.FC = () => {
                           </tr>
                         ) : (
                           filteredExpenseRows.map((e: any, idx: number) => (
-                            <tr key={e.id || idx} className="hover:bg-rose-50/30 transition">
+                            <tr key={e.id || idx} className="hover:bg-rose-50/30 dark:hover:bg-rose-950/20 transition">
                               <td className="px-3 py-2 text-stone-500 border-r border-[#ece3d4] font-mono">
-                                {idx + 1}
+                                {e._sNo ?? idx + 1}
                               </td>
                               <td className="px-4 py-2 font-mono text-stone-800 border-r border-[#ece3d4] whitespace-nowrap">
                                 {e.date}
@@ -1878,7 +2286,7 @@ export const Reports: React.FC = () => {
                               <td className="px-4 py-2 font-black text-stone-900 border-r border-[#ece3d4]">
                                 {e.particulars}
                               </td>
-                              <td className="px-4 py-2 font-mono font-black text-right text-rose-700 border-r border-[#ece3d4]">
+                              <td className="px-4 py-2 font-mono font-black text-right text-rose-700 dark:text-rose-400 border-r border-[#ece3d4]">
                                 ₹{(e.amount || 0).toLocaleString('en-IN')}
                               </td>
                               <td className="px-4 py-2 text-stone-600">
@@ -1893,12 +2301,12 @@ export const Reports: React.FC = () => {
                       </tbody>
 
                       {/* Grand Total Row */}
-                      <tfoot className="sticky bottom-0 bg-[#f6f0e4] border-t-2 border-[#ded3be] font-black text-rose-950 text-xs shadow-md">
+                      <tfoot className="sticky bottom-0 bg-[#f6f0e4] dark:bg-[#2c1c12] border-t-2 border-[#ded3be] font-black text-rose-950 dark:text-rose-300 text-xs shadow-md">
                         <tr>
                           <td colSpan={3} className="px-4 py-3 uppercase tracking-wider text-right border-r border-[#ded3be]">
                             TOTAL OPERATIONAL EXPENSES:
                           </td>
-                          <td className="px-4 py-3 font-mono font-black text-right text-rose-800 border-r border-[#ded3be] text-sm">
+                          <td className="px-4 py-3 font-mono font-black text-right text-rose-800 dark:text-rose-400 border-r border-[#ded3be] text-sm">
                             ₹{totalFilteredExpenses.toLocaleString('en-IN')}
                           </td>
                           <td colSpan={2} className="px-4 py-3 text-stone-600 text-[11px] font-medium">
@@ -1916,19 +2324,19 @@ export const Reports: React.FC = () => {
             {plViewMode === 'STATEMENT' && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 {/* Revenue Column */}
-                <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
-                  <div className="p-4 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between">
-                    <h4 className="text-sm font-black text-emerald-950 uppercase tracking-wide">
-                      Operating Inflows & Revenue
+                <div className="glass-card rounded-2xl overflow-hidden">
+                  <div className="p-4 bg-emerald-50 dark:bg-emerald-950/40 border-b border-emerald-200 dark:border-emerald-800/40 flex items-center justify-between">
+                    <h4 className="text-sm font-black text-emerald-950 dark:text-emerald-300 uppercase tracking-wide">
+                      Operating Inflows &amp; Revenue
                     </h4>
-                    <span className="font-mono font-black text-emerald-800 text-sm">
+                    <span className="font-mono font-black text-emerald-800 dark:text-emerald-300 text-sm">
                       ₹{(plData?.revenue?.totalRevenue || 0).toLocaleString('en-IN')}
                     </span>
                   </div>
                   <div className="p-4 space-y-3 text-xs">
                     <div className="flex justify-between items-center py-2 border-b border-[#ece3d4]">
                       <div>
-                        <span className="font-bold text-stone-900 block">Documentation & Processing Fees</span>
+                        <span className="font-bold text-stone-900 block">Documentation &amp; Processing Fees</span>
                         <span className="text-[10px] text-stone-500">Collected upfront at loan disbursement</span>
                       </div>
                       <span className="font-mono font-black text-stone-900 text-sm">
@@ -1941,12 +2349,12 @@ export const Reports: React.FC = () => {
                         <span className="font-bold text-stone-900 block">Repayment Interest Realized</span>
                         <span className="text-[10px] text-stone-500">Interest collected from weekly repayments</span>
                       </div>
-                      <span className="font-mono font-black text-emerald-700 text-sm">
+                      <span className="font-mono font-black text-emerald-700 dark:text-emerald-400 text-sm">
                         ₹{(plData?.revenue?.interestEarned || 0).toLocaleString('en-IN')}
                       </span>
                     </div>
 
-                    <div className="flex justify-between items-center pt-2 font-black text-emerald-950 text-sm">
+                    <div className="flex justify-between items-center pt-2 font-black text-emerald-950 dark:text-emerald-300 text-sm">
                       <span>TOTAL OPERATING REVENUE</span>
                       <span>₹{(plData?.revenue?.totalRevenue || 0).toLocaleString('en-IN')}</span>
                     </div>
@@ -1954,30 +2362,30 @@ export const Reports: React.FC = () => {
                 </div>
 
                 {/* Expenses Column */}
-                <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
-                  <div className="p-4 bg-rose-50 border-b border-rose-200 flex items-center justify-between">
-                    <h4 className="text-sm font-black text-rose-950 uppercase tracking-wide">
-                      Operating Outflows & Expenditure
+                <div className="glass-card rounded-2xl overflow-hidden">
+                  <div className="p-4 bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-800/40 flex items-center justify-between">
+                    <h4 className="text-sm font-black text-rose-950 dark:text-rose-300 uppercase tracking-wide">
+                      Operating Outflows &amp; Expenditure
                     </h4>
-                    <span className="font-mono font-black text-rose-800 text-sm">
+                    <span className="font-mono font-black text-rose-800 dark:text-rose-300 text-sm">
                       ₹{(plData?.expenses?.totalExpenses || 0).toLocaleString('en-IN')}
                     </span>
                   </div>
                   <div className="p-4 space-y-3 text-xs">
                     <div className="flex justify-between items-center py-2 border-b border-[#ece3d4]">
                       <div>
-                        <span className="font-bold text-stone-900 block">Route Travel & Fuel Claims</span>
+                        <span className="font-bold text-stone-900 block">Route Travel &amp; Fuel Claims</span>
                         <span className="text-[10px] text-stone-500">Staff travel reimbursements</span>
                       </div>
-                      <span className="font-mono font-black text-rose-700 text-sm">
+                      <span className="font-mono font-black text-rose-700 dark:text-rose-400 text-sm">
                         ₹{(plData?.expenses?.fuel || 0).toLocaleString('en-IN')}
                       </span>
                     </div>
 
                     <div className="flex justify-between items-center py-2 border-b border-[#ece3d4]">
                       <div>
-                        <span className="font-bold text-stone-900 block">Branch Rent & Facilities</span>
-                        <span className="text-[10px] text-stone-500">Rent, electricity & premises overheads</span>
+                        <span className="font-bold text-stone-900 block">Branch Rent &amp; Facilities</span>
+                        <span className="text-[10px] text-stone-500">Rent, electricity &amp; premises overheads</span>
                       </div>
                       <span className="font-mono font-black text-stone-900 text-sm">
                         ₹{(plData?.expenses?.rent || 0).toLocaleString('en-IN')}
@@ -1986,8 +2394,8 @@ export const Reports: React.FC = () => {
 
                     <div className="flex justify-between items-center py-2 border-b border-[#ece3d4]">
                       <div>
-                        <span className="font-bold text-stone-900 block">Staff Salaries & Field Incentives</span>
-                        <span className="text-[10px] text-stone-500">Officer compensation and wages</span>
+                        <span className="font-bold text-stone-900 block">Staff Salaries, Allowances &amp; Incentives</span>
+                        <span className="text-[10px] text-stone-500">Officer compensation, allowances and wages</span>
                       </div>
                       <span className="font-mono font-black text-stone-900 text-sm">
                         ₹{(plData?.expenses?.salaries || 0).toLocaleString('en-IN')}
@@ -1996,15 +2404,15 @@ export const Reports: React.FC = () => {
 
                     <div className="flex justify-between items-center py-2 border-b border-[#ece3d4]">
                       <div>
-                        <span className="font-bold text-stone-900 block">Printing, Stationery & General Admin</span>
-                        <span className="text-[10px] text-stone-500">Passbooks, paper, materials & running costs</span>
+                        <span className="font-bold text-stone-900 block">Printing, Stationery &amp; General Admin</span>
+                        <span className="text-[10px] text-stone-500">Passbooks, paper, materials &amp; running costs</span>
                       </div>
                       <span className="font-mono font-black text-stone-900 text-sm">
                         ₹{(plData?.expenses?.general || 0).toLocaleString('en-IN')}
                       </span>
                     </div>
 
-                    <div className="flex justify-between items-center pt-2 font-black text-rose-950 text-sm">
+                    <div className="flex justify-between items-center pt-2 font-black text-rose-950 dark:text-rose-300 text-sm">
                       <span>TOTAL OPERATING EXPENSES</span>
                       <span>₹{(plData?.expenses?.totalExpenses || 0).toLocaleString('en-IN')}</span>
                     </div>

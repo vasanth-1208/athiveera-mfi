@@ -1,7 +1,9 @@
 import { Router, Request, Response } from 'express';
 import { Enquiry, IEnquiryMemberKYC } from '../models/Enquiry';
+import { Counter } from '../models/Counter';
 import { authenticate } from '../middleware/auth';
-import { enforceBranchScope, requireRole } from '../middleware/roles';
+import { assertOwnBranch, enforceBranchScope, requireRole } from '../middleware/roles';
+import { attachBranchRef, mapAcrossBranches, resolveScopedBranchId } from '../utils/branchScope';
 
 const router = Router();
 
@@ -12,29 +14,21 @@ router.use(enforceBranchScope);
 router.get('/', async (req: Request, res: Response) => {
   try {
     const { status, search, page = 1, limit = 50, branchId } = req.query;
-    const query: any = {};
+    const targetBranchId = resolveScopedBranchId(req, branchId);
+    const baseQuery: any = {};
 
-    // Branch scoping
-    if (req.user?.role !== 'MAIN_ADMIN') {
-      query.branchId = req.user?.branchId;
-    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
-      query.branchId = branchId;
-    }
-
-    // Role-specific view: Collection staff can see their own enquiries or branch enquiries
     if (req.user?.role === 'COLLECTION_STAFF') {
-      // Show enquiries created by this staff member
       const staffId = req.user?.id || req.user?._id;
-      query.staffId = staffId;
+      baseQuery.staffId = staffId;
     }
 
     if (status && status !== 'ALL') {
-      query.status = status;
+      baseQuery.status = status;
     }
 
     if (search && String(search).trim()) {
-      const term = String(search).trim();
-      query.$or = [
+      const term = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      baseQuery.$or = [
         { enquiryNo: { $regex: term, $options: 'i' } },
         { name: { $regex: term, $options: 'i' } },
         { place: { $regex: term, $options: 'i' } },
@@ -42,17 +36,32 @@ router.get('/', async (req: Request, res: Response) => {
       ];
     }
 
-    const p = parseInt(String(page));
-    const l = parseInt(String(limit));
-    const total = await Enquiry.countDocuments(query);
+    const p = Math.max(1, parseInt(String(page)) || 1);
+    const l = Math.max(1, parseInt(String(limit)) || 50);
+    const skip = (p - 1) * l;
+    const isConsolidated = !targetBranchId;
 
-    const enquiries = await Enquiry.find(query)
-      .populate('branchId', 'name code')
-      .populate('staffId', 'name username phone')
-      .populate('reviewedById', 'name username')
-      .sort({ createdAt: -1 })
-      .skip((p - 1) * l)
-      .limit(l);
+    const perBranch = await mapAcrossBranches(targetBranchId, async (branch) => {
+      const query: any = { ...baseQuery };
+      if (branch._id) query.branchId = branch._id;
+      const total = await Enquiry.countDocuments(query);
+      const list = await Enquiry.find(query)
+        .populate('branchId', 'name code')
+        .populate('staffId', 'name username phone')
+        .populate('reviewedById', 'name username')
+        .sort({ createdAt: -1 })
+        .skip(isConsolidated ? 0 : skip)
+        .limit(isConsolidated ? skip + l : l)
+        .lean();
+      return { total, enquiries: list.map((e: any) => attachBranchRef(e, branch)) };
+    });
+
+    const total = perBranch.reduce((s, r) => s + r.total, 0);
+    let enquiries = perBranch.flatMap(r => r.enquiries);
+    if (perBranch.length > 1) {
+      enquiries.sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      enquiries = enquiries.slice(skip, skip + l);
+    }
 
     res.json({
       success: true,
@@ -82,9 +91,11 @@ router.post('/', async (req: Request, res: Response) => {
       return;
     }
 
-    const branchId = req.user?.branchId;
-    if (!branchId) {
-      res.status(400).json({ success: false, message: 'User must belong to a branch to create enquiries' });
+    const branchId = req.user?.role === 'MAIN_ADMIN'
+      ? (req.body.branchId || req.headers['x-branch-id'] || req.user?.branchId)
+      : req.user?.branchId;
+    if (!branchId || String(branchId) === 'ALL') {
+      res.status(400).json({ success: false, message: 'A specific branch is required to create enquiries' });
       return;
     }
 
@@ -95,9 +106,23 @@ router.post('/', async (req: Request, res: Response) => {
     const branch = await Branch.findById(branchId).lean();
     const branchCode = branch?.code || 'PL';
 
-    const count = (await Enquiry.countDocuments()) + 1;
-    const dateStr = new Date().toISOString().slice(2, 7).replace('-', '');
-    const enquiryNo = `ATH-${branchCode}-ENQ-${dateStr}-${String(count).padStart(4, '0')}`;
+    const counterId = `enquiry_${branchCode}`;
+    const existingCounter = await Counter.findById(counterId);
+    if (!existingCounter) {
+      const existingMax = await Enquiry.countDocuments();
+      await Counter.updateOne(
+        { _id: counterId },
+        { $setOnInsert: { seq: existingMax } },
+        { upsert: true }
+      );
+    }
+    const counter = await Counter.findByIdAndUpdate(
+      counterId,
+      { $inc: { seq: 1 } },
+      { upsert: true, new: true }
+    );
+    const istDateStr = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(2, 7).replace('-', '');
+    const enquiryNo = `ATH-${branchCode}-ENQ-${istDateStr}-${String(counter.seq).padStart(4, '0')}`;
 
     const enquiry = await Enquiry.create({
       enquiryNo,
@@ -124,7 +149,7 @@ router.post('/', async (req: Request, res: Response) => {
 });
 
 // Manager Review / Record Visit (Approved or Rejected with Remarks)
-router.put('/:id/review', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+router.put('/:id/review', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
   try {
     const { status, managerRemarks } = req.body;
 
@@ -147,6 +172,13 @@ router.put('/:id/review', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (re
     const enquiry = await Enquiry.findById(req.params.id);
     if (!enquiry) {
       res.status(404).json({ success: false, message: 'Enquiry not found' });
+      return;
+    }
+
+    if (!assertOwnBranch(req, res, enquiry.branchId)) return;
+
+    if ((enquiry as any).convertedToLoanId) {
+      res.status(400).json({ success: false, message: 'Cannot modify an enquiry that has already been converted to a loan' });
       return;
     }
 
@@ -192,6 +224,13 @@ router.post('/:id/member-kyc', async (req: Request, res: Response) => {
     const enquiry = await Enquiry.findById(req.params.id);
     if (!enquiry) {
       res.status(404).json({ success: false, message: 'Enquiry not found' });
+      return;
+    }
+
+    if (!assertOwnBranch(req, res, enquiry.branchId)) return;
+
+    if ((enquiry as any).convertedToLoanId) {
+      res.status(400).json({ success: false, message: 'Cannot modify an enquiry that has already been converted to a loan' });
       return;
     }
 
@@ -347,6 +386,13 @@ router.delete('/:id/member/:memberIndex', async (req: Request, res: Response) =>
       return;
     }
 
+    if (!assertOwnBranch(req, res, enquiry.branchId)) return;
+
+    if ((enquiry as any).convertedToLoanId) {
+      res.status(400).json({ success: false, message: 'Cannot modify an enquiry that has already been converted to a loan' });
+      return;
+    }
+
     const currentUserId = req.user?.id || req.user?._id;
     const creatorStaffId = (enquiry.staffId as any)?._id || enquiry.staffId;
     if (req.user?.role === 'COLLECTION_STAFF' && String(creatorStaffId) !== String(currentUserId)) {
@@ -374,7 +420,6 @@ router.delete('/:id/member/:memberIndex', async (req: Request, res: Response) =>
 
     enquiry.membersCount = Math.max(1, (enquiry.membersCount || 1) - 1);
     if (remainingMembers.length > 0) {
-      enquiry.membersCount = Math.max(1, remainingMembers.length);
       enquiry.kyc!.smartCardNumber = remainingMembers[0].smartCardNumber || '';
       enquiry.kyc!.aadharNumber = remainingMembers[0].aadharNumber || '';
       enquiry.kyc!.voterIdNumber = remainingMembers[0].voterIdNumber || '';
@@ -418,6 +463,13 @@ router.post('/:id/kyc', async (req: Request, res: Response) => {
     const enquiry = await Enquiry.findById(req.params.id);
     if (!enquiry) {
       res.status(404).json({ success: false, message: 'Enquiry not found' });
+      return;
+    }
+
+    if (!assertOwnBranch(req, res, enquiry.branchId)) return;
+
+    if ((enquiry as any).convertedToLoanId) {
+      res.status(400).json({ success: false, message: 'Cannot modify an enquiry that has already been converted to a loan' });
       return;
     }
 
@@ -535,13 +587,20 @@ router.post('/:id/kyc', async (req: Request, res: Response) => {
 });
 
 // Delete enquiry (Admin / Manager)
-router.delete('/:id', requireRole('MAIN_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+router.delete('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
   try {
-    const enquiry = await Enquiry.findByIdAndDelete(req.params.id);
+    const enquiry = await Enquiry.findById(req.params.id);
     if (!enquiry) {
       res.status(404).json({ success: false, message: 'Enquiry not found' });
       return;
     }
+    if (!assertOwnBranch(req, res, enquiry.branchId)) return;
+
+    if ((enquiry as any).convertedToLoanId) {
+      res.status(400).json({ success: false, message: 'Cannot modify an enquiry that has already been converted to a loan' });
+      return;
+    }
+    await Enquiry.findByIdAndDelete(req.params.id);
     res.json({ success: true, message: 'Enquiry deleted' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

@@ -100,7 +100,7 @@ const LoanSchema: Schema = new Schema(
     cycle: { type: Number, default: 1 },
     productType: { 
       type: String, 
-      default: 'TIER_A_20K' 
+      default: '' 
     },
     principal: { type: Number, required: true },
     interestRate: { type: Number, required: true },
@@ -114,7 +114,7 @@ const LoanSchema: Schema = new Schema(
       enum: ['WEEKLY', 'DAILY', 'MONTHLY'], 
       default: 'WEEKLY' 
     },
-    disbursedDate: { type: Date, default: Date.now },
+    disbursedDate: { type: Date, default: null },
     status: { 
       type: String, 
       enum: ['DRAFT', 'SUBMITTED', 'PENDING_VERIFICATION', 'VERIFIED', 'APPROVED', 'REJECTED', 'DISBURSED', 'ACTIVE', 'OVERDUE', 'CLOSED', 'SETTLED', 'BAD_DEBT'], 
@@ -183,8 +183,10 @@ const LoanSchema: Schema = new Schema(
 LoanSchema.index({ branchId: 1, status: 1 });
 LoanSchema.index({ status: 1, branchId: 1 });
 LoanSchema.index({ branchId: 1, disbursedDate: 1 });
+LoanSchema.index({ branchId: 1, status: 1, disbursedDate: 1 });
 LoanSchema.index({ customerId: 1, status: 1 });
 LoanSchema.index({ customerId: 1, cycle: 1 });
 LoanSchema.index({ groupId: 1 });
+LoanSchema.index({ groupId: 1, status: 1, disbursedDate: 1 });
 
 export const Loan = createTenantModel('Loan', mongoose.model<ILoan>('Loan', LoanSchema));

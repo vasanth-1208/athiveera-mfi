@@ -1,46 +1,41 @@
 import React from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import { 
   Users, 
   HandCoins, 
   Wallet, 
   TrendingUp, 
   AlertTriangle, 
-  Clock, 
   Coins,
-  Receipt,
   FileText,
   Landmark,
   AlertCircle,
-  PiggyBank
+  PiggyBank,
+  RefreshCw
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
+import { useAuth } from '../context/AuthContext';
+import { hasPageAccess } from '../utils/permissions';
 import { StatCard } from '../components/StatCard';
+import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { Link } from 'react-router-dom';
 
 export const Dashboard: React.FC = () => {
-  const { selectedBranchId, selectedBranch } = useBranch();
+  const { selectedBranchId, selectedBranch, isReadOnlyBranch } = useBranch();
+  const { user } = useAuth();
+  const canCreateLoans = !isReadOnlyBranch && hasPageAccess(user, 'loans');
 
-  const { data: metricsData, isLoading: loadingMetrics } = useQuery({
+  const { data: metricsData, isLoading: loadingMetrics, isFetching, isError, error } = useQuery({
     queryKey: ['dashboardMetrics', selectedBranchId],
     queryFn: () => api.getDashboardMetrics({ branchId: selectedBranchId }),
+    placeholderData: keepPreviousData,
     staleTime: 60000,
     refetchInterval: 60000
   });
 
   const metrics = metricsData?.metrics;
-
-  if (loadingMetrics) {
-    return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 border-3 border-amber-600 border-t-transparent rounded-full animate-spin"></div>
-          <p className="text-sm text-amber-900 font-semibold">Loading executive financial dashboard...</p>
-        </div>
-      </div>
-    );
-  }
+  const isInitialLoading = loadingMetrics && !metrics;
 
   const totalLoanAmountGiven = metrics?.totalLoanAmountGiven || 0;
   const totalMembersGiven = metrics?.totalMembersGiven || 0;
@@ -65,13 +60,27 @@ export const Dashboard: React.FC = () => {
       {/* Dashboard Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-black text-stone-900 dark:text-white tracking-tight">Executive Financial Dashboard</h2>
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-2xl font-black text-stone-900 dark:text-white tracking-tight">Executive Financial Dashboard</h2>
+            {isFetching && !isInitialLoading && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 backdrop-blur-xs border border-amber-500/30 text-[10px] font-bold text-amber-800 dark:text-amber-300 animate-in fade-in">
+                <RefreshCw className="w-2.5 h-2.5 text-amber-600 dark:text-amber-400 animate-spin" />
+                <span>Syncing live</span>
+              </span>
+            )}
+          </div>
           <p className="text-xs text-stone-500 dark:text-stone-300 font-medium">
             Real-time portfolio metrics, collections, vault balances, and risk monitoring for{' '}
             <span className="font-bold text-amber-900 dark:text-amber-400">{selectedBranch?.name || 'All Branches (Consolidated)'}</span>
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {isInitialLoading && (
+            <div className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/10 dark:bg-amber-400/10 backdrop-blur-xs border border-amber-500/25 text-amber-800 dark:text-amber-300 text-xs font-bold">
+              <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping" />
+              <span>Loading ledger...</span>
+            </div>
+          )}
           <Link
             to="/collections"
             className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 font-bold rounded-xl text-xs shadow-md shadow-amber-900/20 transition cursor-pointer"
@@ -79,15 +88,24 @@ export const Dashboard: React.FC = () => {
             <Coins className="w-4 h-4" />
             <span>Daily Collections</span>
           </Link>
-          <Link
-            to="/loans"
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-[#251b14] hover:bg-[#34271e] text-amber-200 border border-amber-800/40 rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer"
-          >
-            <HandCoins className="w-4 h-4 text-amber-400" />
-            <span>New Loan Application</span>
-          </Link>
+          {canCreateLoans && (
+            <Link
+              to="/loans"
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-[#251b14] hover:bg-[#34271e] text-amber-200 border border-amber-800/40 rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer"
+            >
+              <HandCoins className="w-4 h-4 text-amber-400" />
+              <span>New Loan Application</span>
+            </Link>
+          )}
         </div>
       </div>
+
+      {isError && (
+        <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{(error as any)?.message || 'Failed to load live dashboard metrics. Showing last available snapshot.'}</span>
+        </div>
+      )}
 
       {/* Row 1: Core Capital & Outstanding Metrics */}
       <div>
@@ -96,34 +114,40 @@ export const Dashboard: React.FC = () => {
           <span>Core Portfolio & Total Outstanding</span>
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <StatCard
-            title="Total Loan Amount Given"
-            value={`₹${totalLoanAmountGiven.toLocaleString('en-IN')}`}
-            subtitle={`${totalMembersGiven} Members Disbursed`}
-            icon={<HandCoins className="w-5 h-5" />}
-            color="brand"
-          />
-          <StatCard
-            title="Document Charges (All Loans)"
-            value={`₹${totalDocCharges.toLocaleString('en-IN')}`}
-            subtitle="Upfront Processing Fee Collected"
-            icon={<FileText className="w-5 h-5" />}
-            color="blue"
-          />
-          <StatCard
-            title="Total Interest in All Loans"
-            value={`₹${totalInterest.toLocaleString('en-IN')}`}
-            subtitle="Contractual Portfolio Interest"
-            icon={<TrendingUp className="w-5 h-5" />}
-            color="emerald"
-          />
-          <StatCard
-            title="Total Outstanding (O/S)"
-            value={`₹${totalOutstanding.toLocaleString('en-IN')}`}
-            subtitle={`Vault Cash ₹${totalCashBalance.toLocaleString('en-IN')} + Balance Collection`}
-            icon={<Wallet className="w-5 h-5" />}
-            color="brand"
-          />
+          {isInitialLoading ? (
+            <GlassStatCardSkeleton count={4} />
+          ) : (
+            <>
+              <StatCard
+                title="Total Loan Amount Given"
+                value={`₹${totalLoanAmountGiven.toLocaleString('en-IN')}`}
+                subtitle={`${totalMembersGiven} Members Disbursed`}
+                icon={<HandCoins className="w-5 h-5" />}
+                color="brand"
+              />
+              <StatCard
+                title="Document Charges (All Loans)"
+                value={`₹${totalDocCharges.toLocaleString('en-IN')}`}
+                subtitle="Upfront Processing Fee Collected"
+                icon={<FileText className="w-5 h-5" />}
+                color="blue"
+              />
+              <StatCard
+                title="Total Interest in All Loans"
+                value={`₹${totalInterest.toLocaleString('en-IN')}`}
+                subtitle="Contractual Portfolio Interest"
+                icon={<TrendingUp className="w-5 h-5" />}
+                color="emerald"
+              />
+              <StatCard
+                title="Total Outstanding (O/S)"
+                value={`₹${totalOutstanding.toLocaleString('en-IN')}`}
+                subtitle={`Vault Cash ₹${totalCashBalance.toLocaleString('en-IN')} + Balance Collection`}
+                icon={<Wallet className="w-5 h-5" />}
+                color="brand"
+              />
+            </>
+          )}
         </div>
       </div>
 
@@ -134,34 +158,40 @@ export const Dashboard: React.FC = () => {
           <span>Collections, Balance & Branch Vault Cash</span>
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <StatCard
-            title="Total Collected Amount"
-            value={`₹${totalCollectedAmount.toLocaleString('en-IN')}`}
-            subtitle="Closed: Minus Savings • Live: With Savings"
-            icon={<Coins className="w-5 h-5" />}
-            color="emerald"
-          />
-          <StatCard
-            title="Total Balance Collection"
-            value={`₹${totalBalanceCollection.toLocaleString('en-IN')}`}
-            subtitle="Net Contract Balance Remaining"
-            icon={<TrendingUp className="w-5 h-5" />}
-            color="rose"
-          />
-          <StatCard
-            title="Active Loans"
-            value={`${activeLoans} Loans`}
-            subtitle="Active Weekly Cycles"
-            icon={<Users className="w-5 h-5" />}
-            color="slate"
-          />
-          <StatCard
-            title="Branch Cash Balance"
-            value={`₹${totalCashBalance.toLocaleString('en-IN')}`}
-            subtitle="Physical Vault Safe Balance"
-            icon={<Landmark className="w-5 h-5" />}
-            color="blue"
-          />
+          {isInitialLoading ? (
+            <GlassStatCardSkeleton count={4} />
+          ) : (
+            <>
+              <StatCard
+                title="Total Collected Amount"
+                value={`₹${totalCollectedAmount.toLocaleString('en-IN')}`}
+                subtitle="Closed: Minus Savings • Live: With Savings"
+                icon={<Coins className="w-5 h-5" />}
+                color="emerald"
+              />
+              <StatCard
+                title="Total Balance Collection"
+                value={`₹${totalBalanceCollection.toLocaleString('en-IN')}`}
+                subtitle="Net Contract Balance Remaining"
+                icon={<TrendingUp className="w-5 h-5" />}
+                color="rose"
+              />
+              <StatCard
+                title="Active Loans"
+                value={`${activeLoans} Loans`}
+                subtitle="Active Weekly Cycles"
+                icon={<Users className="w-5 h-5" />}
+                color="slate"
+              />
+              <StatCard
+                title="Branch Cash Balance"
+                value={`₹${totalCashBalance.toLocaleString('en-IN')}`}
+                subtitle="Physical Vault Safe Balance"
+                icon={<Landmark className="w-5 h-5" />}
+                color="blue"
+              />
+            </>
+          )}
         </div>
       </div>
 
@@ -172,27 +202,33 @@ export const Dashboard: React.FC = () => {
           <span>Daily Operations & Overdue Monitoring</span>
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <StatCard
-            title="Today's Collections"
-            value={`₹${todayActual.toLocaleString('en-IN')}`}
-            subtitle={`Expected: ₹${todayExpected.toLocaleString('en-IN')}`}
-            icon={<Coins className="w-5 h-5" />}
-            color="emerald"
-          />
-          <StatCard
-            title="Today's Shortfall"
-            value={`₹${todayShortfall.toLocaleString('en-IN')}`}
-            subtitle="Uncollected today"
-            icon={<AlertTriangle className="w-5 h-5" />}
-            color={todayShortfall > 0 ? 'rose' : 'emerald'}
-          />
-          <StatCard
-            title="Total Overdue"
-            value={`₹${totalOverdue.toLocaleString('en-IN')}`}
-            subtitle="Pending follow-ups"
-            icon={<AlertCircle className="w-5 h-5" />}
-            color="amber"
-          />
+          {isInitialLoading ? (
+            <GlassStatCardSkeleton count={3} />
+          ) : (
+            <>
+              <StatCard
+                title="Today's Collections"
+                value={`₹${todayActual.toLocaleString('en-IN')}`}
+                subtitle={`Expected: ₹${todayExpected.toLocaleString('en-IN')}`}
+                icon={<Coins className="w-5 h-5" />}
+                color="emerald"
+              />
+              <StatCard
+                title="Today's Shortfall"
+                value={`₹${todayShortfall.toLocaleString('en-IN')}`}
+                subtitle="Uncollected today"
+                icon={<AlertTriangle className="w-5 h-5" />}
+                color={todayShortfall > 0 ? 'rose' : 'emerald'}
+              />
+              <StatCard
+                title="Total Overdue"
+                value={`₹${totalOverdue.toLocaleString('en-IN')}`}
+                subtitle="Pending follow-ups"
+                icon={<AlertCircle className="w-5 h-5" />}
+                color="amber"
+              />
+            </>
+          )}
         </div>
       </div>
     </div>

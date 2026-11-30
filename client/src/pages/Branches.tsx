@@ -3,9 +3,11 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Building2, Plus, Phone, MapPin, Wallet, BookOpen, Edit3, Trash2, X } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useBranch } from '../context/BranchContext';
 
 export const Branches: React.FC = () => {
   const { isAdmin } = useAuth();
+  const { refreshBranches } = useBranch();
   const queryClient = useQueryClient();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState({
@@ -37,8 +39,12 @@ export const Branches: React.FC = () => {
     mutationFn: (newB: any) => api.createBranch(newB),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['branchesList'] });
+      refreshBranches();
       setIsModalOpen(false);
       setFormData({ code: '', name: '', address: '', phone: '' });
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to create branch');
     }
   });
 
@@ -46,6 +52,7 @@ export const Branches: React.FC = () => {
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateBranch(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['branchesList'] });
+      refreshBranches();
       setEditingBranch(null);
       setEditBranchError('');
     },
@@ -58,6 +65,7 @@ export const Branches: React.FC = () => {
     mutationFn: (id: string) => api.deleteBranch(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['branchesList'] });
+      refreshBranches();
     },
     onError: (err: any) => {
       alert(err.message || 'Failed to delete branch');
@@ -114,13 +122,15 @@ export const Branches: React.FC = () => {
             Configure multi-branch locations, track separate physical vault cash reserves, and manage branch parameters
           </p>
         </div>
-        <button
-          onClick={() => setIsModalOpen(true)}
-          className="inline-flex items-center gap-2 px-3.5 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-semibold shadow-xs transition cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add New Branch</span>
-        </button>
+        {isAdmin && (
+          <button
+            onClick={() => setIsModalOpen(true)}
+            className="inline-flex items-center gap-2 px-3.5 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-semibold shadow-xs transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add New Branch</span>
+          </button>
+        )}
       </div>
 
       {/* Branch Cards Grid */}
@@ -140,7 +150,7 @@ export const Branches: React.FC = () => {
                   </span>
                   <h3 className="text-xl font-bold text-slate-900 mt-2">{b.name}</h3>
                 </div>
-                <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">
+                <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full ${b.active ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
                   {b.active ? 'ACTIVE' : 'INACTIVE'}
                 </span>
               </div>

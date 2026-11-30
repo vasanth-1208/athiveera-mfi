@@ -13,13 +13,10 @@ import {
   FileSpreadsheet, 
   Building2, 
   UserCheck, 
-  UploadCloud, 
   LogOut, 
   ClipboardList, 
   Sliders, 
   Database,
-  PanelLeftClose,
-  PanelLeftOpen,
   ChevronDown,
   ChevronRight,
   X
@@ -29,13 +26,11 @@ import { useSidebar } from '../context/SidebarContext';
 import { hasPageAccess } from '../utils/permissions';
 
 export const Sidebar: React.FC = () => {
-  const { user, isAdmin, isManager, logout } = useAuth();
+  const { user, logout } = useAuth();
   const { isCollapsed, toggleSidebar, isMobileOpen, closeMobile } = useSidebar();
   const location = useLocation();
 
   // Accordion state: expanded by default so finance, ledger, and master db are readily visible
-  const isFinanceActive = ['/cashbook', '/expenses', '/transfers', '/reports'].some(p => location.pathname.startsWith(p));
-  const isAdminActive = ['/master-data', '/branches', '/users', '/import'].some(p => location.pathname.startsWith(p));
 
   const [isFinanceOpen, setIsFinanceOpen] = useState(true);
   const [isAdminOpen, setIsAdminOpen] = useState(true);
@@ -57,17 +52,17 @@ export const Sidebar: React.FC = () => {
       {isMobileOpen && (
         <div
           onClick={closeMobile}
-          className="fixed inset-0 bg-black/75 backdrop-blur-xs z-40 md:hidden transition-opacity duration-300"
+          className="fixed inset-0 bg-black/70 z-40 md:hidden"
           aria-hidden="true"
         />
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-50 md:static ${
+        className={`fixed inset-y-0 left-0 z-50 md:static transform-gpu ${
           isMobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         } ${
           isCollapsed ? 'md:w-18' : 'w-72 md:w-64'
-        } bg-[#18120e] border-r border-amber-950/60 flex flex-col h-screen select-none no-print transition-all duration-300 ease-in-out shrink-0 shadow-2xl md:shadow-none`}
+        } bg-[#18120e] border-r border-amber-950/60 flex flex-col h-screen select-none no-print transition-transform md:transition-all duration-150 ease-out shrink-0 shadow-2xl md:shadow-none`}
       >
         {/* Brand Header */}
         <div
@@ -217,7 +212,7 @@ export const Sidebar: React.FC = () => {
           )}
 
           {/* Administration Section */}
-          {(hasPageAccess(user, 'master-data') || hasPageAccess(user, 'branches') || hasPageAccess(user, 'staff') || hasPageAccess(user, 'import')) && (
+          {(hasPageAccess(user, 'master-data') || hasPageAccess(user, 'branches') || hasPageAccess(user, 'staff')) && (
             <div>
               {!isCollapsed ? (
                 <button
@@ -253,12 +248,6 @@ export const Sidebar: React.FC = () => {
                     <NavLink to="/users" onClick={handleNavClick} className={navItemClass} title="User Management">
                       <UserCheck className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>User Management</span>}
-                    </NavLink>
-                  )}
-                  {hasPageAccess(user, 'import') && (
-                    <NavLink to="/import" onClick={handleNavClick} className={navItemClass} title="Import Migration">
-                      <UploadCloud className="w-4 h-4 shrink-0" />
-                      {!isCollapsed && <span>Import Migration</span>}
                     </NavLink>
                   )}
                 </nav>

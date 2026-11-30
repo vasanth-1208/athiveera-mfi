@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { useDebounce } from '../hooks/useDebounce';
+import { useProgressiveRender } from '../utils/useProgressiveRender';
 import {
   Users,
   Search,
@@ -21,17 +22,42 @@ import {
   ArrowUp,
   ArrowDown,
   Filter,
-  UserCheck,
   AlertCircle
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
+import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
+
+const GlassCustomerTableSkeleton: React.FC = () => (
+  <>
+    {[1, 2, 3, 4, 5, 6].map((rowIdx) => (
+      <tr key={rowIdx} className="border-b border-[#ece3d4]/70 dark:border-amber-900/20 animate-pulse">
+        <td colSpan={8} className="px-4 py-3.5">
+          <div className="flex items-center justify-between gap-4">
+            <div className="h-3.5 w-16 bg-stone-300 dark:bg-stone-700 rounded-md" />
+            <div className="space-y-1 flex-1 max-w-xs">
+              <div className="h-3.5 w-32 bg-stone-300 dark:bg-stone-700 rounded-md" />
+              <div className="h-2.5 w-24 bg-stone-200 dark:bg-stone-800 rounded" />
+            </div>
+            <div className="h-6 w-24 bg-emerald-500/10 rounded-lg" />
+            <div className="h-3.5 w-24 bg-stone-200 dark:bg-stone-800 rounded-md hidden md:block" />
+            <div className="h-3.5 w-20 bg-stone-200 dark:bg-stone-800 rounded-md hidden md:block" />
+            <div className="h-6 w-20 bg-amber-500/20 rounded-full" />
+            <div className="h-4 w-16 bg-stone-300 dark:bg-stone-700 rounded-md" />
+            <div className="h-7 w-20 bg-stone-200 dark:bg-stone-800 rounded-lg" />
+          </div>
+        </td>
+      </tr>
+    ))}
+  </>
+);
 
 export const Customers: React.FC = () => {
-  const { selectedBranchId } = useBranch();
-  const { isAdmin, isManager } = useAuth();
-  const isManagerOrAdmin = isAdmin || isManager;
+  const { selectedBranchId, isReadOnlyBranch } = useBranch();
+  const { isAdmin: isMainAdmin, isBranchAdmin, isManager } = useAuth();
+  const isManagerOrAdmin = !isReadOnlyBranch && (isMainAdmin || isBranchAdmin || isManager);
+  const isAdmin = !isReadOnlyBranch && isMainAdmin;
   const queryClient = useQueryClient();
 
   // Filters & Pagination State
@@ -158,17 +184,20 @@ export const Customers: React.FC = () => {
   };
 
   const handleSortChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    setSortBy(e.target.value);
+    const val = e.target.value;
+    setSortBy(val);
+    if (val === 'status_asc' || val === 'status_desc') {
+      setCustSortCol('loan');
+      setCustSortDir(val === 'status_desc' ? 'desc' : 'asc');
+    } else {
+      setCustSortCol('');
+    }
     setPage(1);
   };
 
   const handleSearchChange = (val: string) => {
     setSearch(val);
-    setPage(1);
-  };
-
-  const handleAreaChange = (val: string) => {
-    setArea(val);
+    setCustSortCol('');
     setPage(1);
   };
 
@@ -263,10 +292,18 @@ export const Customers: React.FC = () => {
   const counts = data?.counts || { total: 0, active: 0, closed: 0, activeLoansCount: 0, closedLoansCount: 0 };
   const pagination = data?.pagination || { page: 1, limit: 100, total: 0, pages: 1 };
 
-  const [custSortCol, setCustSortCol] = useState<string>('customerId');
+  const [custSortCol, setCustSortCol] = useState<string>('');
   const [custSortDir, setCustSortDir] = useState<'asc' | 'desc'>('asc');
 
   const handleCustSort = (col: string) => {
+    if (col === 'loan') {
+      const nextDir = custSortCol === 'loan' && custSortDir === 'asc' ? 'desc' : 'asc';
+      setCustSortCol('loan');
+      setCustSortDir(nextDir);
+      setSortBy(nextDir === 'asc' ? 'status_asc' : 'status_desc');
+      setPage(1);
+      return;
+    }
     if (custSortCol === col) {
       setCustSortDir(prev => prev === 'asc' ? 'desc' : 'asc');
     } else {
@@ -275,37 +312,63 @@ export const Customers: React.FC = () => {
     }
   };
 
-  const sortedCustomers = [...customers].sort((a: any, b: any) => {
-    let valA = '';
-    let valB = '';
-    if (custSortCol === 'customerId') {
-      const numA = parseInt((a.customerId || '').replace(/\D/g, ''), 10) || 0;
-      const numB = parseInt((b.customerId || '').replace(/\D/g, ''), 10) || 0;
-      return custSortDir === 'asc' ? numA - numB : numB - numA;
+  const getCustomerNumericId = (id?: string) => parseInt((id || '').replace(/\D/g, ''), 10) || 0;
+
+  const getLoanStatusRank = (c: any, dir: 'asc' | 'desc') => {
+    const st = c.loan?.status;
+    const isActive = st === 'ACTIVE' || st === 'OVERDUE';
+    const isClosed = Boolean(c.loan) && !isActive;
+    if (dir === 'asc') {
+      if (isActive) return 0;
+      if (isClosed) return 1;
+      return 2;
     }
-    if (custSortCol === 'name') {
-      valA = a.name || '';
-      valB = b.name || '';
-    } else if (custSortCol === 'phone') {
-      valA = a.phone || '';
-      valB = b.phone || '';
-    } else if (custSortCol === 'nomineePhone') {
-      valA = a.nomineePhone || '';
-      valB = b.nomineePhone || '';
-    } else if (custSortCol === 'area') {
-      valA = a.area || '';
-      valB = b.area || '';
-    } else if (custSortCol === 'group') {
-      valA = a.activeGroupId?.name || '';
-      valB = b.activeGroupId?.name || '';
-    } else if (custSortCol === 'loan') {
-      const balA = a.loan?.balanceOutstanding ?? 0;
-      const balB = b.loan?.balanceOutstanding ?? 0;
-      return custSortDir === 'asc' ? balA - balB : balB - balA;
-    }
-    const cmp = valA.localeCompare(valB);
-    return custSortDir === 'asc' ? cmp : -cmp;
-  });
+    if (isClosed) return 0;
+    if (isActive) return 1;
+    return 2;
+  };
+
+  const sortedCustomers = useMemo(() => {
+    if (!custSortCol) return customers;
+    return [...customers].sort((a: any, b: any) => {
+      if (custSortCol === 'customerId') {
+        const numA = getCustomerNumericId(a.customerId);
+        const numB = getCustomerNumericId(b.customerId);
+        return custSortDir === 'asc' ? numA - numB : numB - numA;
+      }
+      if (custSortCol === 'loan') {
+        const rankDiff = getLoanStatusRank(a, custSortDir) - getLoanStatusRank(b, custSortDir);
+        if (rankDiff !== 0) return rankDiff;
+        return getCustomerNumericId(a.customerId) - getCustomerNumericId(b.customerId);
+      }
+      let valA = '';
+      let valB = '';
+      if (custSortCol === 'name') {
+        valA = a.name || '';
+        valB = b.name || '';
+      } else if (custSortCol === 'phone') {
+        valA = a.phone || '';
+        valB = b.phone || '';
+      } else if (custSortCol === 'nomineePhone') {
+        valA = a.nomineePhone || '';
+        valB = b.nomineePhone || '';
+      } else if (custSortCol === 'area') {
+        valA = a.area || '';
+        valB = b.area || '';
+      } else if (custSortCol === 'group') {
+        valA = a.activeGroupId?.name || '';
+        valB = b.activeGroupId?.name || '';
+      }
+      const cmp = valA.localeCompare(valB);
+      return custSortDir === 'asc' ? cmp : -cmp;
+    });
+  }, [customers, custSortCol, custSortDir]);
+
+  const visibleCustomerCount = useProgressiveRender(sortedCustomers.length, 15, 25, Boolean(debouncedSearch.trim()));
+  const renderedCustomers = useMemo(
+    () => sortedCustomers.slice(0, visibleCustomerCount),
+    [sortedCustomers, visibleCustomerCount]
+  );
 
   return (
     <div className="space-y-6">
@@ -317,68 +380,74 @@ export const Customers: React.FC = () => {
             Manage permanent borrower records, contact information, loan history, and group allocations
           </p>
         </div>
-        <button
-          onClick={() => setIsModalOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Register Customer</span>
-        </button>
+        {!isReadOnlyBranch && isManagerOrAdmin && (
+          <button
+            onClick={() => setIsModalOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Register Customer</span>
+          </button>
+        )}
       </div>
 
-      {/* KPI Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/15 flex items-center justify-center text-amber-800 shrink-0">
-            <Users className="w-5 h-5" />
+      {/* KPI Summary Cards with Frosted Glass Effect */}
+      {isLoading && !data ? (
+        <GlassStatCardSkeleton count={4} />
+      ) : (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="glass-card p-4 rounded-2xl flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/15 flex items-center justify-center text-amber-800 shrink-0">
+              <Users className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-300">Total Borrowers</p>
+              <p className="text-xl font-black text-stone-900 dark:text-white mt-0.5">{counts.total?.toLocaleString() || customers.length}</p>
+              <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Permanent Master Registry</p>
+            </div>
           </div>
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500">Total Borrowers</p>
-            <p className="text-xl font-black text-stone-900 mt-0.5">{counts.total?.toLocaleString() || customers.length}</p>
-            <p className="text-[10px] text-stone-500 font-medium">Permanent Master Registry</p>
-          </div>
-        </div>
 
-        <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 flex items-center justify-center text-emerald-700 shrink-0">
-            <CheckCircle2 className="w-5 h-5" />
+          <div className="glass-card p-4 rounded-2xl flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 flex items-center justify-center text-emerald-700 shrink-0">
+              <CheckCircle2 className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">Active Loan Cycles</p>
+              <p className="text-xl font-black text-emerald-800 dark:text-emerald-400 mt-0.5">{(counts.activeLoansCount ?? 0).toLocaleString()}</p>
+              <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Weekly Collections Route</p>
+            </div>
           </div>
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">Active Loan Cycles</p>
-            <p className="text-xl font-black text-emerald-800 mt-0.5">{counts.activeLoansCount?.toLocaleString() || '197'}</p>
-            <p className="text-[10px] text-stone-500 font-medium">Weekly Collections Route</p>
-          </div>
-        </div>
 
-        <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-700/15 flex items-center justify-center text-amber-900 shrink-0">
-            <ShieldCheck className="w-5 h-5" />
+          <div className="glass-card p-4 rounded-2xl flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-700/15 flex items-center justify-center text-amber-900 shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300">Settled / Closed</p>
+              <p className="text-xl font-black text-amber-900 dark:text-amber-400 mt-0.5">{(counts.closedLoansCount ?? 0).toLocaleString()}</p>
+              <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Ready for New Reloan</p>
+            </div>
           </div>
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-wider text-amber-900">Settled / Closed</p>
-            <p className="text-xl font-black text-amber-900 mt-0.5">{counts.closedLoansCount?.toLocaleString() || '154'}</p>
-            <p className="text-[10px] text-stone-500 font-medium">Ready for New Reloan</p>
-          </div>
-        </div>
 
-        <div className="bg-[#fffdfa] p-4 rounded-2xl border border-[#ded3be] shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-stone-500/15 flex items-center justify-center text-stone-700 shrink-0">
-            <Filter className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500">Currently Showing</p>
-            <p className="text-xl font-black text-stone-900 mt-0.5">
-              {customers.length} <span className="text-xs font-bold text-stone-500">/ {counts.total || customers.length}</span>
-            </p>
-            <p className="text-[10px] text-stone-500 font-medium">
-              Page {pagination.page} of {pagination.pages || 1} • {pageSize === 'ALL' ? 'All' : `${pageSize}/page`}
-            </p>
+          <div className="glass-card p-4 rounded-2xl flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-stone-500/15 flex items-center justify-center text-stone-700 shrink-0">
+              <Filter className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-300">Currently Showing</p>
+              <p className="text-xl font-black text-stone-900 dark:text-white mt-0.5">
+                {customers.length} <span className="text-xs font-bold text-stone-500 dark:text-stone-300">/ {counts.total || customers.length}</span>
+              </p>
+              <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">
+                Page {pagination.page} of {pagination.pages || 1} • {pageSize === 'ALL' ? 'All' : `${pageSize}/page`}
+              </p>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Controls & Filter Bar */}
-      <div className="bg-[#fffdfa] p-3 rounded-2xl border border-[#ded3be] shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+      <div className="glass-card p-3 rounded-2xl flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1">
           {/* Search */}
           <div className="relative flex-1">
@@ -414,6 +483,8 @@ export const Customers: React.FC = () => {
               <option value="id_desc">ID: High to Low</option>
               <option value="name_asc">Borrower: Name (A → Z)</option>
               <option value="name_desc">Borrower: Name (Z → A)</option>
+              <option value="status_asc">Loan Status: Active First</option>
+              <option value="status_desc">Loan Status: Closed First</option>
               <option value="newest">Newest First</option>
               <option value="oldest">Oldest First</option>
             </select>
@@ -440,7 +511,7 @@ export const Customers: React.FC = () => {
       </div>
 
       {/* Table */}
-      <div className="bg-[#fffdfa] rounded-2xl border border-[#ded3be] shadow-xs overflow-hidden">
+      <div className="glass-card rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
@@ -520,13 +591,9 @@ export const Customers: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
               {isLoading ? (
-                <tr>
-                  <td colSpan={8} className="text-center py-12 text-stone-400 font-medium">
-                    Loading customer directory...
-                  </td>
-                </tr>
-              ) : sortedCustomers.length > 0 ? (
-                sortedCustomers.map((c: any) => (
+                <GlassCustomerTableSkeleton />
+              ) : renderedCustomers.length > 0 ? (
+                renderedCustomers.map((c: any) => (
                   <tr key={c._id} className="hover:bg-[#fbf7f0] transition">
                     <td className="px-4 py-3.5 font-mono font-bold text-stone-800">{c.customerId}</td>
                     <td className="px-4 py-3.5 font-bold text-stone-900">{c.name}</td>
@@ -1128,7 +1195,7 @@ export const Customers: React.FC = () => {
                     >
                       <option value="ACTIVE">ACTIVE</option>
                       <option value="INACTIVE">INACTIVE</option>
-                      <option value="BLACKLISTED">BLACKLISTED</option>
+                      <option value="BLOCKED">BLOCKED</option>
                     </select>
                   </div>
                   <div className="sm:col-span-2">
