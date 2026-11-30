@@ -10,6 +10,61 @@ export interface ScopedBranchInfo {
   bankBalance?: number;
 }
 
+const BRANCH_CACHE_TTL_MS = 60 * 1000;
+let activeBranchesCache: { data: ScopedBranchInfo[]; expiresAt: number } | null = null;
+const branchByIdCache = new Map<string, { data: ScopedBranchInfo | null; expiresAt: number }>();
+
+/**
+ * Clears cached branch scope metadata (call after creating, updating, or deleting a branch).
+ */
+export function invalidateBranchScopeCache(branchId?: any): void {
+  activeBranchesCache = null;
+  if (branchId) {
+    branchByIdCache.delete(String(branchId));
+  } else {
+    branchByIdCache.clear();
+  }
+}
+
+async function getCachedBranchById(targetBranchId: string): Promise<ScopedBranchInfo> {
+  const useCache = process.env.NODE_ENV !== 'test';
+  const key = String(targetBranchId);
+  const now = Date.now();
+  if (useCache) {
+    const cached = branchByIdCache.get(key);
+    if (cached && cached.expiresAt > now && cached.data) {
+      return cached.data;
+    }
+  }
+  const branchDoc = await withTenant('PL', () =>
+    Branch.findById(targetBranchId).select('_id code name cashBalance bankBalance').lean()
+  ).catch(() => null);
+  const branchInfo: ScopedBranchInfo = (branchDoc as any) || { _id: targetBranchId };
+  if (useCache && branchDoc) {
+    branchByIdCache.set(key, { data: branchInfo, expiresAt: now + BRANCH_CACHE_TTL_MS });
+  }
+  return branchInfo;
+}
+
+async function getCachedActiveBranches(): Promise<ScopedBranchInfo[]> {
+  const useCache = process.env.NODE_ENV !== 'test';
+  const now = Date.now();
+  if (useCache && activeBranchesCache && activeBranchesCache.expiresAt > now) {
+    return activeBranchesCache.data;
+  }
+  const branches = await withTenant('PL', () =>
+    Branch.find({ active: true }).select('_id code name cashBalance bankBalance').sort({ createdAt: 1 }).lean()
+  );
+  const normalized: ScopedBranchInfo[] = Array.isArray(branches) ? (branches as any[]) : [];
+  if (useCache && normalized.length > 0) {
+    activeBranchesCache = { data: normalized, expiresAt: now + BRANCH_CACHE_TTL_MS };
+    for (const b of normalized) {
+      if (b._id) branchByIdCache.set(String(b._id), { data: b, expiresAt: now + BRANCH_CACHE_TTL_MS });
+    }
+  }
+  return normalized;
+}
+
 /**
  * Resolves the optional target branchId from request query and caller role.
  * Returns `undefined` when MAIN_ADMIN or BRANCH_ADMIN selects All Branches ('', 'ALL').
@@ -37,16 +92,11 @@ export async function mapAcrossBranches<T>(
   fn: (branch: ScopedBranchInfo) => Promise<T>
 ): Promise<T[]> {
   if (targetBranchId) {
-    const branchDoc = await withTenant('PL', () =>
-      Branch.findById(targetBranchId).select('_id code name cashBalance bankBalance').lean()
-    ).catch(() => null);
-    const branchInfo: ScopedBranchInfo = (branchDoc as any) || { _id: targetBranchId };
+    const branchInfo = await getCachedBranchById(targetBranchId);
     return [await withTenant(String(targetBranchId), () => fn(branchInfo))];
   }
 
-  const branches = await withTenant('PL', () =>
-    Branch.find({ active: true }).select('_id code name cashBalance bankBalance').sort({ createdAt: 1 }).lean()
-  );
+  const branches = await getCachedActiveBranches();
 
   if (!branches || branches.length === 0) {
     return [await withTenant('PL', () => fn({ _id: undefined, code: 'PL', name: 'Primary Branch' }))];

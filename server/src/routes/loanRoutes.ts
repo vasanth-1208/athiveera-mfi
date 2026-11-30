@@ -27,6 +27,50 @@ const router = Router();
 router.use(authenticate);
 router.use(enforceBranchScope);
 
+const OVERDUE_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
+const overdueSyncLastRun = new Map<string, number>();
+
+async function syncOverdueLoansForBranch(branchId: any, todayMidnight: Date): Promise<void> {
+  const branchLoanFilter: any = branchId ? { branchId, status: 'ACTIVE' } : { status: 'ACTIVE' };
+  const activeLoanIds = await Loan.find(branchLoanFilter).distinct('_id');
+  if (activeLoanIds.length === 0) return;
+
+  const loanIdsWithOverdueInsts = await Installment.distinct('loanId', {
+    loanId: { $in: activeLoanIds },
+    dueDate: { $lt: todayMidnight },
+    balanceAmount: { $gt: 0 },
+    status: { $in: ['OVERDUE', 'PENDING', 'PARTIAL'] }
+  });
+  if (loanIdsWithOverdueInsts.length === 0) return;
+
+  await Promise.all([
+    Loan.updateMany(
+      { _id: { $in: loanIdsWithOverdueInsts }, status: 'ACTIVE' },
+      { $set: { status: 'OVERDUE' } }
+    ),
+    Installment.updateMany(
+      { loanId: { $in: loanIdsWithOverdueInsts }, dueDate: { $lt: todayMidnight }, balanceAmount: { $gt: 0 }, status: 'PENDING' },
+      { $set: { status: 'OVERDUE' } }
+    )
+  ]);
+}
+
+function scheduleOverdueSyncForBranch(branchId: any, todayMidnight: Date): Promise<void> | void {
+  const tenantKey = branchId ? String(branchId) : 'PL';
+  if (process.env.NODE_ENV === 'test') {
+    return withTenant(tenantKey, () => syncOverdueLoansForBranch(branchId, todayMidnight));
+  }
+  const cacheKey = `${tenantKey}:${todayMidnight.toISOString().slice(0, 10)}`;
+  const now = Date.now();
+  const lastRun = overdueSyncLastRun.get(cacheKey) || 0;
+  if (now - lastRun < OVERDUE_SYNC_COOLDOWN_MS) return;
+
+  overdueSyncLastRun.set(cacheKey, now);
+  void withTenant(tenantKey, () => syncOverdueLoansForBranch(branchId, todayMidnight)).catch(() => {
+    overdueSyncLastRun.delete(cacheKey);
+  });
+}
+
 // List loans with filters
 router.get('/', async (req: Request, res: Response) => {
   try {
@@ -112,43 +156,27 @@ router.get('/', async (req: Request, res: Response) => {
         }
       }
 
-      // Auto-mark ACTIVE loans with past-due installments as OVERDUE (using IST day start)
-      const branchLoanFilter: any = branch._id ? { branchId: branch._id, status: 'ACTIVE' } : { status: 'ACTIVE' };
-      const activeLoanIds = await Loan.find(branchLoanFilter).distinct('_id');
-      if (activeLoanIds.length > 0) {
-        const loanIdsWithOverdueInsts = await Installment.distinct('loanId', {
-          loanId: { $in: activeLoanIds },
-          dueDate: { $lt: todayMidnight },
-          balanceAmount: { $gt: 0 },
-          status: { $in: ['OVERDUE', 'PENDING', 'PARTIAL'] }
-        });
-        if (loanIdsWithOverdueInsts.length > 0) {
-          await Promise.all([
-            Loan.updateMany(
-              { _id: { $in: loanIdsWithOverdueInsts }, status: 'ACTIVE' },
-              { $set: { status: 'OVERDUE' } }
-            ),
-            Installment.updateMany(
-              { loanId: { $in: loanIdsWithOverdueInsts }, dueDate: { $lt: todayMidnight }, balanceAmount: { $gt: 0 }, status: 'PENDING' },
-              { $set: { status: 'OVERDUE' } }
-            )
-          ]);
-        }
+      // Auto-mark ACTIVE loans with past-due installments as OVERDUE (throttled background sync in prod)
+      const syncPromise = scheduleOverdueSyncForBranch(branch._id, todayMidnight);
+      if (syncPromise) {
+        await syncPromise;
       }
 
       const branchSkip = isConsolidated ? 0 : skip;
       const branchLimit = isConsolidated ? skip + l : l;
 
-      const total = await Loan.countDocuments(query);
-      const loans = await Loan.find(query)
-        .populate('customerId', 'name phone customerId area smartCardNumber aadharNumber voterIdNumber panNumber')
-        .populate('groupId', 'name collectionDay groupCode')
-        .populate('branchId', 'name code')
-        .populate('assignedStaffId', 'name username phone')
-        .sort({ createdAt: -1 })
-        .skip(branchSkip)
-        .limit(branchLimit)
-        .lean();
+      const [total, loans] = await Promise.all([
+        Loan.countDocuments(query),
+        Loan.find(query)
+          .populate('customerId', 'name phone customerId area smartCardNumber aadharNumber voterIdNumber panNumber')
+          .populate('groupId', 'name collectionDay groupCode')
+          .populate('branchId', 'name code')
+          .populate('assignedStaffId', 'name username phone')
+          .sort({ createdAt: -1 })
+          .skip(branchSkip)
+          .limit(branchLimit)
+          .lean()
+      ]);
 
       if (status === 'OVERDUE') {
         const loanIds = loans.filter(ln => ln.status === 'OVERDUE').map(ln => ln._id);

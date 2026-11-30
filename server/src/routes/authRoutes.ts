@@ -12,9 +12,11 @@ const router = Router();
 // Check if system has been initialized with an admin
 router.get('/setup-status', async (req: Request, res: Response) => {
   try {
-    const adminCount = await User.countDocuments({ role: 'MAIN_ADMIN' });
-    const totalUsers = await User.countDocuments();
-    const branchCount = await Branch.countDocuments();
+    const [adminCount, totalUsers, branchCount] = await Promise.all([
+      User.countDocuments({ role: 'MAIN_ADMIN' }),
+      User.countDocuments(),
+      Branch.countDocuments()
+    ]);
     res.json({
       success: true,
       isInitialized: adminCount > 0,

@@ -1933,7 +1933,8 @@ export const MasterData: React.FC = () => {
                                         data: {
                                           paidAmount: paid,
                                           balanceAmount: Math.max(0, exp - paid),
-                                          status: paid >= exp && exp > 0 ? 'PAID' : (paid > 0 ? 'PARTIAL' : 'PENDING')
+                                          status: paid >= exp && exp > 0 ? 'PAID' : (paid > 0 ? 'PARTIAL' : 'PENDING'),
+                                          ...(paid === 0 ? { paidDate: '' } : {})
                                         }
                                       });
                                     }}
@@ -1972,7 +1973,14 @@ export const MasterData: React.FC = () => {
                                     onSave={async (val) => {
                                       await updateInstMutation.mutateAsync({
                                         id: ins._id,
-                                        data: { status: val }
+                                        data: val === 'PENDING'
+                                          ? {
+                                              status: 'PENDING',
+                                              paidDate: '',
+                                              paidAmount: 0,
+                                              balanceAmount: ins.expectedAmount || 0
+                                            }
+                                          : { status: val }
                                       });
                                     }}
                                   />
@@ -3686,7 +3694,8 @@ export const MasterData: React.FC = () => {
                         ...instForm,
                         paidAmount: paid,
                         balanceAmount: Math.max(0, exp - paid),
-                        status: paid >= exp ? 'PAID' : (paid > 0 ? 'PENDING' : instForm.status)
+                        status: paid >= exp && exp > 0 ? 'PAID' : (paid > 0 ? 'PARTIAL' : 'PENDING'),
+                        ...(paid === 0 ? { paidDate: '' } : {})
                       });
                     }}
                     className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-mono font-bold text-emerald-700"
@@ -3699,7 +3708,20 @@ export const MasterData: React.FC = () => {
                   <label className="block font-bold text-stone-800 mb-1">Status *</label>
                   <select
                     value={instForm.status || 'PENDING'}
-                    onChange={(e) => setInstForm({ ...instForm, status: e.target.value })}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value;
+                      if (nextStatus === 'PENDING') {
+                        setInstForm({
+                          ...instForm,
+                          status: 'PENDING',
+                          paidDate: '',
+                          paidAmount: 0,
+                          balanceAmount: instForm.expectedAmount || 0
+                        });
+                      } else {
+                        setInstForm({ ...instForm, status: nextStatus });
+                      }
+                    }}
                     className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900"
                   >
                     <option value="PAID">PAID</option>

@@ -26,6 +26,22 @@ async function fetchBucketedCustomers(
   skip: number,
   limit: number
 ): Promise<any[]> {
+  if (skip === 0) {
+    const results: any[] = [];
+    let remaining = limit;
+    for (let i = 0; i < bucketQueries.length && remaining > 0; i++) {
+      const docs = await Customer.find(bucketQueries[i])
+        .populate('branchId', 'name code')
+        .populate('activeGroupId', 'name collectionDay groupCode')
+        .sort(sortObj)
+        .limit(remaining)
+        .lean();
+      results.push(...docs);
+      remaining -= docs.length;
+    }
+    return results;
+  }
+
   const counts = await Promise.all(bucketQueries.map((q) => Customer.countDocuments(q)));
   const results: any[] = [];
   let offset = skip;
@@ -102,34 +118,39 @@ router.get('/', async (req: Request, res: Response) => {
         loanScopeQuery.branchId = branch._id;
       }
 
-      const [total, activeCount, closedCount, activeLoansCount, closedLoansCount] = await Promise.all([
+      const needStatusBuckets = useDefaultActiveFirst || useExplicitStatusSort;
+      const [
+        total,
+        activeCount,
+        closedCount,
+        activeLoansCount,
+        closedLoansCount,
+        activeCustIds,
+        rawClosedCustIds
+      ] = await Promise.all([
         Customer.countDocuments(query),
         Customer.countDocuments({ ...query, status: 'ACTIVE' }),
         Customer.countDocuments({ ...query, status: { $in: ['CLOSED', 'SETTLED', 'INACTIVE'] } }),
         Loan.countDocuments({ ...loanScopeQuery, status: { $in: ['ACTIVE', 'OVERDUE'] } }),
-        Loan.countDocuments({ ...loanScopeQuery, status: 'CLOSED' })
+        Loan.countDocuments({ ...loanScopeQuery, status: 'CLOSED' }),
+        needStatusBuckets
+          ? Loan.distinct('customerId', { ...loanScopeQuery, status: { $in: ['ACTIVE', 'OVERDUE'] } })
+          : Promise.resolve([]),
+        sortStr === 'status_desc'
+          ? Loan.distinct('customerId', { ...loanScopeQuery, status: { $in: ['CLOSED', 'SETTLED'] } })
+          : Promise.resolve([])
       ]);
 
       const branchSkip = isConsolidated ? 0 : skip;
       const branchLimit = isConsolidated ? skip + l : l;
 
       let customers: any[];
-      let activeIdSet = new Set<string>();
+      const activeIdSet = new Set(activeCustIds.map((id: any) => String(id)));
       let closedIdSet = new Set<string>();
 
-      if (useDefaultActiveFirst || useExplicitStatusSort) {
-        const activeCustIds = await Loan.distinct('customerId', {
-          ...loanScopeQuery,
-          status: { $in: ['ACTIVE', 'OVERDUE'] }
-        });
-        activeIdSet = new Set(activeCustIds.map((id: any) => String(id)));
-
+      if (needStatusBuckets) {
         if (sortStr === 'status_desc') {
-          const closedCustIds = await Loan.distinct('customerId', {
-            ...loanScopeQuery,
-            status: { $in: ['CLOSED', 'SETTLED'] },
-            customerId: { $nin: activeCustIds }
-          });
+          const closedCustIds = rawClosedCustIds.filter((id: any) => !activeIdSet.has(String(id)));
           closedIdSet = new Set(closedCustIds.map((id: any) => String(id)));
           customers = await fetchBucketedCustomers(
             [

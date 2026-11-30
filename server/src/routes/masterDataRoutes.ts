@@ -1111,6 +1111,12 @@ router.put('/installments/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANC
       inst.status = status;
       if (status === 'PAID' && !inst.paidDate) {
         inst.paidDate = inst.dueDate;
+      } else if (status === 'PENDING') {
+        inst.paidDate = null;
+        if (paidAmount === undefined) {
+          inst.paidAmount = 0;
+          inst.balanceAmount = inst.expectedAmount || 0;
+        }
       }
     } else if (paidAmount !== undefined) {
       if (inst.paidAmount >= inst.expectedAmount && inst.expectedAmount > 0) {

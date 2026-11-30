@@ -6,6 +6,7 @@ import { Customer } from '../models/Customer';
 import { authenticate } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
 import { invalidateDashboardCache } from './dashboardRoutes';
+import { invalidateBranchScopeCache } from '../utils/branchScope';
 import { withTenant } from '../config/tenantContext';
 
 const router = Router();
@@ -39,6 +40,7 @@ router.post('/', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) 
     const { code, name, address, phone } = req.body;
     const branch = await Branch.create({ code, name, address, phone });
     invalidateDashboardCache();
+    invalidateBranchScopeCache();
     res.status(201).json({ success: true, branch });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -71,6 +73,7 @@ router.put('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Response
 
     await branch.save();
     invalidateDashboardCache(branch._id);
+    invalidateBranchScopeCache(branch._id);
     res.json({ success: true, branch, message: 'Branch updated successfully' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -101,6 +104,7 @@ router.delete('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Respo
 
     await Branch.findByIdAndDelete(req.params.id);
     invalidateDashboardCache();
+    invalidateBranchScopeCache();
     res.json({ success: true, message: `Branch ${branch.name} (${branch.code}) deleted successfully` });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
