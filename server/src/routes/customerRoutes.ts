@@ -12,6 +12,7 @@ import { assertOwnBranch, enforceBranchScope, requireRole } from '../middleware/
 import { tenantContext, withTenant, isMadathukulamBranch } from '../config/tenantContext';
 import { attachBranchRef, mapAcrossBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { invalidateDashboardCache } from './dashboardRoutes';
+import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
 
 const router = Router();
 
@@ -413,7 +414,7 @@ router.get('/:id', async (req: Request, res: Response) => {
     // Fetch related loan history in customer's branch
     const { loans, activeLoan, installments, payments, followUps } = await withTenant(custBranchCode, async () => {
       const lList = await Loan.find({ customerId: customer!._id })
-        .populate('groupId', 'name collectionDay')
+        .populate('groupId', 'name collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
         .sort({ createdAt: -1 });
 
       const aLoan = lList.find(l => l.status === 'ACTIVE' || l.status === 'OVERDUE') || lList[0];
@@ -422,7 +423,10 @@ router.get('/:id', async (req: Request, res: Response) => {
 
       if (aLoan) {
         insts = await Installment.find({ loanId: aLoan._id }).sort({ installmentNumber: 1 });
-        pymts = await Payment.find({ loanId: aLoan._id, isReversed: false }).sort({ paymentDate: -1 });
+        const rawPymts = await Payment.find({ loanId: aLoan._id, isReversed: false })
+          .populate('collectorId', 'name')
+          .sort({ paymentDate: -1 });
+        pymts = mergeLedgerReceipts(aLoan, insts, rawPymts);
       }
 
       const fUps = await FollowUp.find({ customerId: customer!._id }).sort({ createdAt: -1 });

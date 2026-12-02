@@ -646,7 +646,7 @@ export const WeeklyGroupsRegisterTable: React.FC<WeeklyGroupsRegisterTableProps>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1 flex-wrap">
-            {['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'].map((d) => (
+            {['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'].map((d) => (
               <button
                 key={d}
                 type="button"

@@ -131,6 +131,7 @@ export interface LoanProductPreset {
   monthlyWeekday?: string;
   slabs?: AmortizationSlab[];
   schedule: WeekAmortization[];
+  isActive?: boolean;
 }
 
 export interface Loan {

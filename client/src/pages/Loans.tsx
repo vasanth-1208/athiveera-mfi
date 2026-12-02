@@ -52,6 +52,7 @@ import { LoanProductPreset, WeekAmortization, AmortizationSlab } from '../types'
 import { getLocalDateString } from '../utils/dateUtils';
 import { SortableTh } from '../components/SortableTh';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
+import { getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
 
 export function formatProductTierName(productType?: string, principal?: number, tenureWeeks?: number): string {
   if (productType && productType !== 'CUSTOM') {
@@ -189,6 +190,7 @@ export const Loans: React.FC = () => {
   const [editLoanForm, setEditLoanForm] = useState({
     loanNumber: '',
     customerId: '',
+    cycle: 1,
     principal: 0,
     interestAmount: 0,
     docCharges: 0,
@@ -284,6 +286,8 @@ export const Loans: React.FC = () => {
   const [isGroupSearchOpen, setIsGroupSearchOpen] = useState(false);
   const [selectedGroupId, setSelectedGroupId] = useState('');
 
+  const [customerPriorLoansCount, setCustomerPriorLoansCount] = useState<number | null>(null);
+
   // Manager Formal Loan Creation Form State
   const [managerLoanForm, setManagerLoanForm] = useState({
     customerId: '',
@@ -303,6 +307,7 @@ export const Loans: React.FC = () => {
     groupName: '',
     collectionDay: 'MONDAY',
     loanNumber: '',
+    cycle: 1,
     loanCategory: 'REGULAR' as 'REGULAR' | 'SPECIAL',
     frequency: 'WEEKLY' as 'WEEKLY' | 'MONTHLY',
     monthlyScheduleType: 'DATE_OF_MONTH' as 'DATE_OF_MONTH' | 'DAY_OF_WEEK_PATTERN',
@@ -382,6 +387,9 @@ export const Loans: React.FC = () => {
     if (selectedDayFilter !== 'ALL') {
       list = list.filter((l: any) => {
         const d = (l.groupId?.collectionDay || l.collectionDay || '').toUpperCase();
+        if (selectedDayFilter === 'MONTHLY') {
+          return d === 'MONTHLY' || l.repaymentFrequency === 'MONTHLY';
+        }
         return d === selectedDayFilter;
       });
     }
@@ -420,14 +428,14 @@ export const Loans: React.FC = () => {
         case 'name_desc':
           return (b.customerId?.name || b.customerName || '').localeCompare(a.customerId?.name || a.customerName || '');
         case 'route_asc': {
-          const dayOrder: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7 };
+          const dayOrder: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7, MONTHLY: 8 };
           const dayA = dayOrder[(a.groupId?.collectionDay || a.collectionDay || '').toUpperCase()] || 99;
           const dayB = dayOrder[(b.groupId?.collectionDay || b.collectionDay || '').toUpperCase()] || 99;
           if (dayA !== dayB) return dayA - dayB;
           return (a.groupId?.name || a.groupName || '').localeCompare(b.groupId?.name || b.groupName || '');
         }
         case 'route_desc': {
-          const dayOrder: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7 };
+          const dayOrder: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7, MONTHLY: 8 };
           const dayA = dayOrder[(a.groupId?.collectionDay || a.collectionDay || '').toUpperCase()] || 99;
           const dayB = dayOrder[(b.groupId?.collectionDay || b.collectionDay || '').toUpperCase()] || 99;
           if (dayA !== dayB) return dayB - dayA;
@@ -513,6 +521,7 @@ export const Loans: React.FC = () => {
       groupCode: number | string;
       groupName: string;
       collectionDay: string;
+      monthlyBadge: string | null;
       area: string;
       staffName: string;
       loans: any[];
@@ -525,6 +534,7 @@ export const Loans: React.FC = () => {
       const gCode = l.groupId?.groupCode ?? l.groupNo ?? '-';
       const gName = l.groupId?.name || l.groupName || 'Unassigned Group';
       const gDay = (l.groupId?.collectionDay || l.collectionDay || '-').toUpperCase();
+      const gMonthlyBadge = getLoanMonthlyScheduleLabel(l);
       const gArea = l.groupId?.area || l.area || '-';
       const gStaff = l.assignedStaffId?.name || l.assignedStaffName || 'Branch Manager';
 
@@ -534,6 +544,7 @@ export const Loans: React.FC = () => {
           groupCode: gCode,
           groupName: gName,
           collectionDay: gDay,
+          monthlyBadge: gMonthlyBadge,
           area: gArea,
           staffName: gStaff,
           loans: [],
@@ -764,6 +775,7 @@ export const Loans: React.FC = () => {
       groupName: `GROUP - ${nextGroupNo}`,
       collectionDay: 'MONDAY',
       loanNumber: '',
+      cycle: 1,
       selectedPresetCode: '',
       loanCategory: 'REGULAR',
       frequency: 'WEEKLY',
@@ -942,10 +954,15 @@ export const Loans: React.FC = () => {
       : customers.find((c: any) => c._id === customerOrId);
 
     if (cust) {
+      const localMatches = rawLoans.filter((l: any) => String(l.customerId?._id || l.customerId) === String(cust._id));
+      const localMaxCycle = localMatches.reduce((m: number, l: any) => Math.max(m, Number(l.cycle || 0)), 0);
+      const localSuggested = localMatches.length > 0 ? Math.max(localMatches.length + 1, localMaxCycle + 1) : 1;
+      setCustomerPriorLoansCount(localMatches.length);
       setManagerLoanForm(prev => ({
         ...prev,
         customerId: cust._id,
         customCustomerId: cust.customerId,
+        cycle: localSuggested,
         customerName: cust.name,
         customerPhone: cust.phone || '',
         spouseName: cust.spouseName || '',
@@ -960,14 +977,28 @@ export const Loans: React.FC = () => {
       }));
       setCustomerSearchTerm('');
       setIsCustomerSearchOpen(false);
+
+      api.getLoans({ branchId: selectedBranchId, customerId: cust._id, limit: 100 })
+        .then((res: any) => {
+          const allCustLoans = res?.loans || [];
+          const maxCycle = allCustLoans.reduce((m: number, l: any) => Math.max(m, Number(l.cycle || 0)), 0);
+          const nextCycle = allCustLoans.length > 0 ? Math.max(allCustLoans.length + 1, maxCycle + 1) : 1;
+          setCustomerPriorLoansCount(allCustLoans.length);
+          setManagerLoanForm(prev => (
+            prev.customerId === cust._id ? { ...prev, cycle: nextCycle } : prev
+          ));
+        })
+        .catch(() => {});
     }
   };
 
   const handleClearSelectedCustomer = () => {
+    setCustomerPriorLoansCount(null);
     setManagerLoanForm(prev => ({
       ...prev,
       customerId: '',
       customCustomerId: nextCustomerId,
+      cycle: 1,
       customerName: '',
       customerPhone: '',
       spouseName: '',
@@ -1123,6 +1154,7 @@ export const Loans: React.FC = () => {
     setEditLoanForm({
       loanNumber: l.loanNumber || '',
       customerId: l.customerId?.customerId || (typeof l.customerId === 'string' ? l.customerId : ''),
+      cycle: l.cycle || 1,
       principal: l.principal || 0,
       interestAmount: l.interestAmount || 0,
       docCharges: l.docCharges || 0,
@@ -1339,13 +1371,13 @@ export const Loans: React.FC = () => {
             )}
           </div>
 
-          {/* Line 2: Weekend Days on Left | Sort Controls on Right */}
+          {/* Line 2: Weekend & Monthly Days on Left | Sort Controls on Right */}
           <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#ded3be]/60 dark:border-amber-900/30">
             <div className="flex items-center gap-1.5 overflow-x-auto flex-1">
               <span className="text-[10px] font-bold text-stone-500 dark:text-stone-400 px-1 shrink-0">
-                Weekend:
+                Weekend / Monthly:
               </span>
-              {['SATURDAY', 'SUNDAY'].map((df) => (
+              {['SATURDAY', 'SUNDAY', 'MONTHLY'].map((df) => (
                 <button
                   key={df}
                   type="button"
@@ -1638,17 +1670,22 @@ export const Loans: React.FC = () => {
                         <div className="text-xs font-bold text-amber-950 dark:text-amber-200 leading-snug whitespace-normal break-words" title={l.groupId?.name || l.groupName || 'Unassigned Group'}>
                           {l.groupId?.name || l.groupName || 'Unassigned Group'}
                         </div>
-                        <div className="mt-0.5">
+                        <div className="mt-0.5 flex items-center gap-1 flex-wrap">
                           <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
                             {l.groupId?.collectionDay || l.collectionDay || 'NO ROUTE'}
                           </span>
+                          {getLoanMonthlyScheduleLabel(l) && (
+                            <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700">
+                              {getLoanMonthlyScheduleLabel(l)}
+                            </span>
+                          )}
                         </div>
                       </td>
 
                       {/* Principal */}
                       <td className="px-2 py-2.5 whitespace-nowrap">
                         <span className="font-bold text-stone-900 text-xs">₹{l.principal?.toLocaleString('en-IN')}</span>
-                        <span className="text-[10px] text-stone-500 block">{l.tenureWeeks}W</span>
+                        <span className="text-[10px] text-stone-500 block">{l.tenureWeeks}{isMonthlyLoan(l) ? 'M' : 'W'}</span>
                       </td>
 
                       {/* Total Contractual */}
@@ -2006,9 +2043,16 @@ export const Loans: React.FC = () => {
 
                           {/* Route Day */}
                           <td className="px-4 py-3.5">
-                            <span className="px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-2xs">
-                              {grp.collectionDay || '-'}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-2xs">
+                                {grp.collectionDay || '-'}
+                              </span>
+                              {grp.monthlyBadge && (
+                                <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 border border-indigo-300">
+                                  {grp.monthlyBadge}
+                                </span>
+                              )}
+                            </div>
                           </td>
 
                           {/* Area */}
@@ -3091,6 +3135,7 @@ export const Loans: React.FC = () => {
                       <option value="FRIDAY">FRIDAY</option>
                       <option value="SATURDAY">SATURDAY</option>
                       <option value="SUNDAY">SUNDAY</option>
+                      <option value="MONTHLY">MONTHLY</option>
                     </select>
                   </div>
                 </div>
@@ -3117,6 +3162,29 @@ export const Loans: React.FC = () => {
                       onChange={(e) => setManagerLoanForm({ ...managerLoanForm, loanNumber: e.target.value })}
                       className="w-full bg-[#1e1610] border border-amber-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-amber-500 font-mono font-bold"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
+                      Loan Cycle <span className="text-rose-400">*</span>
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={99}
+                      required
+                      placeholder="e.g. 1"
+                      value={managerLoanForm.cycle || ''}
+                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, cycle: Math.max(1, parseInt(e.target.value) || 1) })}
+                      className="w-full bg-[#1e1610] border border-amber-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-amber-500 font-mono font-bold"
+                    />
+                    {managerLoanForm.customerId && customerPriorLoansCount !== null && (
+                      <p className={`text-[10px] mt-1 font-semibold ${customerPriorLoansCount > 0 ? 'text-emerald-400' : 'text-stone-400'}`}>
+                        {customerPriorLoansCount > 0
+                          ? `Auto-detected ${customerPriorLoansCount} prior loan${customerPriorLoansCount === 1 ? '' : 's'} → Cycle ${customerPriorLoansCount + 1}`
+                          : 'New borrower history → Cycle 1'}
+                      </p>
+                    )}
                   </div>
 
                   <div>
@@ -3291,7 +3359,7 @@ export const Loans: React.FC = () => {
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {presets
-                    .filter(p => managerLoanForm.frequency === 'MONTHLY' ? p.frequency === 'MONTHLY' : p.frequency !== 'MONTHLY')
+                    .filter(p => p.isActive !== false && (managerLoanForm.frequency === 'MONTHLY' ? p.frequency === 'MONTHLY' : p.frequency !== 'MONTHLY'))
                     .map((p) => (
                       <button
                         key={p.code}
@@ -3709,6 +3777,7 @@ export const Loans: React.FC = () => {
                       <option value="FRIDAY">FRIDAY</option>
                       <option value="SATURDAY">SATURDAY</option>
                       <option value="SUNDAY">SUNDAY</option>
+                      <option value="MONTHLY">MONTHLY</option>
                     </select>
                   </div>
 
@@ -3731,6 +3800,19 @@ export const Loans: React.FC = () => {
                       min={1}
                       value={editLoanForm.tenureWeeks}
                       onChange={(e) => setEditLoanForm({ ...editLoanForm, tenureWeeks: parseInt(e.target.value) || 0 })}
+                      className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-amber-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Loan Cycle *</label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={99}
+                      value={editLoanForm.cycle || ''}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, cycle: Math.max(1, parseInt(e.target.value) || 1) })}
                       className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-amber-600"
                     />
                   </div>

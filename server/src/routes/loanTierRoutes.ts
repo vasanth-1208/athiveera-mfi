@@ -9,7 +9,7 @@ router.use(authenticate);
 
 let defaultTiersSeeded = false;
 
-// Auto-seed helper: ensure all default weekly and monthly tiers exist
+// Auto-seed helper: ensure all default weekly and monthly tiers exist in common collection
 async function ensureDefaultTiers() {
   if (defaultTiersSeeded) return;
   const oldCodes = ['MONTHLY_10K_5M', 'MONTHLY_20K_10M', 'MONTHLY_25K_10M', 'MONTHLY_30K_10M', 'MONTHLY_50K_10M'];
@@ -40,11 +40,11 @@ async function ensureDefaultTiers() {
   defaultTiersSeeded = true;
 }
 
-// GET /api/loan-tiers - Fetch all configured loan product tiers
+// GET /api/loan-tiers - Fetch all configured loan product tiers (both Active & Inactive)
 router.get('/', async (req: Request, res: Response) => {
   try {
     await ensureDefaultTiers();
-    const tiers = await LoanTier.find().sort({ sortOrder: 1, principal: 1 });
+    const tiers = await LoanTier.find().sort({ isActive: -1, sortOrder: 1, principal: 1 });
     res.json({
       success: true,
       tiers,
@@ -66,6 +66,7 @@ router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), re
       principal,
       docCharges = 0,
       slabs = [],
+      isActive = true,
       sortOrder = 99
     } = req.body;
 
@@ -119,7 +120,7 @@ router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), re
       tenureWeeks,
       slabs,
       schedule,
-      isActive: true,
+      isActive: Boolean(isActive),
       sortOrder: Number(sortOrder) || 99
     });
 

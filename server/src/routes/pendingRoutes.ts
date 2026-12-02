@@ -72,7 +72,7 @@ router.get('/', async (req: Request, res: Response) => {
         summaryByDay: {}
       };
 
-      const days = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+      const days = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
       for (const d of days) {
         const plDay = plResult.summary?.summaryByDay?.[d] || { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 };
         const mdDay = mdResult.summary?.summaryByDay?.[d] || { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 };

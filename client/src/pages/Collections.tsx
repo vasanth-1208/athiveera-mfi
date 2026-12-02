@@ -57,6 +57,7 @@ import {
   removeOutboxItem
 } from '../utils/offlineDb';
 import { getLocalDateString } from '../utils/dateUtils';
+import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import {
   prefetchStaffRoutesForOffline,
   resolveConflictApplyNextWeek,
@@ -64,7 +65,8 @@ import {
   syncOfflineOutbox
 } from '../utils/offlineSync';
 
-const DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+const WEEKLY_DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+const DAYS = [...WEEKLY_DAYS, 'MONTHLY'];
 
 const getTodayWeekday = (): string => {
   const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
@@ -1621,7 +1623,7 @@ export const Collections: React.FC = () => {
           {/* WEEKLY BREAKDOWN CARDS (When Weekly View is Selected) */}
           {isWeekly && (
             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
-              {DAYS.map((day) => {
+              {WEEKLY_DAYS.map((day) => {
                 const dayStat = weeklyDays[day] || { expected: 0, collected: 0, remaining: 0, groupsCount: 0 };
                 const isToday = day === todayWeekday;
 
@@ -1742,11 +1744,16 @@ export const Collections: React.FC = () => {
                     {/* Group Card Header */}
                     <div className="p-4 bg-[#f6f0e4] dark:bg-[#251b14] border-b border-[#ded3be] dark:border-[#442a1b] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <h3 className="text-base font-black text-stone-900 dark:text-stone-100">{item.group?.name}</h3>
                           <span className="font-mono text-[11px] px-2.5 py-0.5 rounded-full bg-[#251b14] text-amber-300 font-bold border border-amber-800/60 shadow-xs">
                             Group #{item.group?.groupCode}
                           </span>
+                          {formatMonthlyScheduleLabel(item.group) && (
+                            <span className="inline-flex items-center text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700">
+                              {formatMonthlyScheduleLabel(item.group)}
+                            </span>
+                          )}
                           {isWeekly && item.collectionDay && (
                             <div className="inline-flex items-center gap-1.5">
                               <span

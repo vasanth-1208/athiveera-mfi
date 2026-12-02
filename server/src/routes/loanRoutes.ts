@@ -21,6 +21,7 @@ import { Enquiry } from '../models/Enquiry';
 import { LoanTier } from '../models/LoanTier';
 import { tenantContext, withTenant, isMadathukulamBranch } from '../config/tenantContext';
 import { attachBranchRef, mapAcrossBranches, resolveScopedBranchId } from '../utils/branchScope';
+import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
 
 const router = Router();
 
@@ -107,12 +108,14 @@ router.get('/', async (req: Request, res: Response) => {
         const groupDayFilter: any = { collectionDay };
         if (branch._id) groupDayFilter.branchId = branch._id;
         const matchingDayGroupIds = await Group.find(groupDayFilter).distinct('_id');
-        const dayFilter = {
-          $or: [
-            { collectionDay: collectionDay },
-            { groupId: { $in: matchingDayGroupIds } }
-          ]
-        };
+        const dayOrClauses: any[] = [
+          { collectionDay: collectionDay },
+          { groupId: { $in: matchingDayGroupIds } }
+        ];
+        if (collectionDay === 'MONTHLY') {
+          dayOrClauses.push({ repaymentFrequency: 'MONTHLY' });
+        }
+        const dayFilter = { $or: dayOrClauses };
         if (query.$and) {
           query.$and.push(dayFilter);
         } else if (query.$or) {
@@ -169,7 +172,7 @@ router.get('/', async (req: Request, res: Response) => {
         Loan.countDocuments(query),
         Loan.find(query)
           .populate('customerId', 'name phone customerId area smartCardNumber aadharNumber voterIdNumber panNumber')
-          .populate('groupId', 'name collectionDay groupCode')
+          .populate('groupId', 'name collectionDay groupCode monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
           .populate('branchId', 'name code')
           .populate('assignedStaffId', 'name username phone')
           .sort({ createdAt: -1 })
@@ -290,8 +293,10 @@ router.get('/:id', async (req: Request, res: Response) => {
     let installments = await withTenant(loanBranchCode, async () => {
       return Installment.find({ loanId: loan!._id }).sort({ installmentNumber: 1 });
     });
-    const payments = await withTenant(loanBranchCode, async () => {
-      return Payment.find({ loanId: loan!._id, isReversed: false }).sort({ paymentDate: -1 });
+    const rawPayments = await withTenant(loanBranchCode, async () => {
+      return Payment.find({ loanId: loan!._id, isReversed: false })
+        .populate('collectorId', 'name')
+        .sort({ paymentDate: -1 });
     });
 
     // Auto-repair installments only for standard non-custom loans without custom slabs
@@ -329,6 +334,8 @@ router.get('/:id', async (req: Request, res: Response) => {
     const outstandingTotal = (loan.status === 'SETTLED' || loan.status === 'CLOSED')
       ? 0
       : Math.max(0, (loan.totalPayable || 0) - totalPaid);
+
+    const payments = mergeLedgerReceipts(loan, installments, rawPayments);
 
     res.json({
       success: true,
@@ -373,7 +380,7 @@ router.post('/calculate', async (req: Request, res: Response) => {
 // Apply for a loan (Status: SUBMITTED or PENDING_VERIFICATION)
 router.post('/apply', async (req: Request, res: Response) => {
   try {
-    const { customerId, groupId, principal, productType, tenureWeeks, notes, assignedStaffId } = req.body;
+    const { customerId, groupId, principal, productType, tenureWeeks, notes, assignedStaffId, cycle } = req.body;
     if (!customerId || !groupId || !principal) {
       res.status(400).json({ success: false, message: 'Customer, group, and principal are required' });
       return;
@@ -405,8 +412,9 @@ router.post('/apply', async (req: Request, res: Response) => {
 
     const branch = await Branch.findById(group.branchId);
     const bCode = (branch?.code || 'PL').trim().toUpperCase();
-    const priorGroupLoansCount = await Loan.countDocuments({ customerId: customer._id, groupId: group._id });
-    const effectiveCycle = Math.max(group.cycle || 1, priorGroupLoansCount + 1);
+    const priorCustomerLoansCount = await Loan.countDocuments({ customerId: customer._id });
+    const parsedCycle = cycle !== undefined ? Math.floor(Number(cycle)) : 0;
+    const effectiveCycle = parsedCycle >= 1 ? parsedCycle : Math.max(group.cycle || 1, priorCustomerLoansCount + 1);
     const cycleSuffix = effectiveCycle > 1 ? `-C${effectiveCycle}` : '';
     const loanNumber = `ATH-${bCode}-LN-${group.groupCode}-${customer.customerId}${cycleSuffix}`;
 
@@ -428,7 +436,7 @@ router.post('/apply', async (req: Request, res: Response) => {
       customerId: customer._id,
       groupId: group._id,
       branchId,
-      cycle: group.cycle,
+      cycle: effectiveCycle,
       productType: calc.productType,
       principal: calc.principal,
       interestRate: calc.interestRate,
@@ -635,7 +643,8 @@ router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), 
       nomineePhone,
       notes,
       repaymentFrequency,
-      loanCategory
+      loanCategory,
+      cycle
     } = req.body;
 
     // Detect Customer ID remapping from either req.body.customerId or embedded inside loanNumber
@@ -706,6 +715,7 @@ router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), 
     if (notes !== undefined) loan.notes = notes;
     if (repaymentFrequency !== undefined) loan.repaymentFrequency = repaymentFrequency;
     if (loanCategory !== undefined) loan.loanCategory = loanCategory;
+    if (cycle !== undefined && Number(cycle) >= 1) loan.cycle = Math.floor(Number(cycle));
     if (req.body.monthlyScheduleType !== undefined) loan.monthlyScheduleType = req.body.monthlyScheduleType;
     if (req.body.monthlyDayOfMonth !== undefined) loan.monthlyDayOfMonth = req.body.monthlyDayOfMonth;
     if (req.body.monthlyWeekOrdinal !== undefined) loan.monthlyWeekOrdinal = req.body.monthlyWeekOrdinal;
@@ -1249,6 +1259,7 @@ router.post('/create-manager-loan', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'B
       voterIdNumber,
       panNumber,
       loanNumber,
+      cycle,
       loanCategory = 'REGULAR',
       frequency = 'WEEKLY',
       year = new Date().getFullYear(),
@@ -1392,8 +1403,9 @@ router.post('/create-manager-loan', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'B
     // 3. Generate Loan Number (include cycle suffix on Cycle 2+ so repeated loans never collide)
     const branch = await Branch.findById(branchId);
     const bCode = (branch?.code || 'PL').trim().toUpperCase();
-    const priorGroupLoansCount = await Loan.countDocuments({ customerId: customer._id, groupId: group._id });
-    const effectiveCycle = Math.max(group.cycle || 1, priorGroupLoansCount + 1);
+    const priorCustomerLoansCount = await Loan.countDocuments({ customerId: customer._id });
+    const parsedCycle = cycle !== undefined ? Math.floor(Number(cycle)) : 0;
+    const effectiveCycle = parsedCycle >= 1 ? parsedCycle : Math.max(group.cycle || 1, priorCustomerLoansCount + 1);
     const cycleSuffix = effectiveCycle > 1 ? `-C${effectiveCycle}` : '';
     const finalLoanNumber = loanNumber && String(loanNumber).trim()
       ? String(loanNumber).trim().toUpperCase()
@@ -1482,7 +1494,7 @@ router.post('/create-manager-loan', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'B
       customerId: customer._id,
       groupId: group._id,
       branchId,
-      cycle: group.cycle || 1,
+      cycle: effectiveCycle,
       productType: resolvedProductType,
       principal: principalNum,
       interestRate: principalNum > 0 ? Math.round((interestNum / principalNum) * 100 * 10) / 10 : 0,

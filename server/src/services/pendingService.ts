@@ -280,7 +280,8 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
     THURSDAY: { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 },
     FRIDAY: { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 },
     SATURDAY: { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 },
-    SUNDAY: { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 }
+    SUNDAY: { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 },
+    MONTHLY: { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 }
   };
 
   let totalActualPending = 0;

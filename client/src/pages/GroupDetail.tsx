@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
+import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 
 export const GroupDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -208,6 +209,11 @@ export const GroupDetail: React.FC = () => {
             <div className="flex items-center gap-1.5 font-bold text-amber-900 uppercase">
               <Calendar className="w-3.5 h-3.5 text-amber-700" />
               <span>Route: {group.collectionDay}</span>
+              {formatMonthlyScheduleLabel(group) && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-300">
+                  {formatMonthlyScheduleLabel(group)}
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-amber-700" />
@@ -396,6 +402,7 @@ export const GroupDetail: React.FC = () => {
                     <option value="FRIDAY">FRIDAY</option>
                     <option value="SATURDAY">SATURDAY</option>
                     <option value="SUNDAY">SUNDAY</option>
+                    <option value="MONTHLY">MONTHLY</option>
                   </select>
                 </div>
 

@@ -21,6 +21,7 @@ import { formatProductTierName } from './Loans';
 import { getLocalDateString } from '../utils/dateUtils';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
+import { getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
 
 export const LoanDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -43,6 +44,7 @@ export const LoanDetail: React.FC = () => {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editLoanForm, setEditLoanForm] = useState({
     loanNumber: '',
+    cycle: 1,
     principal: 0,
     interestAmount: 0,
     docCharges: 0,
@@ -157,6 +159,7 @@ export const LoanDetail: React.FC = () => {
     if (!loan) return;
     setEditLoanForm({
       loanNumber: loan.loanNumber || '',
+      cycle: loan.cycle || 1,
       principal: loan.principal || 0,
       interestAmount: loan.interestAmount || 0,
       docCharges: loan.docCharges || 0,
@@ -197,6 +200,7 @@ export const LoanDetail: React.FC = () => {
   const { sortState: instSortState, toggleSort: toggleInstSort, sortedRows: sortedInstallments } = useTableSort(rawInstallments, {
     installmentNumber: (i: any) => Number(i.installmentNumber || 0),
     dueDate: (i: any) => i.dueDate || '',
+    paidDate: (i: any) => i.paidDate || '',
     expectedAmount: (i: any) => Number(i.expectedAmount || 0),
     allocatedPrincipal: (i: any) => Number(i.allocatedPrincipal || 0),
     allocatedInterest: (i: any) => Number(i.allocatedInterest || 0),
@@ -337,7 +341,14 @@ export const LoanDetail: React.FC = () => {
           </div>
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500">
             <span>Group: <strong className="text-slate-800">{loan.groupId?.name}</strong></span>
-            <span>Route: <strong className="text-brand-700 uppercase">{loan.groupId?.collectionDay}</strong></span>
+            <span className="inline-flex items-center gap-1.5">
+              <span>Route: <strong className="text-brand-700 uppercase">{loan.groupId?.collectionDay || loan.collectionDay}</strong></span>
+              {getLoanMonthlyScheduleLabel(loan) && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 border border-indigo-300">
+                  {getLoanMonthlyScheduleLabel(loan)}
+                </span>
+              )}
+            </span>
             <span>Branch: <strong className="text-slate-800">{loan.branchId?.name}</strong></span>
             {loan.approvedBy && (
               <span className="flex items-center gap-1 text-emerald-700 font-semibold">
@@ -498,38 +509,46 @@ export const LoanDetail: React.FC = () => {
         <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
           <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
             <Clock className="w-4 h-4 text-brand-600" />
-            <span>Graduated Repayment Schedule ({installments.length} Weeks)</span>
+            <span>Graduated Repayment Schedule ({installments.length} {isMonthlyLoan(loan) ? 'Months' : 'Weeks'})</span>
           </h3>
         </div>
-        <div className="overflow-x-auto max-h-96">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-100 sticky top-0 text-slate-600 font-semibold uppercase tracking-wider border-b border-slate-200">
+        <div className="overflow-y-auto max-h-96">
+          <table className="w-full text-left text-[11px] table-auto">
+            <thead className="bg-slate-100 sticky top-0 text-slate-600 text-[10px] font-semibold uppercase tracking-wide border-b border-slate-200 z-10">
               <tr>
-                <SortableTh label="Week" sortKey="installmentNumber" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" />
-                <SortableTh label="Due Date" sortKey="dueDate" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" />
-                <SortableTh label="Expected" sortKey="expectedAmount" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
-                <SortableTh label="Principal" sortKey="allocatedPrincipal" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
-                <SortableTh label="Interest" sortKey="allocatedInterest" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
-                <SortableTh label="Savings" sortKey="allocatedSavings" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
-                <SortableTh label="Paid" sortKey="paidAmount" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
-                <SortableTh label="Balance" sortKey="balanceAmount" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
-                <SortableTh label="Status" sortKey="status" sortState={instSortState} onSort={toggleInstSort} align="right" className="py-2.5" />
+                <SortableTh label="Wk" sortKey="installmentNumber" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
+                <SortableTh label="Due Date" sortKey="dueDate" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
+                <SortableTh label="Collected Date" sortKey="paidDate" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
+                <SortableTh label="Expected" sortKey="expectedAmount" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                <SortableTh label="Principal" sortKey="allocatedPrincipal" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                <SortableTh label="Interest" sortKey="allocatedInterest" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                <SortableTh label="Savings" sortKey="allocatedSavings" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                <SortableTh label="Paid" sortKey="paidAmount" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                <SortableTh label="Balance" sortKey="balanceAmount" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                <SortableTh label="Status" sortKey="status" sortState={instSortState} onSort={toggleInstSort} align="right" className="!px-2 py-2 whitespace-nowrap" />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {installments.map((inst: any) => (
                 <tr key={inst._id} className="hover:bg-slate-50/80 transition">
-                  <td className="px-4 py-2 font-mono font-bold text-slate-700">W{inst.installmentNumber}</td>
-                  <td className="px-4 py-2 text-slate-600 font-mono">
+                  <td className="px-2 py-2 font-mono font-bold text-slate-700 whitespace-nowrap">W{inst.installmentNumber}</td>
+                  <td className="px-2 py-2 text-slate-600 font-mono whitespace-nowrap">
                     {new Date(inst.dueDate).toLocaleDateString('en-IN')}
                   </td>
-                  <td className="px-4 py-2 font-bold text-slate-800">₹{inst.expectedAmount}</td>
-                  <td className="px-4 py-2 text-slate-500">₹{inst.allocatedPrincipal}</td>
-                  <td className="px-4 py-2 text-slate-500">₹{inst.allocatedInterest}</td>
-                  <td className="px-4 py-2 text-slate-500">₹{inst.allocatedSavings}</td>
-                  <td className="px-4 py-2 text-emerald-600 font-semibold">₹{inst.paidAmount}</td>
-                  <td className="px-4 py-2 text-rose-600 font-semibold">₹{inst.balanceAmount}</td>
-                  <td className="px-4 py-2 text-right">
+                  <td className="px-2 py-2 font-mono whitespace-nowrap">
+                    {inst.paidDate ? (
+                      <span className="text-emerald-700 font-medium">{new Date(inst.paidDate).toLocaleDateString('en-IN')}</span>
+                    ) : (
+                      <span className="text-slate-300">—</span>
+                    )}
+                  </td>
+                  <td className="px-2 py-2 font-bold text-slate-800 whitespace-nowrap">₹{inst.expectedAmount}</td>
+                  <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{inst.allocatedPrincipal}</td>
+                  <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{inst.allocatedInterest}</td>
+                  <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{inst.allocatedSavings}</td>
+                  <td className="px-2 py-2 text-emerald-600 font-semibold whitespace-nowrap">₹{inst.paidAmount}</td>
+                  <td className="px-2 py-2 text-rose-600 font-semibold whitespace-nowrap">₹{inst.balanceAmount}</td>
+                  <td className="px-2 py-2 text-right whitespace-nowrap">
                     <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
                       inst.status === 'PAID' ? 'bg-emerald-100 text-emerald-800' :
                       inst.status === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900 border border-purple-300 font-black' :
@@ -960,7 +979,21 @@ export const LoanDetail: React.FC = () => {
                       <option value="FRIDAY">FRIDAY</option>
                       <option value="SATURDAY">SATURDAY</option>
                       <option value="SUNDAY">SUNDAY</option>
+                      <option value="MONTHLY">MONTHLY</option>
                     </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Loan Cycle *</label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={99}
+                      value={editLoanForm.cycle || ''}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, cycle: Math.max(1, parseInt(e.target.value) || 1) })}
+                      className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-amber-600"
+                    />
                   </div>
 
                   <div className="sm:col-span-2">

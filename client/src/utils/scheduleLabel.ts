@@ -1,0 +1,62 @@
+export interface MonthlyScheduleInfo {
+  collectionDay?: string;
+  repaymentFrequency?: string;
+  monthlyScheduleType?: string;
+  monthlyDayOfMonth?: number;
+  monthlyWeekOrdinal?: number;
+  monthlyWeekday?: string;
+}
+
+/**
+ * Formats a concise human-readable badge for Monthly collection schedules
+ * (e.g., "5th of Month", "2nd Thursday", or "Monthly Schedule").
+ * Strictly returns null unless the entity uses a MONTHLY route or frequency
+ * so legacy weekly documents with schema-default fields never display a Monthly badge.
+ */
+export function formatMonthlyScheduleLabel(obj?: MonthlyScheduleInfo | null): string | null {
+  if (!obj) return null;
+  const routeDay = String(obj.collectionDay || '').toUpperCase();
+  const freq = String(obj.repaymentFrequency || '').toUpperCase();
+  if (routeDay !== 'MONTHLY' && freq !== 'MONTHLY') {
+    return null;
+  }
+  if (obj.monthlyScheduleType === 'DATE_OF_MONTH' && obj.monthlyDayOfMonth) {
+    const d = Number(obj.monthlyDayOfMonth);
+    const suf =
+      d % 10 === 1 && d !== 11 ? 'st' :
+      d % 10 === 2 && d !== 12 ? 'nd' :
+      d % 10 === 3 && d !== 13 ? 'rd' : 'th';
+    return `${d}${suf} of Month`;
+  }
+  if (obj.monthlyScheduleType === 'DAY_OF_WEEK_PATTERN' && obj.monthlyWeekday) {
+    const ord = Number(obj.monthlyWeekOrdinal || 2);
+    const ordLbl = ord === 1 ? '1st' : ord === 2 ? '2nd' : ord === 3 ? '3rd' : `${ord}th`;
+    return `${ordLbl} ${obj.monthlyWeekday.charAt(0) + obj.monthlyWeekday.slice(1).toLowerCase()}`;
+  }
+  return 'Monthly Schedule';
+}
+
+export function isMonthlyLoan(loan?: any): boolean {
+  if (!loan) return false;
+  const grp = typeof loan.groupId === 'object' ? loan.groupId : null;
+  const routeDay = String(grp?.collectionDay || loan.collectionDay || '').toUpperCase();
+  const freq = String(loan.repaymentFrequency || '').toUpperCase();
+  return routeDay === 'MONTHLY' || freq === 'MONTHLY';
+}
+
+/**
+ * Resolves the Monthly schedule label for a Loan document combined with its populated groupId,
+ * strictly gated on the loan or group actually being MONTHLY.
+ */
+export function getLoanMonthlyScheduleLabel(loan?: any): string | null {
+  if (!isMonthlyLoan(loan)) return null;
+  const grp = typeof loan.groupId === 'object' ? loan.groupId : null;
+  return formatMonthlyScheduleLabel({
+    collectionDay: 'MONTHLY',
+    repaymentFrequency: loan.repaymentFrequency,
+    monthlyScheduleType: grp?.monthlyScheduleType || loan.monthlyScheduleType,
+    monthlyDayOfMonth: grp?.monthlyDayOfMonth || loan.monthlyDayOfMonth,
+    monthlyWeekOrdinal: grp?.monthlyWeekOrdinal || loan.monthlyWeekOrdinal,
+    monthlyWeekday: grp?.monthlyWeekday || loan.monthlyWeekday,
+  });
+}

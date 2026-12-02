@@ -1236,7 +1236,7 @@ export const Reports: React.FC = () => {
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-xs font-bold text-stone-700">Route Day:</span>
-                {['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'].map((d) => (
+                {['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'].map((d) => (
                   <button
                     key={d}
                     onClick={() => setPendingDayFilter(d)}

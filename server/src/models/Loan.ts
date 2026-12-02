@@ -86,6 +86,7 @@ export interface ILoan extends Document {
   totalPaid: number;
   earlySettlementDiscount: number;
   closedDate: Date | null;
+  excludeFromCashbook?: boolean;
   notes: string;
   createdAt: Date;
   updatedAt: Date;
@@ -164,16 +165,17 @@ const LoanSchema: Schema = new Schema(
         total: { type: Number, required: true }
       }
     ],
-    monthlyScheduleType: { type: String, enum: ['DATE_OF_MONTH', 'DAY_OF_WEEK_PATTERN'], default: 'DATE_OF_MONTH' },
-    monthlyDayOfMonth: { type: Number, default: 5 },
-    monthlyWeekOrdinal: { type: Number, default: 2 },
-    monthlyWeekday: { type: String, default: 'FRIDAY' },
+    monthlyScheduleType: { type: String, enum: ['DATE_OF_MONTH', 'DAY_OF_WEEK_PATTERN'], default: undefined },
+    monthlyDayOfMonth: { type: Number, default: undefined },
+    monthlyWeekOrdinal: { type: Number, default: undefined },
+    monthlyWeekday: { type: String, default: undefined },
     outstandingPrincipal: { type: Number, default: 0 },
     outstandingInterest: { type: Number, default: 0 },
     outstandingTotal: { type: Number, default: 0 },
     totalPaid: { type: Number, default: 0 },
     earlySettlementDiscount: { type: Number, default: 0 },
     closedDate: { type: Date, default: null },
+    excludeFromCashbook: { type: Boolean, default: false },
     notes: { type: String, default: '' }
   },
 

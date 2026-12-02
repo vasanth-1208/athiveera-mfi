@@ -29,6 +29,8 @@ pnpm-debug.log*
 
 # Sensitive baseline / business records
 server/src/services/ledgerBaselineData.json
+server/src/services/mdLedgerBaselineData.json
+backups/
 
 # Deployment overrides
 client/public/_redirects

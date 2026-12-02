@@ -6,8 +6,9 @@ import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
+import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 
-const WEEKDAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+const WEEKDAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
 
 export const Groups: React.FC = () => {
   const { user, isStaff, isManager, isAdmin, isBranchAdmin } = useAuth();
@@ -300,7 +301,14 @@ export const Groups: React.FC = () => {
                     <Calendar className="w-3.5 h-3.5 text-amber-700" />
                     <span>Collection Day:</span>
                   </span>
-                  <span className="font-bold text-amber-900 uppercase">{g.collectionDay}</span>
+                  <span className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                    <span className="font-bold text-amber-900 uppercase">{g.collectionDay}</span>
+                    {formatMonthlyScheduleLabel(g) && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 border border-indigo-300">
+                        {formatMonthlyScheduleLabel(g)}
+                      </span>
+                    )}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-stone-500 flex items-center gap-1 font-medium">
@@ -424,6 +432,7 @@ export const Groups: React.FC = () => {
                     <option value="FRIDAY">FRIDAY</option>
                     <option value="SATURDAY">SATURDAY</option>
                     <option value="SUNDAY">SUNDAY</option>
+                    <option value="MONTHLY">MONTHLY</option>
                   </select>
                 </div>
                 <div>
@@ -571,6 +580,7 @@ export const Groups: React.FC = () => {
                     <option value="FRIDAY">FRIDAY</option>
                     <option value="SATURDAY">SATURDAY</option>
                     <option value="SUNDAY">SUNDAY</option>
+                    <option value="MONTHLY">MONTHLY</option>
                   </select>
                 </div>
 

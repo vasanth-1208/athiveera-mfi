@@ -19,7 +19,7 @@ import { useDebounce } from '../hooks/useDebounce';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 
-const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
 
 const GlassPendingTableSkeleton: React.FC = () => (
   <>

@@ -1308,6 +1308,7 @@ export const MasterData: React.FC = () => {
                 <option value="FRIDAY">FRIDAY Route</option>
                 <option value="SATURDAY">SATURDAY Route</option>
                 <option value="SUNDAY">SUNDAY Route</option>
+                <option value="MONTHLY">MONTHLY Route</option>
               </select>
 
               {/* Sorting Selector */}
@@ -1647,6 +1648,7 @@ export const MasterData: React.FC = () => {
                 <option value="FRIDAY">FRIDAY Route</option>
                 <option value="SATURDAY">SATURDAY Route</option>
                 <option value="SUNDAY">SUNDAY Route</option>
+                <option value="MONTHLY">MONTHLY Route</option>
               </select>
 
               <select
@@ -2397,6 +2399,7 @@ export const MasterData: React.FC = () => {
                 <option value="FRIDAY">FRIDAY Route</option>
                 <option value="SATURDAY">SATURDAY Route</option>
                 <option value="SUNDAY">SUNDAY Route</option>
+                <option value="MONTHLY">MONTHLY Route</option>
               </select>
 
               <select

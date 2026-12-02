@@ -21,6 +21,7 @@ import { useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
+import { getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
 
 export const CustomerDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -154,6 +155,7 @@ export const CustomerDetail: React.FC = () => {
   const { sortState: instSortState, toggleSort: toggleInstSort, sortedRows: sortedInstallments } = useTableSort(installments, {
     installmentNumber: (i: any) => Number(i.installmentNumber || 0),
     dueDate: (i: any) => i.dueDate || '',
+    paidDate: (i: any) => i.paidDate || '',
     expectedAmount: (i: any) => Number(i.expectedAmount || 0),
     allocatedPrincipal: (i: any) => Number(i.allocatedPrincipal || 0),
     allocatedInterest: (i: any) => Number(i.allocatedInterest || 0),
@@ -167,6 +169,8 @@ export const CustomerDetail: React.FC = () => {
     paymentDate: (p: any) => p.paymentDate || p.createdAt || '',
     amount: (p: any) => Number(p.amount || 0),
     paymentMethod: (p: any) => p.paymentMethod || '',
+    receiptNumber: (p: any) => p.receiptNumber || '',
+    collector: (p: any) => p.collectorId?.name || p.collectorName || 'Branch Staff',
     remarks: (p: any) => p.remarks || 'Regular payment'
   });
 
@@ -429,6 +433,18 @@ export const CustomerDetail: React.FC = () => {
                   </div>
                 </div>
                 <p className="text-xs text-slate-500">Cycle {l.cycle} &bull; {formatProductTierName(l.productType, l.principal, l.tenureWeeks)}</p>
+                {(l.groupId?.collectionDay || l.collectionDay) && (
+                  <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                      {l.groupId?.collectionDay || l.collectionDay}
+                    </span>
+                    {getLoanMonthlyScheduleLabel(l) && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-indigo-100 text-indigo-800 border border-indigo-300">
+                        {getLoanMonthlyScheduleLabel(l)}
+                      </span>
+                    )}
+                  </div>
+                )}
                 <div className="mt-3 grid grid-cols-2 gap-2 text-xs pt-2 border-t border-slate-100">
                   <div>
                     <p className="text-[10px] text-slate-400">Principal</p>
@@ -470,7 +486,7 @@ export const CustomerDetail: React.FC = () => {
         <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
           <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-sm font-bold text-slate-800">
                   Repayment Schedule — Cycle {currentLoan.cycle} ({currentLoan.loanNumber})
                 </h3>
@@ -481,9 +497,14 @@ export const CustomerDetail: React.FC = () => {
                 }`}>
                   {currentLoan.status}
                 </span>
+                {getLoanMonthlyScheduleLabel(currentLoan) && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 border border-indigo-300">
+                    {getLoanMonthlyScheduleLabel(currentLoan)}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500">
-                Principal ₹{currentLoan.principal?.toLocaleString('en-IN')} &bull; Total Payable ₹{currentLoan.totalPayable?.toLocaleString('en-IN')} across {currentLoan.tenureWeeks} weeks
+                Principal ₹{currentLoan.principal?.toLocaleString('en-IN')} &bull; Total Payable ₹{currentLoan.totalPayable?.toLocaleString('en-IN')} across {currentLoan.tenureWeeks} {isMonthlyLoan(currentLoan) ? 'months' : 'weeks'}
               </p>
             </div>
             <div className="text-right">
@@ -491,39 +512,50 @@ export const CustomerDetail: React.FC = () => {
               <span className="text-sm font-bold text-rose-600">₹{currentLoan.outstandingTotal?.toLocaleString('en-IN')}</span>
             </div>
           </div>
-          <div className="overflow-x-auto max-h-96">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-100/70 text-slate-600 font-semibold uppercase tracking-wider sticky top-0 border-b border-slate-200">
+          <div className="overflow-y-auto max-h-96">
+            <table className="w-full text-left text-[11px] table-auto">
+              <thead className="bg-slate-100 text-slate-600 text-[10px] font-semibold uppercase tracking-wide sticky top-0 border-b border-slate-200 z-10">
                 <tr>
-                  <SortableTh label="#" sortKey="installmentNumber" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" />
-                  <SortableTh label="Due Date" sortKey="dueDate" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" />
-                  <SortableTh label="Expected" sortKey="expectedAmount" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
-                  <SortableTh label="Principal" sortKey="allocatedPrincipal" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
-                  <SortableTh label="Interest" sortKey="allocatedInterest" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
-                  <SortableTh label="Savings" sortKey="allocatedSavings" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
-                  <SortableTh label="Paid" sortKey="paidAmount" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
-                  <SortableTh label="Balance" sortKey="balanceAmount" sortState={instSortState} onSort={toggleInstSort} className="py-2.5" defaultDir="desc" />
-                  <SortableTh label="Status" sortKey="status" sortState={instSortState} onSort={toggleInstSort} align="right" className="py-2.5" />
+                  <SortableTh label="Wk" sortKey="installmentNumber" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
+                  <SortableTh label="Due Date" sortKey="dueDate" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
+                  <SortableTh label="Collected Date" sortKey="paidDate" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
+                  <SortableTh label="Expected" sortKey="expectedAmount" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                  <SortableTh label="Principal" sortKey="allocatedPrincipal" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                  <SortableTh label="Interest" sortKey="allocatedInterest" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                  <SortableTh label="Savings" sortKey="allocatedSavings" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                  <SortableTh label="Paid" sortKey="paidAmount" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                  <SortableTh label="Balance" sortKey="balanceAmount" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                  <SortableTh label="Status" sortKey="status" sortState={instSortState} onSort={toggleInstSort} align="right" className="!px-2 py-2 whitespace-nowrap" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {sortedInstallments.map((inst: any) => (
                   <tr key={inst._id} className="hover:bg-slate-50/80 transition">
-                    <td className="px-4 py-2 font-mono font-bold text-slate-700">W{inst.installmentNumber}</td>
-                    <td className="px-4 py-2 text-slate-600 font-mono">
+                    <td className="px-2 py-2 font-mono font-bold text-slate-700 whitespace-nowrap">W{inst.installmentNumber}</td>
+                    <td className="px-2 py-2 text-slate-600 font-mono whitespace-nowrap">
                       {new Date(inst.dueDate).toLocaleDateString('en-IN')}
                     </td>
-                    <td className="px-4 py-2 font-bold text-slate-800">₹{inst.expectedAmount}</td>
-                    <td className="px-4 py-2 text-slate-500">₹{inst.allocatedPrincipal}</td>
-                    <td className="px-4 py-2 text-slate-500">₹{inst.allocatedInterest}</td>
-                    <td className="px-4 py-2 text-slate-500">₹{inst.allocatedSavings}</td>
-                    <td className="px-4 py-2 text-emerald-600 font-semibold">₹{inst.paidAmount}</td>
-                    <td className="px-4 py-2 text-rose-600 font-semibold">₹{inst.balanceAmount}</td>
-                    <td className="px-4 py-2 text-right">
+                    <td className="px-2 py-2 font-mono whitespace-nowrap">
+                      {inst.paidDate ? (
+                        <span className="text-emerald-700 font-medium">{new Date(inst.paidDate).toLocaleDateString('en-IN')}</span>
+                      ) : (
+                        <span className="text-slate-300">—</span>
+                      )}
+                    </td>
+                    <td className="px-2 py-2 font-bold text-slate-800 whitespace-nowrap">₹{inst.expectedAmount}</td>
+                    <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{inst.allocatedPrincipal}</td>
+                    <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{inst.allocatedInterest}</td>
+                    <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{inst.allocatedSavings}</td>
+                    <td className="px-2 py-2 text-emerald-600 font-semibold whitespace-nowrap">₹{inst.paidAmount}</td>
+                    <td className="px-2 py-2 text-rose-600 font-semibold whitespace-nowrap">₹{inst.balanceAmount}</td>
+                    <td className="px-2 py-2 text-right whitespace-nowrap">
                       <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
                         inst.status === 'PAID' ? 'bg-emerald-100 text-emerald-800' :
+                        inst.status === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900 border border-purple-300 font-black' :
                         inst.status === 'OVERDUE' ? 'bg-rose-100 text-rose-800 border border-rose-300 font-black' :
                         inst.status === 'PARTIAL' ? 'bg-amber-100 text-amber-800' :
+                        inst.status === 'DISCOUNT' ? 'bg-purple-100 text-purple-800 border border-purple-300 font-black' :
+                        inst.status === 'WAIVED' ? 'bg-indigo-100 text-indigo-800 border border-indigo-200' :
                         'bg-slate-100 text-slate-600'
                       }`}>
                         {inst.status === 'PAID' && <CheckCircle2 className="w-2.5 h-2.5" />}
@@ -553,6 +585,8 @@ export const CustomerDetail: React.FC = () => {
                 <SortableTh label="Date & Time" sortKey="paymentDate" sortState={paySortState} onSort={togglePaySort} className="py-2.5" defaultDir="desc" />
                 <SortableTh label="Amount Collected" sortKey="amount" sortState={paySortState} onSort={togglePaySort} className="py-2.5" defaultDir="desc" />
                 <SortableTh label="Method" sortKey="paymentMethod" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
+                <SortableTh label="Receipt #" sortKey="receiptNumber" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
+                <SortableTh label="Collector" sortKey="collector" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
                 <SortableTh label="Notes / Status" sortKey="remarks" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
               </tr>
             </thead>
@@ -561,8 +595,8 @@ export const CustomerDetail: React.FC = () => {
                 sortedPayments.map((p: any) => (
                   <tr key={p._id} className="hover:bg-[#fbf7f0] transition">
                     <td className="px-4 py-2.5 text-stone-700 font-mono font-medium">
-                      {new Date(p.paymentDate).toLocaleDateString('en-IN', {
-                        day: 'numeric',
+                      {new Date(p.paymentDate || p.createdAt).toLocaleDateString('en-IN', {
+                        day: '2-digit',
                         month: 'short',
                         year: 'numeric'
                       })}
@@ -573,12 +607,14 @@ export const CustomerDetail: React.FC = () => {
                         {p.paymentMethod}
                       </span>
                     </td>
+                    <td className="px-4 py-2.5 font-mono text-stone-600 font-medium">{p.receiptNumber || '-'}</td>
+                    <td className="px-4 py-2.5 text-stone-700 font-medium">{p.collectorId?.name || p.collectorName || 'Branch Staff'}</td>
                     <td className="px-4 py-2.5 text-stone-500 italic">{p.remarks || 'Regular payment'}</td>
                   </tr>
                 ))
               ) : (
                 <tr>
-                  <td colSpan={4} className="text-center py-6 text-stone-400 font-medium">
+                  <td colSpan={6} className="text-center py-6 text-stone-400 font-medium">
                     No payment collections recorded for this customer yet.
                   </td>
                 </tr>

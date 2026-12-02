@@ -49,7 +49,7 @@ const getCollectionsTenantKey = (req: Request): string => {
 };
 
 const ROUTE_LOAN_SELECT =
-  '_id groupId customerId loanNumber disbursedDate outstandingTotal status collectionDay tenureWeeks nomineePhone nomineeName assignedStaffId assignedStaffName';
+  '_id groupId customerId loanNumber disbursedDate outstandingTotal status collectionDay repaymentFrequency monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday tenureWeeks nomineePhone nomineeName assignedStaffId assignedStaffName';
 const ROUTE_CUSTOMER_SELECT = 'name phone customerId nomineePhone nomineeName';
 const ROUTE_PAYMENT_SELECT = '_id loanId groupId amount paymentDate receiptNumber paymentMethod';
 const ROUTE_INST_EXPR = {
@@ -95,7 +95,7 @@ async function resolveSheetStaffFilter(req: Request, queryStaffId: any) {
           { assignedStaffId: staffUser.id || staffUser._id },
           { assignedStaffName: { $in: staffNameRegexes } }
         ],
-        status: { $in: ['ACTIVE', 'OVERDUE', 'BAD_DEBT'] }
+        status: { $in: ['ACTIVE', 'OVERDUE'] }
       }).distinct('groupId');
 
       groupStaffOr = [
@@ -134,12 +134,12 @@ async function fetchInstallmentsByLoanForRoute(
             $cond: [
               {
                 $or: [
-                  { $eq: ['$status', 'BAD_DEBT'] },
                   { $and: [{ $gte: ['$dueDate', rangeStart] }, { $lte: ['$dueDate', rangeEnd] }] },
                   { $and: [{ $gte: ['$paidDate', rangeStart] }, { $lte: ['$paidDate', rangeEnd] }] },
                   {
                     $and: [
                       { $ne: ['$status', 'PAID'] },
+                      { $ne: ['$status', 'BAD_DEBT'] },
                       { $gt: ['$balanceAmount', 0] },
                       {
                         $or: [
@@ -228,7 +228,7 @@ async function fetchRouteEntities(opts: {
         { disbursedDate: null }
       ]
     },
-    { status: { $in: ['ACTIVE', 'OVERDUE', 'BAD_DEBT'] } }
+    { status: { $in: ['ACTIVE', 'OVERDUE'] } }
   ];
   if (effectiveStaffId) {
     baseLoanAnd.push({
@@ -264,7 +264,8 @@ async function fetchRouteEntities(opts: {
   if (missingPaidLoanIds.length > 0) {
     const extraPaidLoans = await Loan.find({
       _id: { $in: missingPaidLoanIds },
-      groupId: { $in: groupIds }
+      groupId: { $in: groupIds },
+      status: { $ne: 'BAD_DEBT' }
     })
       .select(ROUTE_LOAN_SELECT)
       .populate('customerId', ROUTE_CUSTOMER_SELECT)
@@ -319,11 +320,49 @@ export function getRouteDateForWeekday(weekday: string, refDate: Date = new Date
 
   const offset = dayOffsets[weekday.toUpperCase()] ?? 0;
 
+  if (weekday.toUpperCase() === 'MONTHLY') {
+    const y = istDate.getUTCFullYear();
+    const m = istDate.getUTCMonth();
+    const d = istDate.getUTCDate();
+    return {
+      targetDate: new Date(Date.UTC(y, m, d, 12, 0, 0)),
+      startOfDay: new Date(Date.UTC(y, m, d, 0, 0, 0, 0)),
+      endOfDay: new Date(Date.UTC(y, m, d, 23, 59, 59, 999))
+    };
+  }
+
   const targetDate = new Date(Date.UTC(mondayYear, mondayMonth, mondayDay + offset, 12, 0, 0));
   const startOfDay = new Date(Date.UTC(mondayYear, mondayMonth, mondayDay + offset, 0, 0, 0, 0));
   const endOfDay = new Date(Date.UTC(mondayYear, mondayMonth, mondayDay + offset, 23, 59, 59, 999));
 
   return { targetDate, startOfDay, endOfDay };
+}
+
+/**
+ * Checks whether a Monthly-frequency group or loan is scheduled to collect on a given calendar targetDate.
+ * Supports DATE_OF_MONTH (e.g. 4th, 5th — capped at last day of shorter months) and
+ * DAY_OF_WEEK_PATTERN (e.g. 2nd Thursday, 2nd Tuesday — strict ordinal weekday matching).
+ */
+function doesMonthlyScheduleMatchDate(grp: any, grpLoans: any[], targetDate: Date): boolean {
+  const ref = (grp && grp.collectionDay === 'MONTHLY' && grp.monthlyScheduleType)
+    ? grp
+    : (grpLoans.find((l: any) => (l.repaymentFrequency === 'MONTHLY' || l.collectionDay === 'MONTHLY') && l.monthlyScheduleType) || grp);
+  if (!ref) return false;
+  const schedType = ref.monthlyScheduleType;
+  if (schedType === 'DATE_OF_MONTH') {
+    const dom = Number(ref.monthlyDayOfMonth || 5);
+    const daysInMonth = new Date(Date.UTC(targetDate.getUTCFullYear(), targetDate.getUTCMonth() + 1, 0)).getUTCDate();
+    return targetDate.getUTCDate() === Math.min(dom, daysInMonth);
+  }
+  if (schedType === 'DAY_OF_WEEK_PATTERN') {
+    const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+    const targetWeekday = dayNames[targetDate.getUTCDay()];
+    const targetOrdinal = Math.ceil(targetDate.getUTCDate() / 7);
+    const reqWeekday = String(ref.monthlyWeekday || '').toUpperCase();
+    const reqOrdinal = Number(ref.monthlyWeekOrdinal || 2);
+    return targetWeekday === reqWeekday && targetOrdinal === reqOrdinal;
+  }
+  return false;
 }
 
 function buildRouteMemberRows(
@@ -341,6 +380,7 @@ function buildRouteMemberRows(
   const memberRows: any[] = [];
 
   for (const l of loans) {
+    if (l.status === 'BAD_DEBT') continue;
     const loanPayments = routePayments.filter(p => String(p.loanId) === String(l._id));
     const paidOnRouteDate = loanPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
     const lastPayment = loanPayments.length > 0 ? loanPayments[loanPayments.length - 1] : null;
@@ -597,12 +637,15 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
 
     const perBranchGroupSummaries = await mapAcrossBranches(targetBranchId, async (branch) => {
       const { effectiveStaffId, staffNameRegexes, groupStaffOr } = await resolveSheetStaffFilter(req, queryStaffId);
-      const query: any = { collectionDay: weekdayStr };
+      const isMonthlyRoute = weekdayStr === 'MONTHLY';
+      const query: any = {
+        collectionDay: isMonthlyRoute ? 'MONTHLY' : { $in: [weekdayStr, 'MONTHLY'] }
+      };
       if (branch._id) query.branchId = branch._id;
       if (groupStaffOr) query.$or = groupStaffOr;
 
       const groups = await Group.find(query)
-        .select('groupCode name branchId headName headPhone collectionDay area staffName staffId cycle status totalMembers')
+        .select('groupCode name branchId headName headPhone collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday area staffName staffId cycle status totalMembers')
         .sort({ groupCode: 1 })
         .lean();
       if (groups.length === 0) return [];
@@ -626,11 +669,16 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
       const summaries: any[] = [];
       for (const grp of groups) {
         const grpLoans = loansByGroup.get(String(grp._id)) || [];
+        const grpPayments = paymentsByGroup.get(String(grp._id)) || [];
+        if (!isMonthlyRoute && grp.collectionDay === 'MONTHLY') {
+          if (!doesMonthlyScheduleMatchDate(grp, grpLoans, targetDate) && grpPayments.length === 0) {
+            continue;
+          }
+        }
         if (req.user?.role === 'COLLECTION_STAFF' && grpLoans.length === 0) {
           continue;
         }
 
-        const grpPayments = paymentsByGroup.get(String(grp._id)) || [];
         const groupCollected = grpPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
 
         const { groupExpected, groupOutstanding, groupRemaining, memberRows } = buildRouteMemberRows(
@@ -714,8 +762,8 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
       if (branch._id) baseQuery.branchId = branch._id;
       if (groupStaffOr) baseQuery.$or = groupStaffOr;
 
-      const groups = await Group.find({ ...baseQuery, collectionDay: { $in: weekdays } })
-        .select('groupCode name branchId headName headPhone collectionDay area staffName staffId cycle status totalMembers')
+      const groups = await Group.find({ ...baseQuery, collectionDay: { $in: [...weekdays, 'MONTHLY'] } })
+        .select('groupCode name branchId headName headPhone collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday area staffName staffId cycle status totalMembers')
         .sort({ groupCode: 1 })
         .lean();
       const groupIds = groups.map(g => g._id);
@@ -739,8 +787,20 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
       let totalMembers = 0;
 
       for (const day of weekdays) {
-        const { startOfDay, endOfDay } = getRouteDateForWeekday(day, refDate);
-        const dayGroups = groups.filter(g => g.collectionDay === day);
+        const { targetDate: dayTargetDate, startOfDay, endOfDay } = getRouteDateForWeekday(day, refDate);
+        const dayGroups = groups.filter(g => {
+          if (g.collectionDay === day) return true;
+          if (g.collectionDay === 'MONTHLY') {
+            const grpLoans = loansByGroup.get(String(g._id)) || [];
+            const grpAllPay = paymentsByGroup.get(String(g._id)) || [];
+            const hasPay = grpAllPay.some(p => {
+              const t = new Date(p.paymentDate).getTime();
+              return t >= startOfDay.getTime() && t <= endOfDay.getTime();
+            });
+            return hasPay || doesMonthlyScheduleMatchDate(g, grpLoans, dayTargetDate);
+          }
+          return false;
+        });
         const dayGroupSummaries: any[] = [];
         let dayExpected = 0;
         let dayCollected = 0;
@@ -868,21 +928,26 @@ router.get('/staff-summary', async (req: Request, res: Response) => {
     const dayNamesIst = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
     const istTodayWeekday = dayNamesIst[new Date(Date.now() + 5.5 * 3600 * 1000).getUTCDay()];
     const targetDay = (weekday && weekday !== 'WEEKLY' && weekday !== 'ALL') ? String(weekday).toUpperCase() : istTodayWeekday;
-    const { startOfDay, endOfDay } = getRouteDateForWeekday(targetDay);
+    const { targetDate, startOfDay, endOfDay } = getRouteDateForWeekday(targetDay);
 
     const groupDayFilter: any = {};
     if (weekday && weekday !== 'WEEKLY' && weekday !== 'ALL') {
-      groupDayFilter.collectionDay = weekday;
+      const up = String(weekday).toUpperCase();
+      groupDayFilter.collectionDay = up === 'MONTHLY' ? 'MONTHLY' : { $in: [up, 'MONTHLY'] };
     }
 
     const perBranchStaff = await mapAcrossBranches(targetBranchId, async (branch) => {
       const branchFilter: any = branch._id ? { branchId: branch._id } : {};
       const staffList = await User.find({ ...branchFilter, active: true }).select('-passwordHash').sort({ role: 1, name: 1 });
 
-      const allBranchGroups = await Group.find({
+      const rawBranchGroups = await Group.find({
         ...branchFilter,
         ...groupDayFilter
       }).sort({ collectionDay: 1, groupCode: 1 }).lean();
+
+      const allBranchGroups = (weekday && weekday !== 'WEEKLY' && weekday !== 'ALL' && String(weekday).toUpperCase() !== 'MONTHLY')
+        ? rawBranchGroups.filter(g => g.collectionDay !== 'MONTHLY' || doesMonthlyScheduleMatchDate(g, [], targetDate))
+        : rawBranchGroups;
 
       const allBranchGroupIds = allBranchGroups.map(g => g._id);
 
@@ -890,7 +955,7 @@ router.get('/staff-summary', async (req: Request, res: Response) => {
         ? await Promise.all([
             Loan.find({
               groupId: { $in: allBranchGroupIds },
-              status: { $in: ['ACTIVE', 'OVERDUE', 'BAD_DEBT'] }
+              status: { $in: ['ACTIVE', 'OVERDUE'] }
             }).lean(),
             Payment.find({
               groupId: { $in: allBranchGroupIds },
@@ -904,7 +969,7 @@ router.get('/staff-summary', async (req: Request, res: Response) => {
       const allActiveInsts = allBranchLoanIds.length > 0
         ? await Installment.find({
             loanId: { $in: allBranchLoanIds },
-            status: { $in: ['PENDING', 'PARTIAL', 'OVERDUE', 'BAD_DEBT'] }
+            status: { $in: ['PENDING', 'PARTIAL', 'OVERDUE'] }
           }).sort({ installmentNumber: 1 }).lean()
         : [];
 

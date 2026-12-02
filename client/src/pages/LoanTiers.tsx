@@ -51,6 +51,7 @@ export const LoanTiers: React.FC = () => {
   const queryClient = useQueryClient();
 
   const [filterTab, setFilterTab] = useState<'ALL' | 'WEEKLY' | 'MONTHLY' | 'SPECIAL'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
   const [expandedTierId, setExpandedTierId] = useState<string | null>(null);
 
   // Edit / Create Modal state
@@ -235,7 +236,12 @@ export const LoanTiers: React.FC = () => {
   const unitShort = isFormMonthly ? 'Mo' : 'Wk';
   const unitPlural = isFormMonthly ? 'Months' : 'Weeks';
 
+  const activeCount = tiers.filter(t => t.isActive !== false).length;
+  const inactiveCount = tiers.filter(t => t.isActive === false).length;
+
   const visibleTiers = tiers.filter(t => {
+    if (statusFilter === 'ACTIVE' && t.isActive === false) return false;
+    if (statusFilter === 'INACTIVE' && t.isActive !== false) return false;
     if (filterTab === 'ALL') return true;
     if (filterTab === 'WEEKLY') return t.frequency === 'WEEKLY' && t.category !== 'SPECIAL';
     if (filterTab === 'MONTHLY') return t.frequency === 'MONTHLY' || t.code.startsWith('MONTHLY');
@@ -285,7 +291,7 @@ export const LoanTiers: React.FC = () => {
       </div>
 
       {/* Filter Tabs */}
-      <div className="flex items-center justify-between border-b border-[#ded3be] pb-3">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[#ded3be] pb-3">
         <div className="flex items-center gap-2 flex-wrap">
           {[
             { id: 'ALL', label: 'All Products' },
@@ -308,9 +314,32 @@ export const LoanTiers: React.FC = () => {
           ))}
         </div>
 
-        <span className="text-xs font-semibold text-stone-500">
-          Showing <strong>{visibleTiers.length}</strong> Configured Products
-        </span>
+        <div className="flex items-center gap-2 flex-wrap">
+          {[
+            { id: 'ALL', label: `All (${tiers.length})` },
+            { id: 'ACTIVE', label: `Active (${activeCount})` },
+            { id: 'INACTIVE', label: `Inactive (${inactiveCount})` }
+          ].map(st => (
+            <button
+              key={st.id}
+              type="button"
+              onClick={() => setStatusFilter(st.id as any)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                statusFilter === st.id
+                  ? st.id === 'INACTIVE'
+                    ? 'bg-stone-800 text-stone-100 shadow-xs'
+                    : 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-white text-stone-600 border border-[#ded3be] hover:bg-[#faf6ee]'
+              }`}
+            >
+              {st.label}
+            </button>
+          ))}
+
+          <span className="text-xs font-semibold text-stone-500 pl-1">
+            Showing <strong>{visibleTiers.length}</strong> Products
+          </span>
+        </div>
       </div>
 
       {/* Tiers Table Container */}
@@ -657,6 +686,22 @@ export const LoanTiers: React.FC = () => {
                     step={100}
                     className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-800"
                   />
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-bold text-stone-700 uppercase block mb-1">Tier Status</label>
+                  <select
+                    value={formData.isActive ? 'ACTIVE' : 'INACTIVE'}
+                    onChange={e => setFormData({ ...formData, isActive: e.target.value === 'ACTIVE' })}
+                    className={`w-full px-3 py-2 border rounded-xl text-xs font-bold ${
+                      formData.isActive
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                        : 'bg-stone-100 border-stone-300 text-stone-700'
+                    }`}
+                  >
+                    <option value="ACTIVE">Active (Shown in Loan Creation)</option>
+                    <option value="INACTIVE">Inactive (Hidden in Loan Creation)</option>
+                  </select>
                 </div>
               </div>
 

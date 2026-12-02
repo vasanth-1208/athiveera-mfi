@@ -14,13 +14,10 @@ import { enforceBranchScope, requirePageAccess, requireRole } from '../middlewar
 import { isMadathukulamBranch, withTenant } from '../config/tenantContext';
 import { attachBranchRef, mapAcrossBranches, resolveScopedBranchId } from '../utils/branchScope';
 
-let baselineMap: Record<string, any> = {};
-try {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  baselineMap = require('../services/ledgerBaselineData.json');
-} catch {
-  baselineMap = {};
-}
+const isTakeToCoverEntry = (item: any): boolean => {
+  const s = `${item?.particulars || ''} ${item?.category || ''} ${item?.details || ''} ${item?.description || ''} ${item?.vNo || ''}`;
+  return /\b(TAKE|TAKR|GIVE)\s*TO\s*V?COVER|COVER\s*ADJUSTMENT/i.test(s);
+};
 
 const router = Router();
 
@@ -71,17 +68,11 @@ const getTargetBranchId = async (req: Request, branchIdParam?: any) => {
   return null;
 };
 
-const MD_IMPORT_CUTOFF = new Date('2026-11-24T13:00:00.000Z');
-const isMdCode = (branchCode?: string) => {
-  const c = (branchCode || '').trim().toUpperCase();
-  return c === 'MD' || c === 'MDKM';
-};
-
 // Helper to calculate transactions for a single date (parallel queries; summaryOnly skips .populate())
 const computeSingleDayTransactions = async (
   branchId: any,
   dateKey: string,
-  branchCode?: string,
+  _branchCode?: string,
   summaryOnly = false
 ) => {
   const startOfDay = new Date(`${dateKey}T00:00:00.000Z`);
@@ -89,13 +80,10 @@ const computeSingleDayTransactions = async (
 
   const loanQuery: any = {
     branchId,
+    excludeFromCashbook: { $ne: true },
     status: { $in: ['ACTIVE', 'OVERDUE', 'CLOSED', 'SETTLED', 'BAD_DEBT'] },
     disbursedDate: { $gte: startOfDay, $lte: endOfDay }
   };
-  if (isMdCode(branchCode)) {
-    // Exclude pre-go-live Excel bulk-imported loans so legacy disbursements do not create negative cashbook drift
-    loanQuery.createdAt = { $gt: MD_IMPORT_CUTOFF };
-  }
 
   const [cashTxList, payments, disbursements, expenses] = await Promise.all([
     summaryOnly
@@ -144,26 +132,7 @@ const computeSingleDayTransactions = async (
   const credits: any[] = [];
   const debits: any[] = [];
 
-  if ((branchCode === 'PL' || branchCode === 'POLLACHI') && dateKey === '2026-10-29') {
-    const baseCutoff = new Date('2026-10-29T06:00:00.000Z');
-    const liveAppPayments = routePayments.filter(p => new Date(p.createdAt) > baseCutoff);
-    const liveAppTotal = liveAppPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
-
-    const totalCollectionAmount = 48700 + liveAppTotal;
-    const totalCount = 56 + liveAppPayments.length;
-
-    credits.push({
-      particulars: 'COLLECTION AMOUNT RECEIVED',
-      category: 'ROUTE_COLLECTION',
-      entityType: 'COLLECTION',
-      amount: totalCollectionAmount,
-      details: summaryOnly
-        ? ''
-        : liveAppPayments.length > 0
-          ? `${totalCount} Route Collections Received (56 Reconciled with Z LEDGER + ${liveAppPayments.length} App Collection${liveAppPayments.length > 1 ? 's' : ''})`
-          : `56 Route Collections Received (Reconciled with Z LEDGER NOTE BOOK)`
-    });
-  } else if (collectionsTotal > 0 || routePayments.length > 0) {
+  if (collectionsTotal > 0 || routePayments.length > 0) {
     credits.push({
       particulars: 'COLLECTION AMOUNT RECEIVED',
       category: 'ROUTE_COLLECTION',
@@ -194,6 +163,7 @@ const computeSingleDayTransactions = async (
 
   // Add Expenses from Expense collection (Negative amounts are Inflows / Recoveries, Positive amounts are Outflows)
   expenses.forEach(e => {
+    if (isTakeToCoverEntry(e)) return;
     if (e.amount < 0) {
       credits.push({
         particulars: `RECOVERY / INCOMING: ${e.category || 'EXPENSE'}`,
@@ -216,7 +186,7 @@ const computeSingleDayTransactions = async (
   });
 
   // Add other credits from cash transactions (deduplicating collections, doc charges, and linked expenses)
-  cashTxList.filter(t => t.type === 'CREDIT').forEach(t => {
+  cashTxList.filter(t => t.type === 'CREDIT' && !isTakeToCoverEntry(t)).forEach(t => {
     const cat = (t.category || '').toUpperCase();
     const isCollection = cat.includes('COLLECTION') || t.relatedEntityType === 'COLLECTION';
     const isDocCharge = cat.includes('DOCUMENT CHARGE') || cat.includes('DOC_CHARGE');
@@ -250,23 +220,8 @@ const computeSingleDayTransactions = async (
     });
   }
 
-  // For 2026-10-29 Pollachi branch, ensure office expense of 200 (MOBILE BAKECASE CHANGE) is present
-  if ((branchCode === 'PL' || branchCode === 'POLLACHI') && dateKey === '2026-10-29') {
-    const hasOfficeExp = debits.some(d => d.amount === 200 && (d.particulars?.includes('OFFICE') || d.details?.includes('BAKECASE') || d.details?.includes('BACKCASE')));
-    if (!hasOfficeExp) {
-      debits.push({
-        particulars: 'OFFICE EXPENSES',
-        category: 'OFFICE EXPENSES',
-        entityType: 'EXPENSE',
-        amount: 200,
-        details: 'MOBILE BAKECASE CHANGE',
-        vNo: 'OFF-203'
-      });
-    }
-  }
-
   // Add other debits from cash transactions (deduplicating loans and linked expenses)
-  cashTxList.filter(t => t.type === 'DEBIT').forEach(t => {
+  cashTxList.filter(t => t.type === 'DEBIT' && !isTakeToCoverEntry(t)).forEach(t => {
     const cat = (t.category || '').toUpperCase();
     const isLoan = cat.includes('LOAN') || t.relatedEntityType === 'LOAN_DISBURSEMENT';
     const isLinkedExpense = t.relatedEntityId && loadedExpenseIds.has(String(t.relatedEntityId));
@@ -298,8 +253,24 @@ const computeSingleDayTransactions = async (
   };
 };
 
-// In-memory cache + MongoDB persistent snapshot invalidation
-const dailyClosingCache = new Map<string, number>();
+// In-memory TTL cache + MongoDB persistent snapshot invalidation
+const DAILY_CLOSING_CACHE_TTL_MS = 30 * 1000;
+const dailyClosingCache = new Map<string, { value: number; expiresAt: number }>();
+
+const getCachedDailyClosing = (key: string): number | undefined => {
+  const hit = dailyClosingCache.get(key);
+  if (!hit) return undefined;
+  if (hit.expiresAt <= Date.now()) {
+    dailyClosingCache.delete(key);
+    return undefined;
+  }
+  return hit.value;
+};
+
+const setCachedDailyClosing = (key: string, value: number) => {
+  dailyClosingCache.set(key, { value, expiresAt: Date.now() + DAILY_CLOSING_CACHE_TTL_MS });
+};
+
 const ledgerInvalidationListeners = new Set<(branchId?: any) => void>();
 
 export const onLedgerCacheInvalidate = (listener: (branchId?: any) => void) => {
@@ -332,8 +303,9 @@ export const invalidateLedgerCache = (branchId?: any, fromDate?: Date | string |
         }
       }
     }
-    const snapQuery: any = { branchId: bIdStr };
-    if (cutoffKey) snapQuery.dateKey = { $gte: cutoffKey };
+    const snapQuery: any = cutoffKey
+      ? { branchId: bIdStr, dateKey: { $gte: cutoffKey }, isHistorical: { $ne: true } }
+      : { branchId: bIdStr, isHistorical: { $ne: true } };
     withTenant(bIdStr, () => DailyLedgerSnapshot.deleteMany(snapQuery)).catch(() => {});
   } else {
     if (!cutoffKey) {
@@ -344,7 +316,9 @@ export const invalidateLedgerCache = (branchId?: any, fromDate?: Date | string |
         if (dKey >= cutoffKey) dailyClosingCache.delete(key);
       }
     }
-    const snapQuery: any = cutoffKey ? { dateKey: { $gte: cutoffKey } } : {};
+    const snapQuery: any = cutoffKey
+      ? { dateKey: { $gte: cutoffKey }, isHistorical: { $ne: true } }
+      : { isHistorical: { $ne: true } };
     Promise.all([
       withTenant('PL', () => DailyLedgerSnapshot.deleteMany(snapQuery)),
       withTenant('MD', () => DailyLedgerSnapshot.deleteMany(snapQuery))
@@ -409,82 +383,32 @@ const persistClosedSnapshots = (branchId: any, snapshots: Array<{
   DailyLedgerSnapshot.bulkWrite(ops, { ordered: false }).catch(() => {});
 };
 
-// Computes the closing balance of any date dynamically (with MongoDB snapshot fast-path)
-const computeClosingBalanceUpTo = async (branchId: any, upToDateKey: string): Promise<number> => {
-  if (upToDateKey < '2026-10-29') {
-    if (baselineMap[upToDateKey]) {
-      return baselineMap[upToDateKey].closingBalance;
-    }
-    return 84679;
-  }
-
-  const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
-  const targetCacheKey = `${String(branchId)}:${upToDateKey}`;
-  if (dailyClosingCache.has(targetCacheKey) && upToDateKey < todayDateKey) {
-    return dailyClosingCache.get(targetCacheKey)!;
-  }
-
-  // Fast path: check latest persisted closed-day snapshot <= upToDateKey
-  const latestSnap = await DailyLedgerSnapshot.findOne({
-    branchId,
-    dateKey: { $lte: upToDateKey, $gte: '2026-10-29' }
-  })
-    .sort({ dateKey: -1 })
-    .lean();
-
-  let currentClosing = 84679;
-  let curDate = '2026-10-29';
-
-  if (latestSnap) {
-    dailyClosingCache.set(`${String(branchId)}:${latestSnap.dateKey}`, latestSnap.closingBalance);
-    if (latestSnap.dateKey === upToDateKey && upToDateKey < todayDateKey) {
-      return latestSnap.closingBalance;
-    }
-    currentClosing = latestSnap.closingBalance;
-    curDate = getNextDateKey(latestSnap.dateKey);
-  }
-
-  const snapshotsToPersist: Array<{
-    dateKey: string;
-    openingBalance: number;
-    totalCredits: number;
-    totalDebits: number;
-    closingBalance: number;
-  }> = [];
-
-  while (curDate <= upToDateKey) {
-    const cacheKey = `${String(branchId)}:${curDate}`;
-    if (dailyClosingCache.has(cacheKey) && curDate < todayDateKey) {
-      currentClosing = dailyClosingCache.get(cacheKey)!;
-    } else {
-      const dayOpening = currentClosing;
-      const dayLedger = await computeSingleDayLedger(branchId, curDate, dayOpening, 'PL', true);
-      currentClosing = dayLedger.closingBalance;
-      if (curDate < todayDateKey) {
-        dailyClosingCache.set(cacheKey, currentClosing);
-        snapshotsToPersist.push({
-          dateKey: curDate,
-          openingBalance: dayOpening,
-          totalCredits: dayLedger.totalCredits,
-          totalDebits: dayLedger.totalDebits,
-          closingBalance: currentClosing
-        });
-      }
-    }
-    if (curDate === upToDateKey) break;
-    curDate = getNextDateKey(curDate);
-  }
-
-  persistClosedSnapshots(branchId, snapshotsToPersist);
-  return currentClosing;
-};
-
-// Computes cumulative closing balance up to `upToDateKey` for non-PL branches (with snapshot fast-path)
+// Computes cumulative closing balance up to `upToDateKey` dynamically from MongoDB snapshots and live collections
 const computeBranchClosingUpTo = async (branchId: any, upToDateKey: string, branchCode: string): Promise<number> => {
   const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
   const targetCacheKey = `${String(branchId)}:${upToDateKey}`;
-  if (dailyClosingCache.has(targetCacheKey) && upToDateKey < todayDateKey) {
-    return dailyClosingCache.get(targetCacheKey)!;
+  if (upToDateKey < todayDateKey) {
+    const cachedBal = getCachedDailyClosing(targetCacheKey);
+    if (cachedBal !== undefined) return cachedBal;
+  }
+
+  const latestHist = await DailyLedgerSnapshot.findOne({ branchId, isHistorical: true })
+    .sort({ dateKey: -1 })
+    .lean();
+
+  if (latestHist && upToDateKey <= latestHist.dateKey) {
+    const histSnap = latestHist.dateKey === upToDateKey
+      ? latestHist
+      : await DailyLedgerSnapshot.findOne({
+          branchId,
+          dateKey: { $lte: upToDateKey },
+          isHistorical: true
+        })
+          .sort({ dateKey: -1 })
+          .lean();
+    const bal = histSnap ? histSnap.closingBalance : 0;
+    setCachedDailyClosing(targetCacheKey, bal);
+    return bal;
   }
 
   const latestSnap = await DailyLedgerSnapshot.findOne({
@@ -495,12 +419,13 @@ const computeBranchClosingUpTo = async (branchId: any, upToDateKey: string, bran
     .lean();
 
   if (latestSnap && latestSnap.dateKey === upToDateKey && upToDateKey < todayDateKey) {
-    dailyClosingCache.set(targetCacheKey, latestSnap.closingBalance);
+    setCachedDailyClosing(targetCacheKey, latestSnap.closingBalance);
     return latestSnap.closingBalance;
   }
 
   let currentClosing = latestSnap ? latestSnap.closingBalance : 0;
-  const afterPrevStart = latestSnap ? new Date(`${getNextDateKey(latestSnap.dateKey)}T00:00:00.000Z`) : null;
+  const anchorDateKey = latestSnap ? latestSnap.dateKey : null;
+  const afterPrevStart = anchorDateKey ? new Date(`${getNextDateKey(anchorDateKey)}T00:00:00.000Z`) : null;
   const endOfPrev = new Date(`${upToDateKey}T23:59:59.999Z`);
 
   const dateFilter = (field: string) =>
@@ -508,19 +433,15 @@ const computeBranchClosingUpTo = async (branchId: any, upToDateKey: string, bran
       ? { [field]: { $gte: afterPrevStart, $lte: endOfPrev } }
       : { [field]: { $lte: endOfPrev } };
 
-  const mdLoanFilter: any = {
-    branchId,
-    status: { $in: ['ACTIVE', 'OVERDUE', 'CLOSED', 'SETTLED', 'BAD_DEBT'] },
-    ...dateFilter('disbursedDate')
-  };
-  if (isMdCode(branchCode)) {
-    mdLoanFilter.createdAt = { $gt: MD_IMPORT_CUTOFF };
-  }
-
   const [txDates, payDates, loanDates, expDates] = await Promise.all([
     CashTransaction.find({ branchId, ...dateFilter('transactionDate') }).select('transactionDate').lean(),
     Payment.find({ branchId, isReversed: false, ...dateFilter('paymentDate') }).select('paymentDate').lean(),
-    Loan.find(mdLoanFilter).select('disbursedDate').lean(),
+    Loan.find({
+      branchId,
+      excludeFromCashbook: { $ne: true },
+      status: { $in: ['ACTIVE', 'OVERDUE', 'CLOSED', 'SETTLED', 'BAD_DEBT'] },
+      ...dateFilter('disbursedDate')
+    }).select('disbursedDate').lean(),
     Expense.find({ branchId, status: 'APPROVED', ...dateFilter('expenseDate') }).select('expenseDate').lean()
   ]);
 
@@ -553,14 +474,15 @@ const computeBranchClosingUpTo = async (branchId: any, upToDateKey: string, bran
 
   for (const dKey of sortedDates) {
     const cacheKey = `${String(branchId)}:${dKey}`;
-    if (dailyClosingCache.has(cacheKey) && dKey < todayDateKey) {
-      currentClosing = dailyClosingCache.get(cacheKey)!;
+    const cachedDay = dKey < todayDateKey ? getCachedDailyClosing(cacheKey) : undefined;
+    if (cachedDay !== undefined) {
+      currentClosing = cachedDay;
     } else {
       const dayOpening = currentClosing;
       const dayLedger = await computeSingleDayLedger(branchId, dKey, dayOpening, branchCode, true);
       currentClosing = dayLedger.closingBalance;
       if (dKey < todayDateKey) {
-        dailyClosingCache.set(cacheKey, currentClosing);
+        setCachedDailyClosing(cacheKey, currentClosing);
         snapshotsToPersist.push({
           dateKey: dKey,
           openingBalance: dayOpening,
@@ -574,7 +496,7 @@ const computeBranchClosingUpTo = async (branchId: any, upToDateKey: string, bran
 
   // Also checkpoint upToDateKey if it's a closed past day with zero activity after sortedDates
   if (upToDateKey < todayDateKey && !dateSet.has(upToDateKey) && (!latestSnap || latestSnap.dateKey < upToDateKey)) {
-    dailyClosingCache.set(targetCacheKey, currentClosing);
+    setCachedDailyClosing(targetCacheKey, currentClosing);
     snapshotsToPersist.push({
       dateKey: upToDateKey,
       openingBalance: currentClosing,
@@ -597,49 +519,58 @@ export const getFullDailyLedger = async (branchId: any, dateKey: string, summary
   }
   const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
 
-  if (branchCode === 'PL' || branchCode === 'POLLACHI') {
-    if (dateKey < '2026-10-29') {
-      if (baselineMap[dateKey]) {
-        const b = baselineMap[dateKey];
-        const totalCredits = (b.credits || []).reduce((s: number, c: any) => s + c.amount, 0);
-        const totalDebits = (b.debits || []).reduce((s: number, d: any) => s + d.amount, 0);
-        return {
-          dateKey,
-          openingBalance: b.openingBalance,
-          credits: b.credits || [],
-          debits: b.debits || [],
-          totalCredits,
-          totalDebits,
-          closingBalance: b.closingBalance,
-          payments: [],
-          disbursements: [],
-          expenses: []
-        };
-      }
-    }
+  const [exactHist, latestHist] = await Promise.all([
+    DailyLedgerSnapshot.findOne({ branchId, dateKey, isHistorical: true }).lean(),
+    DailyLedgerSnapshot.findOne({ branchId, isHistorical: true }).sort({ dateKey: -1 }).lean()
+  ]);
 
-    const prevDateKey = getPreviousDateKey(dateKey);
-    const openingBalance = await computeClosingBalanceUpTo(branchId, prevDateKey);
-    const ledger = await computeSingleDayLedger(branchId, dateKey, openingBalance, 'PL', summaryOnly);
-    if (dateKey < todayDateKey && dateKey >= '2026-10-29') {
-      dailyClosingCache.set(`${String(branchId)}:${dateKey}`, ledger.closingBalance);
-      persistClosedSnapshots(branchId, [{
-        dateKey,
-        openingBalance: ledger.openingBalance,
-        totalCredits: ledger.totalCredits,
-        totalDebits: ledger.totalDebits,
-        closingBalance: ledger.closingBalance
-      }]);
-    }
-    return ledger;
+  if (exactHist) {
+    const credits = (exactHist.credits || []).filter((c: any) => !isTakeToCoverEntry(c));
+    const debits = (exactHist.debits || []).filter((d: any) => !isTakeToCoverEntry(d));
+    const totalCredits = credits.reduce((s: number, c: any) => s + (c.amount || 0), 0);
+    const totalDebits = debits.reduce((s: number, d: any) => s + (d.amount || 0), 0);
+    return {
+      dateKey,
+      openingBalance: exactHist.openingBalance,
+      credits,
+      debits,
+      totalCredits,
+      totalDebits,
+      closingBalance: exactHist.closingBalance,
+      payments: [],
+      disbursements: [],
+      expenses: []
+    };
   }
 
-  // For Madathukulam or ANY other branch: chain day-by-day closing strictly prior to dateKey
+  if (latestHist && dateKey <= latestHist.dateKey) {
+    const prevHist = await DailyLedgerSnapshot.findOne({
+      branchId,
+      dateKey: { $lte: dateKey },
+      isHistorical: true
+    })
+      .sort({ dateKey: -1 })
+      .lean();
+    const carryBal = prevHist ? prevHist.closingBalance : 0;
+    return {
+      dateKey,
+      openingBalance: carryBal,
+      credits: [],
+      debits: [],
+      totalCredits: 0,
+      totalDebits: 0,
+      closingBalance: carryBal,
+      payments: [],
+      disbursements: [],
+      expenses: []
+    };
+  }
+
   const prevDateKey = getPreviousDateKey(dateKey);
   const openingBalance = await computeBranchClosingUpTo(branchId, prevDateKey, branchCode);
   const ledger = await computeSingleDayLedger(branchId, dateKey, openingBalance, branchCode, summaryOnly);
   if (dateKey < todayDateKey) {
-    dailyClosingCache.set(`${String(branchId)}:${dateKey}`, ledger.closingBalance);
+    setCachedDailyClosing(`${String(branchId)}:${dateKey}`, ledger.closingBalance);
     persistClosedSnapshots(branchId, [{
       dateKey,
       openingBalance: ledger.openingBalance,
@@ -882,6 +813,12 @@ router.get('/export', authenticate, async (req: Request, res: Response) => {
 
     const perBranchDetails = await mapAcrossBranches(targetBranchId, async (branch) => {
       const bQuery = branch._id ? { branchId: branch._id } : {};
+      const exportLoanQuery: any = {
+        ...bQuery,
+        excludeFromCashbook: { $ne: true },
+        disbursedDate: { $gte: startOfDay, $lte: endOfDay },
+        status: { $in: ['ACTIVE', 'DISBURSED', 'CLOSED'] }
+      };
       const [denomDoc, payments, disbursements, expenses] = await Promise.all([
         Denomination.findOne({ ...bQuery, date: { $gte: startOfDay, $lte: endOfDay } }).lean(),
         Payment.find({ ...bQuery, paymentDate: { $gte: startOfDay, $lte: endOfDay }, isReversed: false })
@@ -890,11 +827,7 @@ router.get('/export', authenticate, async (req: Request, res: Response) => {
           .populate('collectorId', 'name')
           .sort({ createdAt: -1 })
           .lean(),
-        Loan.find({
-          ...bQuery,
-          disbursedDate: { $gte: startOfDay, $lte: endOfDay },
-          status: { $in: ['ACTIVE', 'DISBURSED', 'CLOSED'] }
-        })
+        Loan.find(exportLoanQuery)
           .populate('customerId', 'name phone aadharNumber')
           .populate('groupId', 'name dayOfWeek collectionDay meetingDay groupCode')
           .sort({ createdAt: -1 })
