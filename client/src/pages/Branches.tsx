@@ -4,10 +4,11 @@ import { Building2, Plus, Phone, MapPin, Wallet, BookOpen, Edit3, Trash2, X } fr
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
+import { usePagePermission } from '../hooks/usePagePermission';
 
 export const Branches: React.FC = () => {
-  const { isAdmin } = useAuth();
   const { refreshBranches } = useBranch();
+  const { canCreate, canEdit, canDelete } = usePagePermission('branches');
   const queryClient = useQueryClient();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState({
@@ -122,7 +123,7 @@ export const Branches: React.FC = () => {
             Configure multi-branch locations, track separate physical vault cash reserves, and manage branch parameters
           </p>
         </div>
-        {isAdmin && (
+        {canCreate && (
           <button
             onClick={() => setIsModalOpen(true)}
             className="inline-flex items-center gap-2 px-3.5 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-semibold shadow-xs transition cursor-pointer"
@@ -183,25 +184,29 @@ export const Branches: React.FC = () => {
                 </div>
               </div>
 
-              {isAdmin && (
+              {(canEdit || canDelete) && (
                 <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
-                  <button
-                    onClick={() => handleOpenEditBranch(b)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
-                    title="Edit Branch (All Fields)"
-                  >
-                    <Edit3 className="w-3.5 h-3.5 text-amber-700" />
-                    <span>Edit Branch</span>
-                  </button>
+                  {canEdit && (
+                    <button
+                      onClick={() => handleOpenEditBranch(b)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                      title="Edit Branch (All Fields)"
+                    >
+                      <Edit3 className="w-3.5 h-3.5 text-amber-700" />
+                      <span>Edit Branch</span>
+                    </button>
+                  )}
 
-                  <button
-                    onClick={() => handleDeleteBranch(b)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-xs border border-rose-300 transition cursor-pointer"
-                    title="Delete Branch (Admin Only)"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                    <span>Delete</span>
-                  </button>
+                  {canDelete && (
+                    <button
+                      onClick={() => handleDeleteBranch(b)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-xs border border-rose-300 transition cursor-pointer"
+                      title="Delete Branch (Admin Only)"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                      <span>Delete</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>

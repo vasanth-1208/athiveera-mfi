@@ -39,8 +39,12 @@ import {
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { getLocalDateString } from '../utils/dateUtils';
+import { getInstallmentUnits, isMonthlyLoan } from '../utils/scheduleLabel';
 import { SortableTh } from '../components/SortableTh';
+import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 
 type MasterTab = 'GROUPS' | 'INSTALLMENTS' | 'CUSTOMERS' | 'LOANS' | 'PAYMENTS' | 'CASH_TRANSACTIONS';
@@ -101,9 +105,7 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
   wrap = false,
   nowrap = false
 }) => {
-  const { isReadOnlyBranch } = useBranch();
-  const { isAdmin, isBranchAdmin, isManager } = useAuth();
-  const canModify = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const { canEdit: canModify } = usePagePermission('master-data');
   const isDisabled = disabled || !canModify;
   const [isEditing, setIsEditing] = useState(false);
   const [currentVal, setCurrentVal] = useState(String(value ?? ''));
@@ -269,9 +271,7 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
   badgeClassName,
   disabled = false
 }) => {
-  const { isReadOnlyBranch } = useBranch();
-  const { isAdmin, isBranchAdmin, isManager } = useAuth();
-  const canModify = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const { canEdit: canModify } = usePagePermission('master-data');
   const isDisabled = disabled || !canModify;
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -354,33 +354,45 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
   );
 };
 
-interface InlineDateCellProps {
-  value: string | Date;
-  onSave: (val: string) => Promise<any> | void;
-  disabled?: boolean;
-}
+const formatMasterDisplayDate = (value: any): string => {
+  if (!value) return '-';
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return '-';
+  const tz = d.getUTCHours() === 0 && d.getUTCMinutes() === 0 ? 'UTC' : 'Asia/Kolkata';
+  return d.toLocaleDateString('en-GB', { timeZone: tz });
+};
 
-const InlineDateCell: React.FC<InlineDateCellProps> = ({
+const toMasterInputDate = (d: any): string => {
+  if (!d) return '';
+  try {
+    if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.trim())) return d.trim();
+    const dt = new Date(d);
+    if (isNaN(dt.getTime())) return '';
+    if (dt.getUTCHours() === 0 && dt.getUTCMinutes() === 0) {
+      return dt.toISOString().split('T')[0];
+    }
+    return getLocalDateString(d);
+  } catch {
+    return '';
+  }
+};
+
+const InlineDateCell: React.FC<{
+  value: any;
+  onSave: (val: string) => Promise<void>;
+  disabled?: boolean;
+}> = ({
   value,
   onSave,
   disabled = false
 }) => {
-  const { isReadOnlyBranch } = useBranch();
-  const { isAdmin, isBranchAdmin, isManager } = useAuth();
-  const canModify = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const { canEdit: canModify } = usePagePermission('master-data');
   const isDisabled = disabled || !canModify;
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
-  const getIsoDate = (d: any) => {
-    if (!d) return '';
-    try {
-      return getLocalDateString(d);
-    } catch {
-      return '';
-    }
-  };
+  const getIsoDate = (d: any) => toMasterInputDate(d);
 
   const [dateStr, setDateStr] = useState(getIsoDate(value));
 
@@ -426,7 +438,7 @@ const InlineDateCell: React.FC<InlineDateCellProps> = ({
   if (isDisabled) {
     return (
       <span className="font-mono font-bold text-stone-800">
-        {value ? new Date(value).toLocaleDateString('en-GB') : '-'}
+        {formatMasterDisplayDate(value)}
       </span>
     );
   }
@@ -485,7 +497,7 @@ const InlineDateCell: React.FC<InlineDateCellProps> = ({
   if (isDisabled) {
     return (
       <div className="inline-flex items-center gap-1 font-mono font-bold text-stone-800">
-        <span>{value ? new Date(value).toLocaleDateString('en-GB') : '-'}</span>
+        <span>{formatMasterDisplayDate(value)}</span>
       </div>
     );
   }
@@ -499,7 +511,7 @@ const InlineDateCell: React.FC<InlineDateCellProps> = ({
       title="Click to edit due date"
       className="group/inline inline-flex items-center gap-1 cursor-pointer hover:bg-amber-100/70 hover:text-amber-950 px-1.5 py-0.5 -mx-1.5 rounded-md transition border border-transparent hover:border-amber-300/80 font-mono font-bold text-stone-800"
     >
-      <span>{value ? new Date(value).toLocaleDateString('en-GB') : '-'}</span>
+      <span>{formatMasterDisplayDate(value)}</span>
       <CalendarDays className="w-2.5 h-2.5 text-stone-300 group-hover/inline:text-amber-700 opacity-0 group-hover/inline:opacity-100 transition shrink-0" />
     </div>
   );
@@ -512,23 +524,52 @@ const InlineDateCell: React.FC<InlineDateCellProps> = ({
 export const MasterData: React.FC = () => {
   const { subtab } = useParams<{ subtab?: string }>();
   const navigate = useNavigate();
-  const { isAdmin, isBranchAdmin, isManager } = useAuth();
-  const { selectedBranchId, isReadOnlyBranch } = useBranch();
-  const canDelete = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
-  const canEdit = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const { user } = useAuth();
+  const { selectedBranchId } = useBranch();
+  const { canEdit, canDelete } = usePagePermission('master-data');
   const queryClient = useQueryClient();
+
+  const { data: staffUsersData } = useQuery({
+    queryKey: ['staffUsersList', selectedBranchId],
+    queryFn: () => api.getUsers({ role: 'COLLECTION_STAFF', branchId: selectedBranchId }),
+    staleTime: 5 * 60 * 1000
+  });
 
   const [masterSorts, setMasterSorts] = useState<Record<string, SortState | null>>({});
   const toggleMasterSort = (tableKey: string, colKey: string, defaultDir: SortDirection = 'asc') => {
-    setMasterSorts((prev) => {
-      const cur = prev[tableKey];
-      return {
-        ...prev,
-        [tableKey]: cur && cur.key === colKey
-          ? { key: colKey, dir: cur.dir === 'asc' ? 'desc' : 'asc' }
-          : { key: colKey, dir: defaultDir }
-      };
-    });
+    const cur = masterSorts[tableKey];
+    const nextDir: SortDirection = cur && cur.key === colKey
+      ? (cur.dir === 'asc' ? 'desc' : 'asc')
+      : defaultDir;
+
+    setMasterSorts((prev) => ({
+      ...prev,
+      [tableKey]: { key: colKey, dir: nextDir }
+    }));
+
+    if (tableKey === 'payments') {
+      if (colKey === 'paymentDate') {
+        setPaySortBy(nextDir === 'asc' ? 'date_asc' : 'date_desc');
+        setPayPage(1);
+      } else if (colKey === 'amount') {
+        setPaySortBy(nextDir === 'asc' ? 'amount_asc' : 'amount_desc');
+        setPayPage(1);
+      } else if (colKey === 'receiptNumber') {
+        setPaySortBy(nextDir === 'asc' ? 'receipt_asc' : 'receipt_desc');
+        setPayPage(1);
+      }
+    } else if (tableKey === 'cashTx') {
+      if (colKey === 'transactionDate') {
+        setTxSortBy(nextDir === 'asc' ? 'date_asc' : 'date_desc');
+        setTxPage(1);
+      } else if (colKey === 'amount') {
+        setTxSortBy(nextDir === 'asc' ? 'amount_asc' : 'amount_desc');
+        setTxPage(1);
+      } else if (colKey === 'vNo') {
+        setTxSortBy('vno_asc');
+        setTxPage(1);
+      }
+    }
   };
 
   const [activeTab, setActiveTab] = useState<MasterTab>(() => {
@@ -589,6 +630,11 @@ export const MasterData: React.FC = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['masterCustomers'] });
       queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       if (editingCustomer) {
         setEditingCustomer(null);
         alert('Customer updated successfully in master database!');
@@ -602,7 +648,13 @@ export const MasterData: React.FC = () => {
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['masterCustomers'] });
       queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
       queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       setIsMergeModalOpen(false);
       setMergeSourceId('');
       setMergeTargetId('');
@@ -616,7 +668,13 @@ export const MasterData: React.FC = () => {
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['masterCustomers'] });
       queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
       queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       alert(res?.message || 'Auto-deduplication complete!');
     },
     onError: (err: any) => alert(err.message || 'Failed to run deduplication')
@@ -645,6 +703,13 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
       queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
       if (editingLoan) {
         setEditingLoan(null);
@@ -726,6 +791,10 @@ export const MasterData: React.FC = () => {
     mutationFn: (loanId: string) => api.realignLoanScheduleDates(loanId),
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments', selectedLoanId] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       alert(res?.message || 'Schedule dates realigned successfully!');
     },
     onError: (err: any) => alert(err.message || 'Failed to realign schedule dates')
@@ -735,6 +804,8 @@ export const MasterData: React.FC = () => {
   const [grpSearch, setGrpSearch] = useState('');
   const debouncedGrpSearch = useDebounce(grpSearch, 300);
   const [grpDay, setGrpDay] = useState('ALL');
+  const [grpStaffFilter, setGrpStaffFilter] = useState('ALL');
+  const [grpStatusFilter, setGrpStatusFilter] = useState('ALL');
   const [grpSortBy, setGrpSortBy] = useState<
     | 'activeLoans_desc'
     | 'activeLoans_asc'
@@ -764,7 +835,19 @@ export const MasterData: React.FC = () => {
   const groups: any[] = grpData?.groups || [];
 
   const sortedGroups = React.useMemo(() => {
-    const list = [...groups];
+    const selectedStaff = (staffUsersData?.users || []).find((u: any) => u._id === grpStaffFilter);
+    const staffNames = new Set(
+      [selectedStaff?.name, selectedStaff?.username].filter(Boolean).map((s: any) => String(s).trim().toLowerCase())
+    );
+    const list = groups.filter((g: any) => {
+      if (grpStatusFilter !== 'ALL' && g.status !== grpStatusFilter) return false;
+      if (grpStaffFilter !== 'ALL') {
+        const gSid = String(g.staffId?._id || g.staffId || '');
+        const gSname = String(g.staffName || '').trim().toLowerCase();
+        if (gSid !== grpStaffFilter && !staffNames.has(gSname)) return false;
+      }
+      return true;
+    });
     list.sort((a: any, b: any) => {
       switch (grpSortBy) {
         case 'activeLoans_desc':
@@ -784,11 +867,11 @@ export const MasterData: React.FC = () => {
         case 'name_desc':
           return (b.name || '').localeCompare(a.name || '');
         case 'day_asc': {
-          const order: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7 };
+          const order: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7, MONTHLY: 8 };
           return (order[a.collectionDay] || 99) - (order[b.collectionDay] || 99);
         }
         case 'day_desc': {
-          const order: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7 };
+          const order: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7, MONTHLY: 8 };
           return (order[b.collectionDay] || 99) - (order[a.collectionDay] || 99);
         }
         case 'area_asc':
@@ -808,13 +891,17 @@ export const MasterData: React.FC = () => {
       }
     });
     return list;
-  }, [groups, grpSortBy]);
+  }, [groups, grpSortBy, grpStatusFilter, grpStaffFilter, staffUsersData]);
 
   const updateGroupMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterGroup(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
       queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       if (editingGroup) {
         setEditingGroup(null);
         alert('Group updated successfully!');
@@ -1089,8 +1176,8 @@ export const MasterData: React.FC = () => {
           </p>
         </div>
 
-        {/* Global Admin & Manager Tools */}
-        {!isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager) && (
+        {/* Global Merge & Dedup Tools (Requires DELETE permission) */}
+        {canDelete && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => {
@@ -1241,7 +1328,7 @@ export const MasterData: React.FC = () => {
       </div>
 
       {/* Helpful Hint / Read-Only Warning */}
-      {isReadOnlyBranch || !canEdit ? (
+      {!canEdit ? (
         <div className="bg-gradient-to-r from-amber-50 via-amber-100/70 to-amber-50 dark:from-[#2a1b11] dark:via-[#342215] dark:to-[#2a1b11] border border-amber-300/90 dark:border-amber-700/70 rounded-2xl p-3.5 flex items-center justify-between text-xs text-amber-950 dark:text-amber-200 shadow-xs">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-xl bg-amber-500/20 dark:bg-amber-500/25 border border-amber-400/40 dark:border-amber-600/40 flex items-center justify-center shrink-0">
@@ -1295,6 +1382,19 @@ export const MasterData: React.FC = () => {
                 />
               </div>
 
+              <ShowFilterBar
+                staffList={staffUsersData?.users || []}
+                staffValue={grpStaffFilter}
+                onStaffChange={setGrpStaffFilter}
+                statusValue={grpStatusFilter}
+                onStatusChange={setGrpStatusFilter}
+                statusOptions={[
+                  { value: 'ALL', label: 'All Statuses' },
+                  { value: 'LIVE', label: 'LIVE' },
+                  { value: 'CLOSED', label: 'CLOSED' }
+                ]}
+              />
+
               <select
                 value={grpDay}
                 onChange={(e) => setGrpDay(e.target.value)}
@@ -1310,27 +1410,6 @@ export const MasterData: React.FC = () => {
                 <option value="SUNDAY">SUNDAY Route</option>
                 <option value="MONTHLY">MONTHLY Route</option>
               </select>
-
-              {/* Sorting Selector */}
-              <div className="flex items-center gap-1.5 bg-white border border-[#ded3be] rounded-xl px-2 py-1">
-                <ArrowUpDown className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                <span className="text-[11px] font-bold text-stone-500 whitespace-nowrap">Sort:</span>
-                <select
-                  value={grpSortBy}
-                  onChange={(e: any) => setGrpSortBy(e.target.value)}
-                  className="bg-transparent text-xs font-bold text-stone-900 outline-none cursor-pointer"
-                >
-                  <option value="activeLoans_desc">Active Loans (High to Low)</option>
-                  <option value="activeLoans_asc">Active Loans (Low to High)</option>
-                  <option value="outstanding_desc">Outstanding Due (High to Low)</option>
-                  <option value="outstanding_asc">Outstanding Due (Low to High)</option>
-                  <option value="code_asc">Group Code (1 to 99)</option>
-                  <option value="code_desc">Group Code (99 to 1)</option>
-                  <option value="name_asc">Group Name (A - Z)</option>
-                  <option value="name_desc">Group Name (Z - A)</option>
-                  <option value="day_asc">Route Day (Mon - Thu)</option>
-                </select>
-              </div>
             </div>
 
             <div className="text-xs text-stone-500 font-bold self-end md:self-center">
@@ -1482,7 +1561,8 @@ export const MasterData: React.FC = () => {
                               { label: 'THURSDAY', value: 'THURSDAY' },
                               { label: 'FRIDAY', value: 'FRIDAY' },
                               { label: 'SATURDAY', value: 'SATURDAY' },
-                              { label: 'SUNDAY', value: 'SUNDAY' }
+                              { label: 'SUNDAY', value: 'SUNDAY' },
+                              { label: 'MONTHLY', value: 'MONTHLY' }
                             ]}
                             badgeClassName={() =>
                               'px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-2xs'
@@ -1597,27 +1677,29 @@ export const MasterData: React.FC = () => {
               <div>
                 <h3 className="text-sm font-black text-stone-900 flex items-center gap-2">
                   <CalendarDays className="w-4 h-4 text-amber-700" />
-                  <span>Weekly Installment Schedule & Ledger Editor</span>
+                  <span>{scheduleLoan ? `${getInstallmentUnits(scheduleLoan).isMonthly ? 'Monthly' : 'Weekly'} Installment Schedule & Ledger Editor` : 'Installment Schedule & Ledger Editor'}</span>
                 </h3>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
-                  Select ANY borrower across all 351 loans in the database. Edit dates, dues, paid sums, and statuses inline with immediate live saving.
+                  Select ANY borrower across all loans in the database. Edit dates, dues, paid sums, and statuses inline with immediate live saving.
                 </p>
               </div>
 
               {/* Realignment tool */}
-              {!isReadOnlyBranch && selectedLoanId && scheduleLoan && (
+              {canEdit && selectedLoanId && scheduleLoan && (
                 <button
                   onClick={() => {
-                    if (window.confirm(`Re-align all ${installments.length} installment dates for loan ${scheduleLoan.loanNumber} based on its collection route day (${scheduleLoan.collectionDay}) on exact 7-day intervals starting from week 1? This will fix any ledger sheet typos or discrepancies.`)) {
+                    const u = getInstallmentUnits(scheduleLoan);
+                    const cadenceDesc = u.isMonthly ? 'exact monthly schedule intervals starting from month 1' : 'exact 7-day intervals starting from week 1';
+                    if (window.confirm(`Re-align all ${installments.length} installment dates for loan ${scheduleLoan.loanNumber} based on its collection route (${scheduleLoan.collectionDay}) on ${cadenceDesc}? This will fix any ledger sheet typos or discrepancies.`)) {
                       realignDatesMutation.mutate(selectedLoanId);
                     }
                   }}
                   disabled={realignDatesMutation.isPending}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-xl text-xs font-bold border border-amber-300 shadow-2xs transition cursor-pointer disabled:opacity-50"
-                  title="Align all weekly dates on a strict 7-day cadence"
+                  title={isMonthlyLoan(scheduleLoan) ? 'Align all monthly due dates cleanly' : 'Align all weekly dates on a strict 7-day cadence'}
                 >
                   <RotateCcw className={`w-3.5 h-3.5 text-amber-700 ${realignDatesMutation.isPending ? 'animate-spin' : ''}`} />
-                  <span>{realignDatesMutation.isPending ? 'Re-aligning Dates...' : 'Auto-Align Weekly Dates'}</span>
+                  <span>{realignDatesMutation.isPending ? 'Re-aligning Dates...' : (isMonthlyLoan(scheduleLoan) ? 'Auto-Align Monthly Dates' : 'Auto-Align Weekly Dates')}</span>
                 </button>
               )}
             </div>
@@ -1741,7 +1823,7 @@ export const MasterData: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-xs text-stone-600 mt-0.5 font-medium">
-                      Group: {scheduleLoan.groupId?.name} &bull; Principal: ₹{scheduleLoan.principal?.toLocaleString('en-IN')} &bull; Tenure: {scheduleLoan.tenureWeeks} Weeks
+                      Group: {scheduleLoan.groupId?.name} &bull; Principal: ₹{scheduleLoan.principal?.toLocaleString('en-IN')} &bull; Tenure: {scheduleLoan.tenureWeeks} {getInstallmentUnits(scheduleLoan).plural}
                     </p>
                   </div>
 
@@ -1762,7 +1844,7 @@ export const MasterData: React.FC = () => {
                   <table className="w-full text-left text-xs">
                     <thead className="bg-[#fcf9f2] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ece3d4]">
                       <tr>
-                        <SortableTh label="Week #" sortKey="installmentNumber" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
+                        <SortableTh label={`${getInstallmentUnits(scheduleLoan).singular} #`} sortKey="installmentNumber" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
                         <SortableTh label="Due Date" sortKey="dueDate" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
                         <SortableTh label="Collected Date" sortKey="paidDate" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
                         <SortableTh label="Expected Due" sortKey="expectedAmount" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
@@ -1816,7 +1898,7 @@ export const MasterData: React.FC = () => {
                                         {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                                       </button>
                                     )}
-                                    <span>W{ins.installmentNumber}</span>
+                                    <span>{getInstallmentUnits(scheduleLoan).shortCode}{ins.installmentNumber}</span>
                                   </div>
                                 </td>
                                 <td className="px-4 py-2.5">
@@ -2006,7 +2088,7 @@ export const MasterData: React.FC = () => {
                                     <button
                                       onClick={() => handleOpenEditInst(ins)}
                                       className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
-                                      title="Open week edit modal"
+                                      title={`Open ${getInstallmentUnits(scheduleLoan).lowerSingular} edit modal`}
                                     >
                                       <Edit3 className="w-3 h-3 text-amber-700" />
                                       <span>Edit</span>
@@ -2127,7 +2209,7 @@ export const MasterData: React.FC = () => {
             <div className="bg-[#fffdfa] p-12 text-center text-stone-400 font-medium rounded-2xl border border-[#ded3be] text-xs space-y-2">
               <CalendarDays className="w-8 h-8 text-stone-300 mx-auto" />
               <p className="font-bold text-stone-700 text-sm">Select a Loan Account Above</p>
-              <p>Click on any borrower chip or dropdown above to view and edit its entire weekly repayment schedule.</p>
+              <p>Click on any borrower chip or dropdown above to view and edit its entire repayment schedule.</p>
             </div>
           )}
         </div>
@@ -2277,7 +2359,7 @@ export const MasterData: React.FC = () => {
                                     handleTabChange('INSTALLMENTS');
                                   }}
                                   className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer transition hover:opacity-80 ${
-                                    ln.status === 'ACTIVE' || ln.status === 'OVERDUE'
+                                    ln.status === 'ACTIVE' || ln.status === 'OVERDUE' || ln.status === 'LIVE_OD' || ln.status === 'CLOSED_OD'
                                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                                       : 'bg-stone-100 text-stone-600 border border-stone-200'
                                   }`}
@@ -2409,7 +2491,9 @@ export const MasterData: React.FC = () => {
               >
                 <option value="ALL">All Statuses</option>
                 <option value="ACTIVE">ACTIVE</option>
-                <option value="OVERDUE">OVERDUE</option>
+                <option value="LIVE_OD">LIVE_OD</option>
+                <option value="CLOSED_OD">CLOSED_OD</option>
+                <option value="BAD_DEBT">BAD_DEBT</option>
                 <option value="CLOSED">CLOSED</option>
                 <option value="SETTLED">SETTLED</option>
               </select>
@@ -2477,7 +2561,8 @@ export const MasterData: React.FC = () => {
                               { label: 'THURSDAY', value: 'THURSDAY' },
                               { label: 'FRIDAY', value: 'FRIDAY' },
                               { label: 'SATURDAY', value: 'SATURDAY' },
-                              { label: 'SUNDAY', value: 'SUNDAY' }
+                              { label: 'SUNDAY', value: 'SUNDAY' },
+                              { label: 'MONTHLY', value: 'MONTHLY' }
                             ]}
                             badgeClassName={() => 'text-[10px] font-bold text-amber-900 uppercase'}
                             onSave={async (val) => {
@@ -2527,15 +2612,21 @@ export const MasterData: React.FC = () => {
                             value={l.status || 'ACTIVE'}
                             options={[
                               { label: 'ACTIVE', value: 'ACTIVE' },
-                              { label: 'OVERDUE', value: 'OVERDUE' },
+                              { label: 'LIVE_OD', value: 'LIVE_OD' },
+                              { label: 'CLOSED_OD', value: 'CLOSED_OD' },
+                              { label: 'BAD_DEBT', value: 'BAD_DEBT' },
                               { label: 'CLOSED', value: 'CLOSED' },
                               { label: 'SETTLED', value: 'SETTLED' }
                             ]}
                             badgeClassName={(v) =>
                               v === 'ACTIVE'
                                 ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                : v === 'OVERDUE'
+                                : v === 'CLOSED_OD'
                                 ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300'
+                                : v === 'LIVE_OD'
+                                ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300'
+                                : v === 'BAD_DEBT'
+                                ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-900 border border-purple-300'
                                 : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-600 border border-stone-300'
                             }
                             onSave={async (val) => {
@@ -2554,7 +2645,7 @@ export const MasterData: React.FC = () => {
                                 handleTabChange('INSTALLMENTS');
                               }}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#f6f0e4] hover:bg-[#ede3d0] text-amber-950 font-bold rounded-lg text-xs border border-[#ded3be] transition cursor-pointer"
-                              title="Inspect weekly installments"
+                              title={`Inspect ${getInstallmentUnits(l).lowerPlural} schedule`}
                             >
                               <CalendarDays className="w-3 h-3 text-amber-700" />
                               <span>Schedule</span>
@@ -2693,24 +2784,6 @@ export const MasterData: React.FC = () => {
                     <X className="w-3 h-3" />
                   </button>
                 )}
-              </div>
-
-              {/* Sorting Selector */}
-              <div className="flex items-center gap-1.5 bg-white border border-[#ded3be] rounded-xl px-2 py-1">
-                <ArrowUpDown className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                <span className="text-[11px] font-bold text-stone-500 whitespace-nowrap">Sort:</span>
-                <select
-                  value={paySortBy}
-                  onChange={(e: any) => setPaySortBy(e.target.value)}
-                  className="bg-transparent text-xs font-bold text-stone-900 outline-none cursor-pointer"
-                >
-                  <option value="date_desc">Payment Date (Newest First)</option>
-                  <option value="date_asc">Payment Date (Oldest First)</option>
-                  <option value="amount_desc">Amount (High to Low)</option>
-                  <option value="amount_asc">Amount (Low to High)</option>
-                  <option value="receipt_desc">Receipt # (Z to A)</option>
-                  <option value="receipt_asc">Receipt # (A to Z)</option>
-                </select>
               </div>
 
               {/* Page Limit */}
@@ -2883,7 +2956,7 @@ export const MasterData: React.FC = () => {
                           )}
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
-                          {canDelete && (
+                          {canDelete && getPageCapabilities(user, 'master-data', extractBranchId(p.branchId) || selectedBranchId).canDelete && (
                             <button
                               type="button"
                               onClick={() => {
@@ -3034,23 +3107,6 @@ export const MasterData: React.FC = () => {
                     <X className="w-3 h-3" />
                   </button>
                 )}
-              </div>
-
-              {/* Sorting Selector */}
-              <div className="flex items-center gap-1.5 bg-white border border-[#ded3be] rounded-xl px-2 py-1">
-                <ArrowUpDown className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                <span className="text-[11px] font-bold text-stone-500 whitespace-nowrap">Sort:</span>
-                <select
-                  value={txSortBy}
-                  onChange={(e: any) => setTxSortBy(e.target.value)}
-                  className="bg-transparent text-xs font-bold text-stone-900 outline-none cursor-pointer"
-                >
-                  <option value="date_desc">Transaction Date (Newest First)</option>
-                  <option value="date_asc">Transaction Date (Oldest First)</option>
-                  <option value="amount_desc">Amount (High to Low)</option>
-                  <option value="amount_asc">Amount (Low to High)</option>
-                  <option value="vno_asc">Voucher # (A to Z)</option>
-                </select>
               </div>
 
               {/* Page Limit */}
@@ -3225,7 +3281,7 @@ export const MasterData: React.FC = () => {
                           </span>
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
-                          {canDelete && (
+                          {canDelete && getPageCapabilities(user, 'master-data', extractBranchId(tx.branchId) || selectedBranchId).canDelete && (
                             <button
                               type="button"
                               onClick={() => {
@@ -3495,7 +3551,9 @@ export const MasterData: React.FC = () => {
                     className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900"
                   >
                     <option value="ACTIVE">ACTIVE</option>
-                    <option value="OVERDUE">OVERDUE</option>
+                    <option value="LIVE_OD">LIVE_OD</option>
+                    <option value="CLOSED_OD">CLOSED_OD</option>
+                    <option value="BAD_DEBT">BAD_DEBT</option>
                     <option value="CLOSED">CLOSED</option>
                     <option value="SETTLED">SETTLED</option>
                   </select>
@@ -3514,6 +3572,7 @@ export const MasterData: React.FC = () => {
                     <option value="FRIDAY">FRIDAY</option>
                     <option value="SATURDAY">SATURDAY</option>
                     <option value="SUNDAY">SUNDAY</option>
+                    <option value="MONTHLY">MONTHLY</option>
                   </select>
                 </div>
               </div>
@@ -3627,7 +3686,7 @@ export const MasterData: React.FC = () => {
               <div>
                 <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                   <Edit3 className="w-5 h-5 text-amber-700" />
-                  <span>Edit Week {editingInstallment.installmentNumber} Installment</span>
+                  <span>Edit {getInstallmentUnits(scheduleLoan).singular} {editingInstallment.installmentNumber} Installment</span>
                 </h3>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
                   Adjust schedule due date, expected collection amount, or payment status.
@@ -3768,7 +3827,7 @@ export const MasterData: React.FC = () => {
                   disabled={updateInstMutation.isPending}
                   className="px-5 py-2 bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
                 >
-                  {updateInstMutation.isPending ? 'Saving...' : 'Save Week Changes'}
+                  {updateInstMutation.isPending ? 'Saving...' : `Save ${getInstallmentUnits(scheduleLoan).singular} Changes`}
                 </button>
               </div>
             </form>
@@ -3840,6 +3899,7 @@ export const MasterData: React.FC = () => {
                     <option value="FRIDAY">FRIDAY</option>
                     <option value="SATURDAY">SATURDAY</option>
                     <option value="SUNDAY">SUNDAY</option>
+                    <option value="MONTHLY">MONTHLY</option>
                   </select>
                 </div>
               </div>

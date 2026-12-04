@@ -11,20 +11,20 @@ import {
   Landmark,
   AlertCircle,
   PiggyBank,
-  RefreshCw
+  RefreshCw,
+  ArrowLeftRight
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
-import { useAuth } from '../context/AuthContext';
-import { hasPageAccess } from '../utils/permissions';
+import { usePagePermission } from '../hooks/usePagePermission';
 import { StatCard } from '../components/StatCard';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { Link } from 'react-router-dom';
 
 export const Dashboard: React.FC = () => {
-  const { selectedBranchId, selectedBranch, isReadOnlyBranch } = useBranch();
-  const { user } = useAuth();
-  const canCreateLoans = !isReadOnlyBranch && hasPageAccess(user, 'loans');
+  const { selectedBranchId, selectedBranch } = useBranch();
+  const { canCreate: canCreateLoans } = usePagePermission('loans');
+  const { canView: canViewTransfers } = usePagePermission('transfers');
 
   const { data: metricsData, isLoading: loadingMetrics, isFetching, isError, error } = useQuery({
     queryKey: ['dashboardMetrics', selectedBranchId],
@@ -49,11 +49,14 @@ export const Dashboard: React.FC = () => {
   const totalCashBalance = metrics?.totalCashBalance || 0;
   const totalOutstanding = metrics?.totalOutstanding ?? (totalCashBalance + totalBalanceCollection);
 
+  const totalToday = metrics?.todayActual || 0;
+  void totalToday;
   const activeLoans = metrics?.activeLoans || 0;
   const todayActual = metrics?.todayActual || 0;
   const todayExpected = metrics?.todayExpected || 0;
   const todayShortfall = metrics?.todayShortfall || 0;
   const totalOverdue = metrics?.totalOverdue || 0;
+  const pendingIncomingTransfers: any[] = metrics?.pendingIncomingTransfers || [];
 
   return (
     <div className="space-y-6">
@@ -104,6 +107,49 @@ export const Dashboard: React.FC = () => {
         <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{(error as any)?.message || 'Failed to load live dashboard metrics. Showing last available snapshot.'}</span>
+        </div>
+      )}
+
+      {pendingIncomingTransfers.length > 0 && (
+        <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500/20 via-amber-400/15 to-yellow-500/15 border border-amber-500/40 dark:border-amber-600/50 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/25 border border-amber-500/40 flex items-center justify-center shrink-0 mt-0.5">
+              <ArrowLeftRight className="w-4 h-4 text-amber-800 dark:text-amber-300" />
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-900 text-amber-200">
+                  {pendingIncomingTransfers.length} Pending Transfer{pendingIncomingTransfers.length > 1 ? 's' : ''}
+                </span>
+                <span className="text-xs font-black text-stone-900 dark:text-amber-100">
+                  Branch transfer is initiated — please complete receipt confirmation
+                </span>
+              </div>
+              <div className="space-y-0.5 text-[11px] text-stone-700 dark:text-amber-200/90 font-medium">
+                {pendingIncomingTransfers.slice(0, 3).map((pt: any) => (
+                  <p key={pt._id}>
+                    <strong className="font-mono text-stone-900 dark:text-white">{pt.transferNumber}</strong>: ₹
+                    {Number(pt.amount || 0).toLocaleString('en-IN')} ({pt.accountType}) from{' '}
+                    <strong>{pt.sourceBranch?.name || 'Sender'}</strong> to{' '}
+                    <strong>{pt.destinationBranch?.name || 'Receiver'}</strong> — sent{' '}
+                    {pt.sentDate ? new Date(pt.sentDate).toLocaleDateString('en-GB') : 'today'}
+                  </p>
+                ))}
+                {pendingIncomingTransfers.length > 3 && (
+                  <p className="text-[10px] italic">+{pendingIncomingTransfers.length - 3} more pending transfer(s)</p>
+                )}
+              </div>
+            </div>
+          </div>
+          {canViewTransfers && (
+            <Link
+              to="/transfers"
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#251b14] hover:bg-[#34271e] text-amber-300 font-bold rounded-xl text-xs border border-amber-800/50 shadow-xs shrink-0 self-start sm:self-center transition"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Go to Transfers &amp; Accept</span>
+            </Link>
+          )}
         </div>
       )}
 

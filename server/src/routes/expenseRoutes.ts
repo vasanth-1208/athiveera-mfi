@@ -4,12 +4,17 @@ import { Branch } from '../models/Branch';
 import { Settings } from '../models/Settings';
 import { User } from '../models/User';
 import { recordCashbookEntry } from '../services/cashbookService';
-import { getNextVoucherNumber } from '../services/expenseService';
+import { getFinancialYearBounds, getNextVoucherNumber } from '../services/expenseService';
 import { invalidateLedgerCache } from './cashbookRoutes';
 import { authenticate } from '../middleware/auth';
-import { assertOwnBranch, enforceBranchScope, requirePageAccess, requireRole } from '../middleware/roles';
+import {
+  assertBranchActionPermission,
+  enforceBranchScope,
+  getRequestTargetBranchId,
+  requirePagePermission
+} from '../middleware/roles';
 import { withTenant } from '../config/tenantContext';
-import { attachBranchRef, mapAcrossBranches, resolveScopedBranchId } from '../utils/branchScope';
+import { attachBranchRef, findTenantForId, mapAcrossUserBranches } from '../utils/branchScope';
 
 const router = Router();
 
@@ -41,8 +46,7 @@ async function getOrInitExpenseCategories(): Promise<string[]> {
 
 router.use(authenticate);
 router.use(enforceBranchScope);
-router.use(requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'));
-router.use(requirePageAccess('expenses'));
+router.use(requirePagePermission('expenses', 'VIEW'));
 
 router.get('/categories', async (_req: Request, res: Response) => {
   try {
@@ -53,7 +57,7 @@ router.get('/categories', async (_req: Request, res: Response) => {
   }
 });
 
-router.post('/categories', async (req: Request, res: Response) => {
+router.post('/categories', requirePagePermission('expenses', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const cleanName = String(req.body?.name || '').trim().toUpperCase();
     if (!cleanName) {
@@ -75,7 +79,7 @@ router.post('/categories', async (req: Request, res: Response) => {
   }
 });
 
-router.delete('/categories', async (req: Request, res: Response) => {
+router.delete('/categories', requirePagePermission('expenses', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const cleanName = String(req.body?.name || req.query?.name || '').trim().toUpperCase();
     if (!cleanName) {
@@ -111,7 +115,6 @@ router.delete('/categories', async (req: Request, res: Response) => {
 router.get('/', async (req: Request, res: Response) => {
   try {
     const { branchId, category, startDate, endDate, status } = req.query;
-    const targetBranchId = resolveScopedBranchId(req, branchId);
     const baseQuery: any = {};
 
     if (category) baseQuery.category = category;
@@ -123,7 +126,7 @@ router.get('/', async (req: Request, res: Response) => {
       if (endDate) baseQuery.expenseDate.$lte = new Date(String(endDate).includes('T') ? String(endDate) : `${String(endDate).trim()}T23:59:59.999Z`);
     }
 
-    const perBranch = await mapAcrossBranches(targetBranchId, async (branch) => {
+    const perBranch = await mapAcrossUserBranches(req, branchId, 'expenses', async (branch) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
       const list = await Expense.find(query)
@@ -147,8 +150,8 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
-// Create operating expense or travel KM claim
-router.post('/', async (req: Request, res: Response) => {
+// Create operating expense or travel KM claim (Requires DELETE permission)
+router.post('/', requirePagePermission('expenses', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const {
       category,
@@ -161,14 +164,17 @@ router.post('/', async (req: Request, res: Response) => {
       staffId,
       staffName: customStaffName,
       paymentMethod = 'CASH',
-      expenseDate
+      expenseDate,
+      voucherType: reqVoucherType
     } = req.body;
-    const branchId = req.user?.role === 'MAIN_ADMIN' ? (req.body.branchId || req.user?.branchId) : req.user?.branchId;
+    const reqTarget = getRequestTargetBranchId(req);
+    const branchId = (reqTarget && reqTarget !== 'ALL' ? reqTarget : '') || req.user?.branchId;
 
     if (!branchId || !category) {
       res.status(400).json({ success: false, message: 'Branch and category are required' });
       return;
     }
+    if (!assertBranchActionPermission(req, res, 'expenses', 'DELETE', branchId)) return;
 
     let finalAmount = parseFloat(amount);
     let fuelRate = parseFloat(customFuelRate) || 0;
@@ -179,6 +185,15 @@ router.post('/', async (req: Request, res: Response) => {
       return;
     }
 
+    if (reqVoucherType === 'CR' && finalAmount > 0) {
+      finalAmount = -Math.abs(finalAmount);
+    } else if (reqVoucherType === 'DR' && finalAmount < 0) {
+      finalAmount = Math.abs(finalAmount);
+    }
+
+    const vchType: 'DR' | 'CR' = finalAmount < 0 ? 'CR' : 'DR';
+    const resolvedExpenseDate = expenseDate ? new Date(expenseDate) : new Date();
+
     // Determine staff assignment
     let assignedStaffId = req.user?.id || null;
     let assignedStaffName = req.user?.name || '';
@@ -188,56 +203,60 @@ router.post('/', async (req: Request, res: Response) => {
       if (customStaffName) {
         assignedStaffName = customStaffName;
       } else {
-        const u = await User.findById(staffId);
+        const u = await withTenant('PL', () => User.findById(staffId));
         if (u) assignedStaffName = u.name;
       }
     } else if (customStaffName) {
       assignedStaffName = customStaffName;
     }
 
-    // Auto-generate branch-scoped sequential voucher number e.g. ATH-PL-VCH-0209 or ATH-MD-VCH-0001
-    const branch = await Branch.findById(branchId).lean();
+    const branch = await withTenant('PL', () => Branch.findById(branchId).lean());
     const bCode = (branch?.code || 'PL').trim().toUpperCase();
-    const voucherNumber = await getNextVoucherNumber(bCode);
+    const expense = await withTenant(String(branchId), async () => {
+      const voucherNumber = await getNextVoucherNumber(bCode, vchType, resolvedExpenseDate);
 
-    const expense = await Expense.create({
-      voucherNumber,
-      branchId,
-      expenseDate: expenseDate ? new Date(expenseDate) : new Date(),
-      category: category.trim(),
-      amount: finalAmount,
-      billRef: billRef || '',
-      description: description || '',
-      travelKM: travelDistance,
-      fuelRate,
-      staffId: assignedStaffId,
-      staffName: assignedStaffName,
-      paymentMethod,
-      status: req.user?.role === 'MAIN_ADMIN' || req.user?.role === 'BRANCH_ADMIN' || req.user?.role === 'BRANCH_MANAGER' ? 'APPROVED' : 'PENDING',
-      approvedById: req.user?.role !== 'COLLECTION_STAFF' ? req.user?.id : null
-    });
-
-    // If auto-approved, record cashbook entry (Credit for negative/inflow, Debit for positive/outflow)
-    if (expense.status === 'APPROVED') {
-      const isCreditInflow = expense.amount < 0;
-      const txType = isCreditInflow ? 'CREDIT' : 'DEBIT';
-      const txAmount = Math.abs(expense.amount);
-
-      await recordCashbookEntry({
+      const created = await Expense.create({
+        voucherNumber,
+        voucherType: vchType,
         branchId,
-        transactionDate: expense.expenseDate,
-        type: txType,
-        accountType: paymentMethod,
-        category: expense.category,
-        amount: txAmount,
-        vNo: billRef || '',
-        relatedEntityType: 'EXPENSE',
-        relatedEntityId: expense._id,
-        description: expense.description || (isCreditInflow ? `Credit recovery for ${expense.category}` : `Expense for ${expense.category}`),
-        createdById: req.user?.id
+        expenseDate: resolvedExpenseDate,
+        category: category.trim(),
+        amount: finalAmount,
+        billRef: billRef || '',
+        description: description || '',
+        travelKM: travelDistance,
+        fuelRate,
+        staffId: assignedStaffId,
+        staffName: assignedStaffName,
+        paymentMethod,
+        status: 'APPROVED',
+        approvedById: req.user?.id || null
       });
-      invalidateLedgerCache(branchId, expense.expenseDate);
-    }
+
+      // If auto-approved, record cashbook entry (Credit for negative/inflow, Debit for positive/outflow)
+      if (created.status === 'APPROVED') {
+        const isCreditInflow = created.amount < 0;
+        const txType = isCreditInflow ? 'CREDIT' : 'DEBIT';
+        const txAmount = Math.abs(created.amount);
+
+        await recordCashbookEntry({
+          branchId,
+          transactionDate: created.expenseDate,
+          type: txType,
+          accountType: paymentMethod,
+          category: created.category,
+          amount: txAmount,
+          vNo: created.voucherNumber || billRef || '',
+          relatedEntityType: 'EXPENSE',
+          relatedEntityId: created._id,
+          description: created.description || (isCreditInflow ? `Credit recovery for ${created.category}` : `Expense for ${created.category}`),
+          createdById: req.user?.id
+        });
+        await invalidateLedgerCache(branchId, created.expenseDate);
+      }
+
+      return created;
+    });
 
     res.status(201).json({ success: true, expense });
   } catch (error: any) {
@@ -245,45 +264,47 @@ router.post('/', async (req: Request, res: Response) => {
   }
 });
 
-// Approve pending staff expense claim
-router.put('/:id/approve', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+// Approve pending staff expense claim (Requires DELETE permission)
+router.put('/:id/approve', requirePagePermission('expenses', 'DELETE'), async (req: Request, res: Response) => {
   try {
-    const expense = await Expense.findById(req.params.id);
-    if (!expense) {
+    const located = await findTenantForId<any>(() => Expense.findById(req.params.id));
+    if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Expense not found' });
       return;
     }
+    const expense: any = located.doc;
 
-    if (!assertOwnBranch(req, res, expense.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'expenses', 'DELETE', expense.branchId)) return;
 
     if (expense.status === 'APPROVED') {
       res.status(400).json({ success: false, message: 'Expense already approved' });
       return;
     }
 
-    expense.status = 'APPROVED';
-    expense.approvedById = req.user?.id as any;
-    await expense.save();
+    await withTenant(located.tenant, async () => {
+      expense.status = 'APPROVED';
+      expense.approvedById = req.user?.id as any;
+      await expense.save();
 
-    const isCreditInflow = expense.amount < 0;
-    const txType = isCreditInflow ? 'CREDIT' : 'DEBIT';
-    const txAmount = Math.abs(expense.amount);
+      const isCreditInflow = expense.amount < 0;
+      const txType = isCreditInflow ? 'CREDIT' : 'DEBIT';
+      const txAmount = Math.abs(expense.amount);
 
-    // Record cashbook entry
-    await recordCashbookEntry({
-      branchId: expense.branchId,
-      transactionDate: expense.expenseDate,
-      type: txType,
-      accountType: expense.paymentMethod,
-      category: expense.category,
-      amount: txAmount,
-      vNo: expense.voucherNumber || expense.billRef || '',
-      relatedEntityType: 'EXPENSE',
-      relatedEntityId: expense._id,
-      description: `Approved ${isCreditInflow ? 'recovery credit' : 'expense'}: ${expense.description}`,
-      createdById: req.user?.id
+      await recordCashbookEntry({
+        branchId: expense.branchId,
+        transactionDate: expense.expenseDate,
+        type: txType,
+        accountType: expense.paymentMethod,
+        category: expense.category,
+        amount: txAmount,
+        vNo: expense.voucherNumber || expense.billRef || '',
+        relatedEntityType: 'EXPENSE',
+        relatedEntityId: expense._id,
+        description: `Approved ${isCreditInflow ? 'recovery credit' : 'expense'}: ${expense.description}`,
+        createdById: req.user?.id
+      });
+      await invalidateLedgerCache(expense.branchId, expense.expenseDate);
     });
-    invalidateLedgerCache(expense.branchId);
 
     res.json({ success: true, expense, message: 'Expense approved and cashbook updated' });
   } catch (error: any) {
@@ -291,94 +312,122 @@ router.put('/:id/approve', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MAN
   }
 });
 
-// Update expense (Manager & Admin - all fields)
-router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+// Update expense (Requires EDIT permission)
+router.put('/:id', requirePagePermission('expenses', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const expense = await Expense.findById(req.params.id);
-    if (!expense) {
+    const located = await findTenantForId<any>(() => Expense.findById(req.params.id));
+    if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Expense not found' });
       return;
     }
+    const expense: any = located.doc;
 
-    if (!assertOwnBranch(req, res, expense.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'expenses', 'EDIT', expense.branchId)) return;
 
     const wasApproved = expense.status === 'APPROVED';
     const oldAmount = expense.amount;
     const oldMethod = expense.paymentMethod;
     const oldBillRef = expense.billRef || '';
+    const oldExpenseDate = expense.expenseDate;
+    const oldVchType: 'DR' | 'CR' = oldAmount < 0 ? 'CR' : 'DR';
+    const oldFyKey = getFinancialYearBounds(expense.expenseDate).fyKey;
 
-    const { category, amount, billRef, description, travelKM, fuelRate, staffId, staffName, paymentMethod, status } = req.body;
+    const { category, amount, billRef, description, travelKM, fuelRate, staffId, staffName, paymentMethod, status, expenseDate, voucherType } = req.body;
     if (amount !== undefined) {
-      const numAmt = Number(amount);
+      let numAmt = Number(amount);
       if (!Number.isFinite(numAmt) || numAmt === 0) {
         res.status(400).json({ success: false, message: 'Expense amount must be a valid non-zero number' });
         return;
       }
+      if (voucherType === 'CR') numAmt = -Math.abs(numAmt);
+      else if (voucherType === 'DR') numAmt = Math.abs(numAmt);
       expense.amount = numAmt;
+    } else if (voucherType === 'CR' && expense.amount > 0) {
+      expense.amount = -Math.abs(expense.amount);
+    } else if (voucherType === 'DR' && expense.amount < 0) {
+      expense.amount = Math.abs(expense.amount);
     }
-    if (category) expense.category = category;
-    if (billRef !== undefined) expense.billRef = billRef;
-    if (description !== undefined) expense.description = description;
-    if (travelKM !== undefined) expense.travelKM = Number(travelKM);
-    if (fuelRate !== undefined) expense.fuelRate = Number(fuelRate);
-    if (staffId !== undefined) {
-      expense.staffId = staffId || null;
-      if (staffName) {
+    if (expenseDate) {
+      expense.expenseDate = new Date(expenseDate);
+    }
+
+    const newVchType: 'DR' | 'CR' = expense.amount < 0 ? 'CR' : 'DR';
+    const newFyKey = getFinancialYearBounds(expense.expenseDate).fyKey;
+    expense.voucherType = newVchType;
+    await withTenant(located.tenant, async () => {
+      if (!expense.voucherNumber || newVchType !== oldVchType || newFyKey !== oldFyKey) {
+        const br = await withTenant('PL', () => Branch.findById(expense.branchId).select('code').lean());
+        const bCode = (br?.code || 'PL').trim().toUpperCase();
+        expense.voucherNumber = await getNextVoucherNumber(bCode, newVchType, expense.expenseDate);
+      }
+      if (category) expense.category = category;
+      if (billRef !== undefined) expense.billRef = billRef;
+      if (description !== undefined) expense.description = description;
+      if (travelKM !== undefined) expense.travelKM = Number(travelKM);
+      if (fuelRate !== undefined) expense.fuelRate = Number(fuelRate);
+      if (staffId !== undefined) {
+        expense.staffId = staffId || null;
+        if (staffName) {
+          expense.staffName = staffName;
+        } else if (staffId) {
+          const u = await withTenant('PL', () => User.findById(staffId));
+          if (u) expense.staffName = u.name;
+        }
+      } else if (staffName !== undefined) {
         expense.staffName = staffName;
-      } else if (staffId) {
-        const u = await User.findById(staffId);
-        if (u) expense.staffName = u.name;
       }
-    } else if (staffName !== undefined) {
-      expense.staffName = staffName;
-    }
-    if (paymentMethod) expense.paymentMethod = paymentMethod;
-    if (status) {
-      expense.status = status;
-      if (status === 'APPROVED' && !expense.approvedById) {
-        expense.approvedById = req.user?.id as any;
+      if (paymentMethod) expense.paymentMethod = paymentMethod;
+      if (status) {
+        expense.status = status;
+        if (status === 'APPROVED' && !expense.approvedById) {
+          expense.approvedById = req.user?.id as any;
+        }
       }
-    }
 
-    await expense.save();
-
-    if (wasApproved) {
-      const { CashTransaction } = await import('../models/CashTransaction');
-      await CashTransaction.deleteMany({
-        $or: [
-          { relatedEntityId: expense._id },
-          { relatedEntityType: 'EXPENSE', vNo: oldBillRef || '__NO_REF__', amount: Math.abs(oldAmount), branchId: expense.branchId }
-        ]
-      });
-      const branch = await Branch.findById(expense.branchId);
-      if (branch) {
-        const wasCreditInflow = oldAmount < 0;
-        const delta = wasCreditInflow ? -Math.abs(oldAmount) : Math.abs(oldAmount);
-        if (oldMethod === 'CASH') branch.cashBalance += delta;
-        else branch.bankBalance += delta;
-        await branch.save();
+      if (wasApproved) {
+        const { CashTransaction } = await import('../models/CashTransaction');
+        await CashTransaction.deleteMany({
+          $or: [
+            { relatedEntityId: expense._id },
+            { relatedEntityType: 'EXPENSE', vNo: oldBillRef || '__NO_REF__', amount: Math.abs(oldAmount), branchId: expense.branchId }
+          ]
+        });
+        const branch = await withTenant('PL', () => Branch.findById(expense.branchId));
+        if (branch) {
+          const wasCreditInflow = oldAmount < 0;
+          const delta = wasCreditInflow ? -Math.abs(oldAmount) : Math.abs(oldAmount);
+          if (oldMethod === 'CASH') branch.cashBalance += delta;
+          else branch.bankBalance += delta;
+          await branch.save();
+        }
       }
-    }
 
-    if (expense.status === 'APPROVED') {
-      const isCreditInflow = expense.amount < 0;
-      await recordCashbookEntry({
-        branchId: expense.branchId,
-        transactionDate: expense.expenseDate,
-        type: isCreditInflow ? 'CREDIT' : 'DEBIT',
-        accountType: expense.paymentMethod,
-        category: expense.category,
-        amount: Math.abs(expense.amount),
-        vNo: expense.billRef || '',
-        relatedEntityType: 'EXPENSE',
-        relatedEntityId: expense._id,
-        description: expense.description || (isCreditInflow ? `Credit recovery for ${expense.category}` : `Expense for ${expense.category}`),
-        createdById: req.user?.id
-      });
-    }
-    if (wasApproved || expense.status === 'APPROVED') {
-      invalidateLedgerCache(expense.branchId, expense.expenseDate);
-    }
+      if (expense.status === 'APPROVED') {
+        const isCreditInflow = expense.amount < 0;
+        await recordCashbookEntry({
+          branchId: expense.branchId,
+          transactionDate: expense.expenseDate,
+          type: isCreditInflow ? 'CREDIT' : 'DEBIT',
+          accountType: expense.paymentMethod,
+          category: expense.category,
+          amount: Math.abs(expense.amount),
+          vNo: expense.voucherNumber || expense.billRef || '',
+          relatedEntityType: 'EXPENSE',
+          relatedEntityId: expense._id,
+          description: expense.description || (isCreditInflow ? `Credit recovery for ${expense.category}` : `Expense for ${expense.category}`),
+          createdById: req.user?.id
+        });
+      }
+
+      await expense.save();
+
+      if (wasApproved || expense.status === 'APPROVED') {
+        const minDate = oldExpenseDate && new Date(oldExpenseDate) < new Date(expense.expenseDate)
+          ? oldExpenseDate
+          : expense.expenseDate;
+        await invalidateLedgerCache(expense.branchId, minDate);
+      }
+    });
 
     res.json({ success: true, expense, message: 'Expense updated successfully' });
   } catch (error: any) {
@@ -386,43 +435,43 @@ router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), 
   }
 });
 
-// Delete expense (MAIN_ADMIN only)
-router.delete('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) => {
+// Delete expense (Requires DELETE permission)
+router.delete('/:id', requirePagePermission('expenses', 'DELETE'), async (req: Request, res: Response) => {
   try {
-    const expense = await Expense.findById(req.params.id);
-    if (!expense) {
+    const located = await findTenantForId<any>(() => Expense.findById(req.params.id));
+    if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Expense not found' });
       return;
     }
+    const expense: any = located.doc;
+    if (!assertBranchActionPermission(req, res, 'expenses', 'DELETE', expense.branchId)) return;
 
-    // Delete associated CashTransaction if exists
-    const { CashTransaction } = await import('../models/CashTransaction');
-    const { Branch } = await import('../models/Branch');
+    await withTenant(located.tenant, async () => {
+      const { CashTransaction } = await import('../models/CashTransaction');
+      await CashTransaction.deleteMany({
+        $or: [
+          { relatedEntityId: expense._id },
+          { relatedEntityType: 'EXPENSE', vNo: expense.billRef || '__NO_REF__', amount: Math.abs(expense.amount), branchId: expense.branchId }
+        ]
+      });
 
-    await CashTransaction.deleteMany({
-      $or: [
-        { relatedEntityId: expense._id },
-        { relatedEntityType: 'EXPENSE', vNo: expense.billRef || '__NO_REF__', amount: Math.abs(expense.amount), branchId: expense.branchId }
-      ]
-    });
-
-    // Reverse branch balance if approved
-    if (expense.status === 'APPROVED') {
-      const branch = await Branch.findById(expense.branchId);
-      if (branch) {
-        const isCreditInflow = expense.amount < 0;
-        const delta = isCreditInflow ? -Math.abs(expense.amount) : Math.abs(expense.amount);
-        if (expense.paymentMethod === 'CASH') {
-          branch.cashBalance += delta;
-        } else {
-          branch.bankBalance += delta;
+      if (expense.status === 'APPROVED') {
+        const branch = await withTenant('PL', () => Branch.findById(expense.branchId));
+        if (branch) {
+          const isCreditInflow = expense.amount < 0;
+          const delta = isCreditInflow ? -Math.abs(expense.amount) : Math.abs(expense.amount);
+          if (expense.paymentMethod === 'CASH') {
+            branch.cashBalance += delta;
+          } else {
+            branch.bankBalance += delta;
+          }
+          await branch.save();
         }
-        await branch.save();
       }
-    }
 
-    await Expense.findByIdAndDelete(req.params.id);
-    invalidateLedgerCache(expense.branchId);
+      await Expense.findByIdAndDelete(req.params.id);
+      await invalidateLedgerCache(expense.branchId, expense.expenseDate);
+    });
     res.json({ success: true, message: `Expense of ₹${expense.amount} (${expense.category}) deleted successfully` });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

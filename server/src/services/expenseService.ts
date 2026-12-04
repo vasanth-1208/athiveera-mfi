@@ -1,21 +1,56 @@
 import { Counter } from '../models/Counter';
 import { Expense } from '../models/Expense';
 
-const initializedBranches = new Set<string>();
+export type VoucherEntryType = 'DR' | 'CR';
 
-async function ensureVoucherCounterInitialized(bCode: string) {
-  if (initializedBranches.has(bCode)) return;
-  const counterId = `voucher_${bCode}`;
+const initializedCounters = new Set<string>();
+
+/**
+ * Resolves Indian Financial Year (Apr 1 - Mar 31 in IST) key & UTC bounds for a given date.
+ */
+export function getFinancialYearBounds(dateInput?: Date | string): {
+  fyKey: string;
+  fyStart: Date;
+  fyEnd: Date;
+} {
+  const raw = dateInput ? new Date(dateInput) : new Date();
+  const safeDate = isNaN(raw.getTime()) ? new Date() : raw;
+  const ist = new Date(safeDate.getTime() + 5.5 * 3600 * 1000);
+  const year = ist.getUTCFullYear();
+  const month = ist.getUTCMonth() + 1; // 1..12
+
+  const fyStartYear = month >= 4 ? year : year - 1;
+  const fyKey = `${fyStartYear}-${String(fyStartYear + 1).slice(-2)}`;
+  const fyStart = new Date(Date.UTC(fyStartYear, 3, 1, 0, 0, 0, 0) - 5.5 * 3600 * 1000);
+  const fyEnd = new Date(Date.UTC(fyStartYear + 1, 2, 31, 23, 59, 59, 999) - 5.5 * 3600 * 1000);
+
+  return { fyKey, fyStart, fyEnd };
+}
+
+async function ensureVoucherCounterInitialized(
+  bCode: string,
+  vType: VoucherEntryType,
+  fyKey: string,
+  fyStart: Date,
+  fyEnd: Date
+) {
+  const cacheKey = `${bCode}:${vType}:${fyKey}`;
+  if (initializedCounters.has(cacheKey)) return;
+
+  const counterId = `voucher_${bCode}_${vType}_FY_${fyKey}`;
   const existing = await Counter.findById(counterId);
 
   if (!existing) {
     let maxSeq = 0;
 
-    // Check existing expenses matching this branch's prefix: e.g. ^ATH-PL-VCH-\d+$
-    const regexPattern = `^ATH-${bCode}-VCH-\\d+$`;
+    // Inspect existing vouchers within the exact Financial Year & DR/CR type
+    const regexPattern = `^ATH-${bCode}-VCH-${vType}-\\d+$`;
     const expenses = await Expense.find({
-      voucherNumber: { $regex: regexPattern }
-    }).select('voucherNumber').lean();
+      voucherNumber: { $regex: regexPattern },
+      expenseDate: { $gte: fyStart, $lte: fyEnd }
+    })
+      .select('voucherNumber')
+      .lean();
 
     for (const exp of expenses) {
       if (exp.voucherNumber) {
@@ -34,21 +69,26 @@ async function ensureVoucherCounterInitialized(bCode: string) {
     );
   }
 
-  initializedBranches.add(bCode);
+  initializedCounters.add(cacheKey);
 }
 
 /**
- * 100% Collision-Proof Atomic Sequential Expense Voucher Number Generator per Branch.
- * Format: ATH-<branchCode>-VCH-0001 (e.g. ATH-PL-VCH-0209, ATH-MD-VCH-0001)
- * Dynamically resolves branch code from Branch record without hardcoding.
+ * Resetting Financial Year (April 1st) & Type-Independent Sequential Voucher Number Generator.
+ * Format: ATH-<branchCode>-VCH-<DR|CR>-<0001> (e.g. ATH-PL-VCH-DR-0001, ATH-PL-VCH-CR-0001)
  */
-export async function getNextVoucherNumber(branchCode: string = 'PL'): Promise<string> {
+export async function getNextVoucherNumber(
+  branchCode: string = 'PL',
+  voucherType: VoucherEntryType = 'DR',
+  expenseDate?: Date | string
+): Promise<string> {
   const bCode = (branchCode || 'PL').trim().toUpperCase();
-  await ensureVoucherCounterInitialized(bCode);
+  const vType: VoucherEntryType = voucherType === 'CR' ? 'CR' : 'DR';
+  const { fyKey, fyStart, fyEnd } = getFinancialYearBounds(expenseDate);
 
-  const counterId = `voucher_${bCode}`;
+  await ensureVoucherCounterInitialized(bCode, vType, fyKey, fyStart, fyEnd);
 
-  // Atomically increment counter in MongoDB
+  const counterId = `voucher_${bCode}_${vType}_FY_${fyKey}`;
+
   const counter = await Counter.findByIdAndUpdate(
     counterId,
     { $inc: { seq: 1 } },
@@ -56,17 +96,22 @@ export async function getNextVoucherNumber(branchCode: string = 'PL'): Promise<s
   );
 
   let seq = counter.seq;
-  let candidate = `ATH-${bCode}-VCH-${String(seq).padStart(4, '0')}`;
+  let candidate = `ATH-${bCode}-VCH-${vType}-${String(seq).padStart(4, '0')}`;
 
-  // Defensive loop in case of legacy manual insertions
-  while (await Expense.exists({ voucherNumber: candidate })) {
+  // Guard uniqueness within this same Financial Year
+  while (
+    await Expense.exists({
+      voucherNumber: candidate,
+      expenseDate: { $gte: fyStart, $lte: fyEnd }
+    })
+  ) {
     const next = await Counter.findByIdAndUpdate(
       counterId,
       { $inc: { seq: 1 } },
       { new: true }
     );
     seq = next.seq;
-    candidate = `ATH-${bCode}-VCH-${String(seq).padStart(4, '0')}`;
+    candidate = `ATH-${bCode}-VCH-${vType}-${String(seq).padStart(4, '0')}`;
   }
 
   return candidate;

@@ -1,4 +1,37 @@
 import { LoanTier } from '../models/LoanTier';
+import { LOAN_PRODUCT_PRESETS } from '../constants/loanProducts';
+
+let defaultTiersSeeded = false;
+
+export async function ensureDefaultTiers(): Promise<void> {
+  if (defaultTiersSeeded) return;
+  const oldCodes = ['MONTHLY_10K_5M', 'MONTHLY_20K_10M', 'MONTHLY_25K_10M', 'MONTHLY_30K_10M', 'MONTHLY_50K_10M'];
+  await LoanTier.deleteMany({ code: { $in: oldCodes } });
+
+  for (let idx = 0; idx < LOAN_PRODUCT_PRESETS.length; idx++) {
+    const p = LOAN_PRODUCT_PRESETS[idx];
+    const exists = await LoanTier.findOne({ code: p.code });
+    if (!exists) {
+      await LoanTier.create({
+        code: p.code,
+        name: p.name,
+        category: p.category,
+        frequency: p.frequency,
+        principal: p.principal,
+        interestAmount: p.interestAmount,
+        docCharges: p.docCharges,
+        savingsAmount: p.savingsAmount,
+        totalPayable: p.totalPayable,
+        tenureWeeks: p.tenureWeeks,
+        slabs: p.slabs,
+        schedule: p.schedule,
+        isActive: true,
+        sortOrder: idx + 1
+      });
+    }
+  }
+  defaultTiersSeeded = true;
+}
 
 export interface ScheduleItem {
   installmentNumber: number;
@@ -100,10 +133,19 @@ export function calculateInstallmentDueDate(
   monthlyWeekOrdinal: number = 2,
   monthlyWeekday: string = 'FRIDAY'
 ): Date {
-  if (frequency === 'WEEKLY') {
+  const effectiveFreq = collectionDay === 'MONTHLY' ? 'MONTHLY' : (frequency || 'WEEKLY');
+
+  if (effectiveFreq === 'WEEKLY') {
     const firstDueDate = getNextWeekdayDate(loanDate, collectionDay || 'MONDAY');
     const d = new Date(firstDueDate);
     d.setUTCDate(firstDueDate.getUTCDate() + (installmentIndex * 7));
+    return d;
+  }
+
+  if (effectiveFreq === 'DAILY') {
+    const d = new Date(loanDate);
+    d.setUTCHours(12, 0, 0, 0);
+    d.setUTCDate(d.getUTCDate() + installmentIndex + 1);
     return d;
   }
 
@@ -135,13 +177,16 @@ export async function calculateLoanSchedule(input: LoanCalculationInput): Promis
   // Always load active tiers from MongoDB LoanTier collection (skip preset matching for explicit CUSTOM loans)
   let matchingPreset: any = undefined;
   if (!isExplicitCustom) {
+    await ensureDefaultTiers();
     const dbTiers = await LoanTier.find({ isActive: true }).sort({ sortOrder: 1, principal: 1 }).lean();
     matchingPreset = dbTiers.find(p =>
       (input.productType && (
         p.code === input.productType ||
         (input.productType === 'TIER_A_20K' && p.code === 'TIER_20K_32W') ||
         (input.productType === 'TIER_B_25K' && p.code === 'TIER_25K_42W') ||
-        (input.productType === 'TIER_C_30K' && p.code === 'TIER_30K_52W')
+        (input.productType === 'TIER_C_30K' && (
+          input.tenureWeeks === 40 ? p.code === 'TIER_30K_40W_BIZ' : p.code === 'TIER_30K_52W'
+        ))
       )) ||
       (p.principal === principal && (input.tenureWeeks ? p.tenureWeeks === input.tenureWeeks : true))
     );
@@ -199,7 +244,7 @@ export async function calculateLoanSchedule(input: LoanCalculationInput): Promis
   // Custom calculation for non-standard loans
   const interestRate = input.interestRate ?? 20.0;
   const interestAmount = Math.round((principal * interestRate) / 100);
-  const tenureWeeks = input.tenureWeeks ?? 30;
+  const tenureWeeks = Math.max(1, Number(input.tenureWeeks ?? 30) || 30);
   const docCharges = input.docCharges ?? 0;
   const savingsAmount = input.savingsAmount ?? 0;
   const totalPayable = principal + interestAmount + savingsAmount;
@@ -217,10 +262,12 @@ export async function calculateLoanSchedule(input: LoanCalculationInput): Promis
   }
 
   const schedule: ScheduleItem[] = [];
-  const firstDueDate = getNextWeekdayDate(startDate, collectionDay);
+  const principalRatio = totalPayable > 0 ? principal / totalPayable : 0;
+  const interestRatio = totalPayable > 0 ? interestAmount / totalPayable : 0;
 
-  const principalRatio = principal / totalPayable;
-  const interestRatio = interestAmount / totalPayable;
+  let remP = principal;
+  let remI = interestAmount;
+  let remS = savingsAmount;
 
   for (let i = 0; i < weeklyInstallments.length; i++) {
     const currentDueDate = calculateInstallmentDueDate(
@@ -235,9 +282,37 @@ export async function calculateLoanSchedule(input: LoanCalculationInput): Promis
     );
 
     const expAmt = weeklyInstallments[i];
-    const allocP = Math.round(expAmt * principalRatio);
-    const allocI = Math.round(expAmt * interestRatio);
-    const allocS = expAmt - allocP - allocI;
+    let allocP = 0;
+    let allocI = 0;
+    let allocS = 0;
+
+    if (i === weeklyInstallments.length - 1) {
+      allocP = remP;
+      allocI = remI;
+      allocS = remS;
+    } else {
+      allocP = Math.max(0, Math.min(remP, Math.round(expAmt * principalRatio)));
+      allocI = Math.max(0, Math.min(remI, Math.round(expAmt * interestRatio)));
+      if (allocP + allocI > expAmt) {
+        const excess = allocP + allocI - expAmt;
+        const cutI = Math.min(allocI, excess);
+        allocI -= cutI;
+        allocP -= (excess - cutI);
+      }
+      allocS = expAmt - allocP - allocI;
+      if (allocS > remS) {
+        const extra = allocS - remS;
+        allocS = remS;
+        const addP = Math.min(extra, remP - allocP);
+        allocP += addP;
+        const remExtra = extra - addP;
+        allocI += Math.min(remExtra, remI - allocI);
+      }
+    }
+
+    remP -= allocP;
+    remI -= allocI;
+    remS -= allocS;
 
     schedule.push({
       installmentNumber: i + 1,

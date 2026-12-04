@@ -5,34 +5,35 @@ import { Payment } from '../models/Payment';
 import { Expense } from '../models/Expense';
 import { Group } from '../models/Group';
 import { Branch } from '../models/Branch';
-import { withTenant } from '../config/tenantContext';
+import { getMadathukulamConnection, isMadathukulamBranch, withTenant } from '../config/tenantContext';
 import { authenticate } from '../middleware/auth';
-import { enforceBranchScope, requirePageAccess, requireRole } from '../middleware/roles';
+import { enforceBranchScope, requirePagePermission } from '../middleware/roles';
 import { getPendingOverdueRegister } from '../services/pendingService';
+import { getCachedActiveBranches, resolveScopedBranchId } from '../utils/branchScope';
+import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
+import { getFullDailyLedger, isTakeToCoverEntry } from './cashbookRoutes';
+import { DISBURSED_LOAN_STATUSES, isActivePortfolioStatus, isOverdueLoanStatus } from '../utils/loanStatus';
 
 const router = Router();
 
 router.use(authenticate);
 router.use(enforceBranchScope);
-router.use(requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'));
-router.use(requirePageAccess('reports'));
-
-const DISBURSED_LOAN_STATUSES = ['ACTIVE', 'OVERDUE', 'CLOSED', 'SETTLED', 'BAD_DEBT'];
+router.use(requirePagePermission('reports', 'VIEW'));
 
 const resolveBranchId = (req: Request, branchIdQuery?: any) => {
-  if (req.user?.role !== 'MAIN_ADMIN' && req.user?.role !== 'BRANCH_ADMIN') {
-    return req.user?.branchId;
-  }
-  if (
-    branchIdQuery &&
-    branchIdQuery !== 'undefined' &&
-    branchIdQuery !== 'null' &&
-    branchIdQuery !== '' &&
-    branchIdQuery !== 'ALL'
-  ) {
-    return branchIdQuery;
-  }
-  return undefined;
+  return resolveScopedBranchId(req, branchIdQuery, 'reports');
+};
+
+const getAllowedReportBranchIds = async (req: Request): Promise<string[]> => {
+  const allBranches = await getCachedActiveBranches();
+  const hasMd = Boolean(getMadathukulamConnection());
+  return allBranches
+    .filter((b: any) => {
+      const bId = String(b._id);
+      if (isMadathukulamBranch(bId) && !hasMd) return false;
+      return req.user?.role === 'MAIN_ADMIN' || hasMinPermission(getUserPagePermission(req.user, 'reports', bId), 'VIEW');
+    })
+    .map((b: any) => String(b._id));
 };
 
 // ==========================================
@@ -41,8 +42,11 @@ const resolveBranchId = (req: Request, branchIdQuery?: any) => {
 router.get('/daily', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
-    const { startDate, endDate, date } = req.query as { startDate?: string; endDate?: string; date?: string };
-    const result = await ReportService.compileDailyData({ branchId, startDate, endDate, date });
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
+    const { startDate, endDate, date, staffId, status } = req.query as {
+      startDate?: string; endDate?: string; date?: string; staffId?: string; status?: string;
+    };
+    const result = await ReportService.compileDailyData({ branchId, allowedBranchIds, startDate, endDate, date, staffId, status });
     res.json({ success: true, ...result });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -52,11 +56,15 @@ router.get('/daily', async (req: Request, res: Response) => {
 router.get('/daily/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const buffer = await ReportService.generateDailyReport({
       branchId,
+      allowedBranchIds,
       date: req.query.date as string,
       startDate: req.query.startDate as string,
-      endDate: req.query.endDate as string
+      endDate: req.query.endDate as string,
+      staffId: req.query.staffId as string,
+      status: req.query.status as string
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     const filename = req.query.startDate && req.query.endDate
@@ -75,7 +83,13 @@ router.get('/daily/export', async (req: Request, res: Response) => {
 router.get('/weekly', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
-    const data = await ReportService.compileWeeklyData({ branchId });
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
+    const data = await ReportService.compileWeeklyData({
+      branchId,
+      allowedBranchIds,
+      staffId: req.query.staffId as string,
+      status: req.query.status as string
+    });
     res.json({ success: true, ...data });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -85,7 +99,13 @@ router.get('/weekly', async (req: Request, res: Response) => {
 router.get('/weekly/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
-    const buffer = await ReportService.generateWeeklyReport({ branchId });
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
+    const buffer = await ReportService.generateWeeklyReport({
+      branchId,
+      allowedBranchIds,
+      staffId: req.query.staffId as string,
+      status: req.query.status as string
+    });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename=weekly_report_${Date.now()}.xlsx`);
     res.send(buffer);
@@ -100,9 +120,17 @@ router.get('/weekly/export', async (req: Request, res: Response) => {
 router.get('/monthly', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const year = parseInt(req.query.year as string, 10) || undefined;
     const month = parseInt(req.query.month as string, 10) || undefined;
-    const data = await ReportService.compileMonthlyData({ branchId, year, month });
+    const data = await ReportService.compileMonthlyData({
+      branchId,
+      allowedBranchIds,
+      year,
+      month,
+      staffId: req.query.staffId as string,
+      status: req.query.status as string
+    });
     res.json({ success: true, ...data });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -112,11 +140,19 @@ router.get('/monthly', async (req: Request, res: Response) => {
 router.get('/monthly/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
     const year = parseInt(req.query.year as string) || istNow.getUTCFullYear();
     const month = parseInt(req.query.month as string) || (istNow.getUTCMonth() + 1);
 
-    const buffer = await ReportService.generateMonthlyReport({ branchId, year, month });
+    const buffer = await ReportService.generateMonthlyReport({
+      branchId,
+      allowedBranchIds,
+      year,
+      month,
+      staffId: req.query.staffId as string,
+      status: req.query.status as string
+    });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename=monthly_report_${year}_${month}_${Date.now()}.xlsx`);
     res.send(buffer);
@@ -136,27 +172,34 @@ router.get('/pending-emi', async (req: Request, res: Response) => {
     const search = req.query.search as string;
     const startDate = req.query.startDate as string;
     const endDate = req.query.endDate as string;
+    const staffId = req.query.staffId as string;
+    const status = req.query.status as string;
 
     const filterOpts = {
       branchId,
       weekday: collectionDay !== 'ALL' ? collectionDay : undefined,
       search,
+      staffId: staffId && staffId !== 'ALL' ? staffId : undefined,
+      status: status && status !== 'ALL' ? status : undefined,
       startDate,
       endDate
     };
     const result = branchId
       ? await withTenant(String(branchId), () => getPendingOverdueRegister(filterOpts))
       : await (async () => {
-          const [plRes, mdRes] = await Promise.all([
-            withTenant('PL', () => getPendingOverdueRegister({ ...filterOpts, branchId: undefined })),
-            withTenant('MD', () => getPendingOverdueRegister({ ...filterOpts, branchId: undefined }))
-          ]);
+          const allowedBranchIds = await getAllowedReportBranchIds(req);
+          if (allowedBranchIds.length === 0) {
+            return { followUps: [], summary: { totalActualPending: 0, totalBalancePending: 0, totalSavings: 0 } };
+          }
+          const branchResults = await Promise.all(
+            allowedBranchIds.map(bId => withTenant(bId, () => getPendingOverdueRegister({ ...filterOpts, branchId: bId })))
+          );
           return {
-            followUps: [...plRes.followUps, ...mdRes.followUps],
+            followUps: branchResults.flatMap(r => r.followUps),
             summary: {
-              totalActualPending: (plRes.summary.totalActualPending || 0) + (mdRes.summary.totalActualPending || 0),
-              totalBalancePending: (plRes.summary.totalBalancePending || 0) + (mdRes.summary.totalBalancePending || 0),
-              totalSavings: (plRes.summary.totalSavings || 0) + (mdRes.summary.totalSavings || 0)
+              totalActualPending: branchResults.reduce((s, r) => s + (r.summary.totalActualPending || 0), 0),
+              totalBalancePending: branchResults.reduce((s, r) => s + (r.summary.totalBalancePending || 0), 0),
+              totalSavings: branchResults.reduce((s, r) => s + (r.summary.totalSavings || 0), 0)
             }
           };
         })();
@@ -167,6 +210,7 @@ router.get('/pending-emi', async (req: Request, res: Response) => {
       customerName: f.customerName,
       groupName: f.groupName,
       collectionDay: f.collectionDay,
+      repaymentFrequency: f.repaymentFrequency || (f.collectionDay === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY'),
       phone: f.customerPhone,
       nomineePhone: f.nomineePhone || '-',
       overdueWeeks: f.overdueWeeks,
@@ -200,9 +244,13 @@ router.get('/pending-emi', async (req: Request, res: Response) => {
 router.get('/pending-emi/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const buffer = await ReportService.generatePendingEmiReport({
       branchId,
+      allowedBranchIds,
       collectionDay: req.query.collectionDay as string,
+      staffId: req.query.staffId as string,
+      status: req.query.status as string,
       startDate: req.query.startDate as string,
       endDate: req.query.endDate as string
     });
@@ -223,13 +271,19 @@ router.get('/pending-emi/export', async (req: Request, res: Response) => {
 router.get('/profit-loss', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const startDate = req.query.startDate as string;
     const endDate = req.query.endDate as string;
+    const staffId = req.query.staffId as string;
+    const status = req.query.status as string;
 
     const data = await ReportService.compileProfitLossData({
       branchId,
+      allowedBranchIds,
       startDate,
       endDate,
+      staffId,
+      status,
       forceRefresh: req.headers['x-force-refresh'] === '1'
     });
 
@@ -257,10 +311,14 @@ router.get('/profit-loss', async (req: Request, res: Response) => {
 router.get('/profit-loss/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const buffer = await ReportService.generateProfitLossReport({
       branchId,
+      allowedBranchIds,
       startDate: req.query.startDate as string,
-      endDate: req.query.endDate as string
+      endDate: req.query.endDate as string,
+      staffId: req.query.staffId as string,
+      status: req.query.status as string
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     const filename = req.query.startDate && req.query.endDate
@@ -276,10 +334,13 @@ router.get('/profit-loss/export', async (req: Request, res: Response) => {
 router.get('/expenses/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const buffer = await ReportService.generateExpensesReport({
       branchId,
+      allowedBranchIds,
       startDate: req.query.startDate as string,
-      endDate: req.query.endDate as string
+      endDate: req.query.endDate as string,
+      staffId: req.query.staffId as string
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     const filename = req.query.startDate && req.query.endDate
@@ -297,27 +358,35 @@ router.get('/expenses/export', async (req: Request, res: Response) => {
 // ==========================================
 router.get('/branch-wise', async (req: Request, res: Response) => {
   try {
-    const branchFilter: any = { active: true };
-    if (req.user?.role !== 'MAIN_ADMIN' && req.user?.role !== 'BRANCH_ADMIN' && req.user?.branchId) {
-      branchFilter._id = req.user.branchId;
-    }
-    const branches = await Branch.find(branchFilter).sort({ name: 1 });
+    const allBranches = await withTenant('PL', () => Branch.find({ active: true }).sort({ name: 1 }).lean());
+    const hasMd = Boolean(getMadathukulamConnection());
+    const branches = allBranches.filter((b: any) => {
+      const bId = String(b._id);
+      if (isMadathukulamBranch(bId) && !hasMd) return false;
+      return req.user?.role === 'MAIN_ADMIN' || hasMinPermission(getUserPagePermission(req.user, 'reports', bId), 'VIEW');
+    });
     const branchStats: any[] = [];
+    const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
 
     for (const b of branches) {
       await withTenant(String(b._id), async () => {
-        const loans = await Loan.find({ branchId: b._id, status: { $in: DISBURSED_LOAN_STATUSES } });
-        const payments = await Payment.find({ branchId: b._id, isReversed: false });
-        const expenses = await Expense.find({ branchId: b._id, status: 'APPROVED' });
-        const groups = await Group.find({ branchId: b._id });
+        const [loans, payments, rawExpenses, groups, ledger] = await Promise.all([
+          Loan.find({ branchId: b._id, status: { $in: [...DISBURSED_LOAN_STATUSES] } }),
+          Payment.find({ branchId: b._id, isReversed: false }),
+          Expense.find({ branchId: b._id, status: 'APPROVED' }),
+          Group.find({ branchId: b._id }),
+          getFullDailyLedger(b._id, todayDateKey, true, b.code).catch(() => null)
+        ]);
+        const expenses = rawExpenses.filter((e: any) => !isTakeToCoverEntry(e));
 
-        const activeLoans = loans.filter(l => l.status === 'ACTIVE' || l.status === 'OVERDUE');
+        const activeLoans = loans.filter(l => isActivePortfolioStatus(l.status));
         const disbursed = loans.reduce((sum, l) => sum + (l.principal || 0), 0);
         const collected = payments.reduce((sum, p) => sum + (p.amount || 0), 0);
         const outstanding = activeLoans.reduce((sum, l) => sum + (l.outstandingTotal || 0), 0);
-        const overdueLoans = activeLoans.filter(l => l.status === 'OVERDUE');
+        const overdueLoans = activeLoans.filter(l => isOverdueLoanStatus(l.status));
         const overdueAmt = overdueLoans.reduce((sum, l) => sum + (l.outstandingTotal || 0), 0);
         const totalExp = expenses.reduce((sum, e) => sum + (e.amount || 0), 0);
+        const liveCashBalance = ledger ? (ledger.closingBalance || 0) : (b.cashBalance || 0);
 
         branchStats.push({
           branchId: b._id,
@@ -325,7 +394,7 @@ router.get('/branch-wise', async (req: Request, res: Response) => {
           name: b.name,
           address: b.address,
           phone: b.phone,
-          cashBalance: b.cashBalance || 0,
+          cashBalance: liveCashBalance,
           bankBalance: b.bankBalance || 0,
           groupsCount: groups.length,
           borrowersCount: activeLoans.length,
@@ -363,9 +432,10 @@ router.get('/branch-wise', async (req: Request, res: Response) => {
   }
 });
 
-router.get('/branch-wise/export', async (_req: Request, res: Response) => {
+router.get('/branch-wise/export', async (req: Request, res: Response) => {
   try {
-    const buffer = await ReportService.generateBranchWiseReport();
+    const allowedBranchIds = await getAllowedReportBranchIds(req);
+    const buffer = await ReportService.generateBranchWiseReport(allowedBranchIds);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename=branch_wise_report_${Date.now()}.xlsx`);
     res.send(buffer);
@@ -378,8 +448,10 @@ router.get('/branch-wise/export', async (_req: Request, res: Response) => {
 router.get('/collections/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const buffer = await ReportService.generateCollectionReport({
       branchId,
+      allowedBranchIds,
       startDate: req.query.startDate as string,
       endDate: req.query.endDate as string,
       collectionDay: req.query.collectionDay as string
@@ -395,7 +467,8 @@ router.get('/collections/export', async (req: Request, res: Response) => {
 router.get('/portfolio/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
-    const buffer = await ReportService.generateLoanPortfolioReport({ branchId });
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
+    const buffer = await ReportService.generateLoanPortfolioReport({ branchId, allowedBranchIds });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename=loan_portfolio_${Date.now()}.xlsx`);
     res.send(buffer);
@@ -407,8 +480,10 @@ router.get('/portfolio/export', async (req: Request, res: Response) => {
 router.get('/pending/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const buffer = await ReportService.generatePendingReport({
       branchId,
+      allowedBranchIds,
       collectionDay: req.query.collectionDay as string
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -422,8 +497,10 @@ router.get('/pending/export', async (req: Request, res: Response) => {
 router.get('/cashbook/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const buffer = await ReportService.generateCashbookReport({
       branchId,
+      allowedBranchIds,
       startDate: req.query.startDate as string,
       endDate: req.query.endDate as string
     });

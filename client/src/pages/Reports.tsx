@@ -43,6 +43,8 @@ import {
 } from '../components/ReportDetailTables';
 import { SortableTh } from '../components/SortableTh';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
+import { isMonthlyLoan } from '../utils/scheduleLabel';
+import { ShowFilterBar } from '../components/ShowFilterBar';
 
 type ReportTab = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'PENDING_EMI' | 'PROFIT_LOSS';
 
@@ -160,6 +162,13 @@ export const Reports: React.FC = () => {
 
   // Filters
   const [selectedDate, setSelectedDate] = useState<string>(urlDate || getLocalDateString());
+  const [reportStaffFilter, setReportStaffFilter] = useState<string>('ALL');
+
+  const { data: staffUsersData } = useQuery({
+    queryKey: ['staffUsersList', selectedBranchId],
+    queryFn: () => api.getUsers({ role: 'COLLECTION_STAFF', branchId: selectedBranchId }),
+    staleTime: 5 * 60 * 1000
+  });
 
   useEffect(() => {
     if (urlDate) {
@@ -247,7 +256,12 @@ export const Reports: React.FC = () => {
       if (token) searchParams.append('token', token);
       if (selectedBranchId) searchParams.append('branchId', selectedBranchId);
 
-      for (const [k, v] of Object.entries(params)) {
+      const staffParam = reportStaffFilter !== 'ALL' ? reportStaffFilter : undefined;
+      const mergedParams: Record<string, any> = {
+        ...(staffParam ? { staffId: staffParam } : {}),
+        ...params
+      };
+      for (const [k, v] of Object.entries(mergedParams)) {
         if (v !== undefined && v !== null && v !== '') {
           searchParams.append(k, String(v));
         }
@@ -285,48 +299,52 @@ export const Reports: React.FC = () => {
     }
   };
 
+  const staffParam = reportStaffFilter !== 'ALL' ? reportStaffFilter : undefined;
+
   // Queries for each report type
   const { data: dailyData, isLoading: isDailyLoading } = useQuery({
-    queryKey: ['reportDaily', selectedBranchId, isDateRangeMode ? `${startDate}_${endDate}` : selectedDate],
+    queryKey: ['reportDaily', selectedBranchId, isDateRangeMode ? `${startDate}_${endDate}` : selectedDate, reportStaffFilter],
     queryFn: () => isDateRangeMode
-      ? api.getDailyReport({ branchId: selectedBranchId, startDate, endDate })
-      : api.getDailyReport({ branchId: selectedBranchId, date: selectedDate }),
+      ? api.getDailyReport({ branchId: selectedBranchId, startDate, endDate, staffId: staffParam })
+      : api.getDailyReport({ branchId: selectedBranchId, date: selectedDate, staffId: staffParam }),
     enabled: activeTab === 'DAILY',
     staleTime: 60 * 1000
   });
 
   const { data: weeklyData, isLoading: isWeeklyLoading } = useQuery({
-    queryKey: ['reportWeekly', selectedBranchId],
-    queryFn: () => api.getWeeklyReport({ branchId: selectedBranchId }),
+    queryKey: ['reportWeekly', selectedBranchId, reportStaffFilter],
+    queryFn: () => api.getWeeklyReport({ branchId: selectedBranchId, staffId: staffParam }),
     enabled: activeTab === 'WEEKLY',
     staleTime: 60 * 1000
   });
 
   const { data: monthlyData, isLoading: isMonthlyLoading } = useQuery({
-    queryKey: ['reportMonthly', selectedBranchId, selectedYear, selectedMonth],
-    queryFn: () => api.getMonthlyReport({ branchId: selectedBranchId, year: selectedYear, month: selectedMonth }),
+    queryKey: ['reportMonthly', selectedBranchId, selectedYear, selectedMonth, reportStaffFilter],
+    queryFn: () => api.getMonthlyReport({ branchId: selectedBranchId, year: selectedYear, month: selectedMonth, staffId: staffParam }),
     enabled: activeTab === 'MONTHLY',
     staleTime: 60 * 1000
   });
 
   const { data: pendingData, isLoading: isPendingLoading } = useQuery({
-    queryKey: ['reportPendingEmi', selectedBranchId, pendingDayFilter, pendingIsRangeMode ? `${pendingStartDate}_${pendingEndDate}` : 'all'],
+    queryKey: ['reportPendingEmi', selectedBranchId, pendingDayFilter, pendingIsRangeMode ? `${pendingStartDate}_${pendingEndDate}` : 'all', reportStaffFilter],
     queryFn: () => api.getPendingEmiReport({
       branchId: selectedBranchId,
       collectionDay: pendingDayFilter !== 'ALL' ? pendingDayFilter : undefined,
       startDate: pendingIsRangeMode ? pendingStartDate : undefined,
-      endDate: pendingIsRangeMode ? pendingEndDate : undefined
+      endDate: pendingIsRangeMode ? pendingEndDate : undefined,
+      staffId: staffParam
     }),
     enabled: activeTab === 'PENDING_EMI',
     staleTime: 60 * 1000
   });
 
   const { data: plData, isLoading: isPlLoading } = useQuery({
-    queryKey: ['reportProfitLoss', selectedBranchId, plScopeMode, plIsRangeMode ? `${plStartDate}_${plEndDate}` : 'all_time'],
+    queryKey: ['reportProfitLoss', selectedBranchId, plScopeMode, plIsRangeMode ? `${plStartDate}_${plEndDate}` : 'all_time', reportStaffFilter],
     queryFn: () => api.getProfitLossReport({
       branchId: selectedBranchId,
       startDate: plIsRangeMode ? plStartDate : undefined,
-      endDate: plIsRangeMode ? plEndDate : undefined
+      endDate: plIsRangeMode ? plEndDate : undefined,
+      staffId: staffParam
     }),
     enabled: plQueryReady,
     staleTime: 60 * 1000
@@ -434,9 +452,15 @@ export const Reports: React.FC = () => {
       {/* ======================================================== */}
       {activeTab === 'DAILY' && (
         <div className="space-y-6">
-          {/* Controls Bar: Single Date vs Date Range (Date-to-Date) */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
+          {/* Controls Bar: Show Filters + Single Date vs Date Range + Export */}
+          <div className="flex flex-wrap items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
             <div className="flex flex-wrap items-center gap-3">
+              <ShowFilterBar
+                staffList={staffUsersData?.users || []}
+                staffValue={reportStaffFilter}
+                onStaffChange={(val) => { setReportStaffFilter(val); setPnlPage(1); }}
+              />
+
               {/* Range Toggle */}
               <div className="flex items-center bg-[#ece3d4] p-1 rounded-xl border border-[#ded3be]">
                 <button
@@ -670,15 +694,22 @@ export const Reports: React.FC = () => {
       {/* ======================================================== */}
       {activeTab === 'WEEKLY' && (
         <div className="space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
-            <div>
-              <h3 className="text-sm font-black text-stone-900">Weekly Route Performance & Collections</h3>
-              <p className="text-xs text-stone-500">
-                Field Route collection register analysis (Monday to Sunday
-                {weeklyData?.weekStartDate && weeklyData?.weekEndDate
-                  ? ` • ${new Date(`${weeklyData.weekStartDate}T12:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' })} – ${new Date(`${weeklyData.weekEndDate}T12:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })}`
-                  : ''})
-              </p>
+          <div className="flex flex-wrap items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
+            <div className="flex flex-wrap items-center gap-3">
+              <div>
+                <h3 className="text-sm font-black text-stone-900">Weekly Route Performance &amp; Collections</h3>
+                <p className="text-xs text-stone-500">
+                  Field Route collection register analysis (Monday to Sunday
+                  {weeklyData?.weekStartDate && weeklyData?.weekEndDate
+                    ? ` • ${new Date(`${weeklyData.weekStartDate}T12:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' })} – ${new Date(`${weeklyData.weekEndDate}T12:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })}`
+                    : ''})
+                </p>
+              </div>
+              <ShowFilterBar
+                staffList={staffUsersData?.users || []}
+                staffValue={reportStaffFilter}
+                onStaffChange={(val) => { setReportStaffFilter(val); setPnlPage(1); }}
+              />
             </div>
 
             <button
@@ -961,8 +992,13 @@ export const Reports: React.FC = () => {
       {/* ======================================================== */}
       {activeTab === 'MONTHLY' && (
         <div className="space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
-            <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
+            <div className="flex flex-wrap items-center gap-3">
+              <ShowFilterBar
+                staffList={staffUsersData?.users || []}
+                staffValue={reportStaffFilter}
+                onStaffChange={(val) => { setReportStaffFilter(val); setPnlPage(1); }}
+              />
               <span className="text-xs font-bold text-stone-700">Select Month &amp; Year:</span>
               <select
                 value={selectedMonth}
@@ -1232,8 +1268,13 @@ export const Reports: React.FC = () => {
       {/* ======================================================== */}
       {activeTab === 'PENDING_EMI' && (
         <div className="space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
+          <div className="flex flex-wrap items-center justify-between gap-3 glass-card p-3.5 rounded-2xl">
             <div className="flex flex-wrap items-center gap-3">
+              <ShowFilterBar
+                staffList={staffUsersData?.users || []}
+                staffValue={reportStaffFilter}
+                onStaffChange={(val) => { setReportStaffFilter(val); setPnlPage(1); }}
+              />
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-xs font-bold text-stone-700">Route Day:</span>
                 {['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'].map((d) => (
@@ -1352,7 +1393,7 @@ export const Reports: React.FC = () => {
                     <SortableTh label="Borrower & Phone" sortKey="customerName" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
                     <SortableTh label="Nominee Phone" sortKey="nomineePhone" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
                     <SortableTh label="Group & Day" sortKey="groupName" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
-                    <SortableTh label="Overdue Weeks" sortKey="overdueWeeks" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} defaultDir="desc" />
+                    <SortableTh label="Overdue Period" sortKey="overdueWeeks" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} defaultDir="desc" />
                     <SortableTh label="Pending Amount (₹)" sortKey="actualPending" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} defaultDir="desc" />
                     <SortableTh label="Assigned Staff" sortKey="collector" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
                     <SortableTh label="Staff Remarks" sortKey="remarks" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
@@ -1400,7 +1441,7 @@ export const Reports: React.FC = () => {
                         </td>
                         <td className="px-4 py-3">
                           <span className="px-2 py-0.5 rounded text-[10px] font-black bg-rose-100 text-rose-900 border border-rose-300">
-                            {p.overdueWeeks}
+                            {p.overdueWeeks} {isMonthlyLoan(p) ? 'M' : 'W'}
                           </span>
                         </td>
                         <td className="px-4 py-3 font-black text-rose-800 text-sm">
@@ -1626,6 +1667,13 @@ export const Reports: React.FC = () => {
                       : ''}
                   </p>
                 </div>
+
+                {/* Show Filters */}
+                <ShowFilterBar
+                  staffList={staffUsersData?.users || []}
+                  staffValue={reportStaffFilter}
+                  onStaffChange={(val) => { setReportStaffFilter(val); setPnlPage(1); }}
+                />
 
                 {/* Range Toggle */}
                 <div className="flex items-center bg-[#ece3d4] dark:bg-[#18120e] p-1 rounded-xl border border-[#ded3be] dark:border-[#442a1b]">

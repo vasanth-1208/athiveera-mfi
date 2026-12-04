@@ -1,14 +1,89 @@
 import { Request, Response, NextFunction } from 'express';
-import { UserRole } from '../models/User';
+import { PermissionLevel, UserRole } from '../models/User';
+import { updateTenantContext } from '../config/tenantContext';
+import {
+  canUserAccessBranch,
+  extractBranchIdString,
+  getUserPagePermission,
+  hasMinPermission,
+  hasOtherBranchAccess
+} from '../utils/permissions';
 
-export function extractBranchIdString(branchRef: any): string {
-  if (!branchRef) return '';
-  if (typeof branchRef === 'object' && ('_id' in branchRef || 'id' in branchRef)) {
-    return String(branchRef._id || branchRef.id || '').trim();
+export { extractBranchIdString };
+
+function buildPermissionDeniedMessage(pageKey: string, actual: PermissionLevel, required: PermissionLevel): string {
+  if (actual === 'NONE') {
+    return `Forbidden: You do not have access to '${pageKey}' in this branch`;
   }
-  return String(branchRef).trim();
+  if (actual === 'VIEW') {
+    return `Forbidden: '${pageKey}' is Read-Only (VIEW) in this branch — editing and deleting are disabled`;
+  }
+  if (actual === 'EDIT' && required === 'DELETE') {
+    return `Forbidden: Creating or deleting in '${pageKey}' requires FULL / DELETE permission (you have EDIT-only access)`;
+  }
+  return `Forbidden: Insufficient permission (${actual}) for '${pageKey}' (requires ${required})`;
 }
 
+/**
+ * Extracts explicit branch selector from headers, route params, query, or body (preserving 'ALL').
+ */
+export function getRequestTargetBranchId(req: Request): string {
+  const candidates = [
+    req.params?.branchId,
+    req.query?.branchId,
+    req.body?.branchId,
+    req.headers['x-branch-id'],
+    req.headers['x-branch-code']
+  ];
+  for (const c of candidates) {
+    if (!c) continue;
+    if (String(c).trim() === 'ALL') return 'ALL';
+    const id = extractBranchIdString(c);
+    if (id) return id;
+  }
+  return '';
+}
+
+/**
+ * Verifies the user holds at least `minLevel` on `pageKey` for a specific document's branch.
+ */
+export function assertBranchActionPermission(
+  req: Request,
+  res: Response,
+  pageKey: string,
+  minLevel: PermissionLevel,
+  docBranchRef: any
+): boolean {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: 'Unauthenticated' });
+    return false;
+  }
+  if (req.user.role === 'MAIN_ADMIN') return true;
+
+  const targetBranchId =
+    extractBranchIdString(docBranchRef) ||
+    (getRequestTargetBranchId(req) !== 'ALL' ? getRequestTargetBranchId(req) : '') ||
+    extractBranchIdString(req.user.branchId);
+
+  if (!targetBranchId) {
+    res.status(403).json({ success: false, message: 'Forbidden: Target branch context could not be resolved' });
+    return false;
+  }
+
+  const level = getUserPagePermission(req.user, pageKey, targetBranchId);
+  if (!hasMinPermission(level, minLevel)) {
+    res.status(403).json({
+      success: false,
+      message: buildPermissionDeniedMessage(pageKey, level, minLevel)
+    });
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Legacy helper preserved for compatibility. Respects per-branch permissions if branch access is granted.
+ */
 export function assertOwnBranch(req: Request, res: Response, docBranchRef: any): boolean {
   if (!req.user) {
     res.status(401).json({ success: false, message: 'Unauthenticated' });
@@ -18,14 +93,21 @@ export function assertOwnBranch(req: Request, res: Response, docBranchRef: any):
 
   const userBranch = extractBranchIdString(req.user.branchId);
   const docBranch = extractBranchIdString(docBranchRef);
-  if (!userBranch || !docBranch || docBranch !== userBranch) {
+  if (!docBranch) {
     res.status(403).json({
       success: false,
       message: 'Forbidden: You cannot modify records outside your assigned branch'
     });
     return false;
   }
-  return true;
+  if (docBranch === userBranch) return true;
+  if (canUserAccessBranch(req.user, docBranch)) return true;
+
+  res.status(403).json({
+    success: false,
+    message: 'Forbidden: You cannot modify records outside your assigned branch'
+  });
+  return false;
 }
 
 export function requireRole(...permittedRoles: UserRole[]) {
@@ -35,13 +117,11 @@ export function requireRole(...permittedRoles: UserRole[]) {
       return;
     }
 
-    // MAIN_ADMIN has unrestricted global access
     if (req.user.role === 'MAIN_ADMIN') {
       next();
       return;
     }
 
-    // BRANCH_ADMIN and BRANCH_MANAGER can never access global /branches routes
     if (req.user.role === 'BRANCH_ADMIN' || req.user.role === 'BRANCH_MANAGER') {
       const pathToCheck = (req.baseUrl + req.path).toLowerCase();
       if (pathToCheck.includes('/branches') || pathToCheck.includes('/api/branches')) {
@@ -65,110 +145,112 @@ export function requireRole(...permittedRoles: UserRole[]) {
   };
 }
 
-export function requirePageAccess(pageKey: string) {
+/**
+ * Granular per-branch, per-page permission middleware.
+ * Enforces NONE < VIEW < EDIT < DELETE on the resolved target branch.
+ */
+export function requirePagePermission(pageKey: string, minLevel: PermissionLevel = 'VIEW') {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (!req.user) {
       res.status(401).json({ success: false, message: 'Unauthenticated' });
       return;
     }
+
+    const reqTarget = getRequestTargetBranchId(req);
+    const targetBranchId = reqTarget || extractBranchIdString(req.user.branchId) || 'ALL';
+
     if (req.user.role === 'MAIN_ADMIN') {
+      const level = getUserPagePermission(req.user, pageKey, targetBranchId);
+      if (!hasMinPermission(level, minLevel)) {
+        res.status(403).json({
+          success: false,
+          message: buildPermissionDeniedMessage(pageKey, level, minLevel)
+        });
+        return;
+      }
       next();
       return;
     }
-    if ((req.user.role === 'BRANCH_ADMIN' || req.user.role === 'BRANCH_MANAGER') && (pageKey === 'branches' || pageKey === 'import')) {
-      res.status(403).json({ success: false, message: `Forbidden: Branch Admin / Manager cannot access '${pageKey}'` });
-      return;
-    }
-    const allowed = req.user.allowedPages;
-    if (Array.isArray(allowed) && allowed.length > 0 && !allowed.includes(pageKey)) {
+
+    if (reqTarget === 'ALL' && minLevel !== 'VIEW') {
       res.status(403).json({
         success: false,
-        message: `Forbidden: Your account does not have access to '${pageKey}'`
+        message: 'Forbidden: Select a specific branch before creating, editing, or deleting records'
       });
       return;
     }
+
+    const level = getUserPagePermission(req.user, pageKey, targetBranchId);
+    if (!hasMinPermission(level, minLevel)) {
+      res.status(403).json({
+        success: false,
+        message: buildPermissionDeniedMessage(pageKey, level, minLevel)
+      });
+      return;
+    }
+
     next();
   };
 }
 
+/**
+ * Alias for requirePagePermission(pageKey, 'VIEW').
+ */
+export function requirePageAccess(pageKey: string) {
+  return requirePagePermission(pageKey, 'VIEW');
+}
+
+/**
+ * Ensures the caller has branch access to whichever branch tenant their request targets.
+ * Respects per-user `branchPermissions` so admins can grant VIEW/EDIT/DELETE on other branches.
+ */
 export function enforceBranchScope(req: Request, res: Response, next: NextFunction): void {
   if (!req.user) {
     res.status(401).json({ success: false, message: 'Unauthenticated' });
     return;
   }
 
-  // MAIN_ADMIN has unrestricted branch access across all branches
   if (req.user.role === 'MAIN_ADMIN') {
     next();
     return;
   }
 
-  // BRANCH_ADMIN can READ (GET) any branch, but can only MODIFY (POST, PUT, DELETE, PATCH) their own branch;
-  // BRANCH_MANAGER and COLLECTION_STAFF are locked strictly to their assigned branch for both READ and MODIFY
-  if (req.user.role === 'BRANCH_ADMIN') {
-    if (req.method === 'GET') {
-      next();
-      return;
-    }
+  const reqBranch = getRequestTargetBranchId(req);
+  const ownBranchId = extractBranchIdString(req.user.branchId);
 
-    if (!req.user.branchId) {
-      res.status(403).json({ success: false, message: 'User is not assigned to any branch' });
-      return;
-    }
-
-    // For mutations (POST, PUT, DELETE, PATCH), verify target branch matches user.branchId
-    let requestedBranchId = req.params.branchId || req.query.branchId || req.body?.branchId || req.headers['x-branch-id'];
-    if (requestedBranchId && typeof requestedBranchId === 'object' && ('_id' in requestedBranchId || 'id' in requestedBranchId)) {
-      requestedBranchId = requestedBranchId._id || requestedBranchId.id;
-    }
-    const reqStr = String(requestedBranchId || '').trim();
-    const isInvalid = !reqStr || reqStr === '[object Object]' || reqStr === 'undefined' || reqStr === 'null' || reqStr === 'ALL';
-
-    if (!isInvalid && reqStr !== String(req.user.branchId)) {
-      res.status(403).json({ 
-        success: false, 
-        message: 'Forbidden: You have read-only access to other branches and cannot modify records outside your assigned branch' 
+  if (reqBranch === 'ALL') {
+    if (req.method !== 'GET') {
+      res.status(403).json({
+        success: false,
+        message: 'Forbidden: Consolidated All-Branches mode is read-only. Select a specific branch to save changes.'
       });
       return;
     }
-
-    // Force branchId to user's assigned branch for safety
-    if (req.body && typeof req.body === 'object') {
-      req.body.branchId = req.user.branchId;
-    }
+    // Single-branch users requesting ALL are automatically scoped down to own branch by resolveScopedBranchId
     next();
     return;
   }
 
-  // Non-admin users must have an assigned branch
-  if (!req.user.branchId) {
+  if (reqBranch) {
+    if (!canUserAccessBranch(req.user, reqBranch)) {
+      res.status(403).json({
+        success: false,
+        message: 'Forbidden: You do not have permission to access this branch'
+      });
+      return;
+    }
+    updateTenantContext(reqBranch);
+    next();
+    return;
+  }
+
+  if (!ownBranchId && !hasOtherBranchAccess(req.user)) {
     res.status(403).json({ success: false, message: 'User is not assigned to any branch' });
     return;
   }
 
-  // Check requested branchId in params, query, body, or X-Branch-Id header
-  let requestedBranchId = req.params.branchId || req.query.branchId || req.body?.branchId || req.headers['x-branch-id'];
-  if (requestedBranchId && typeof requestedBranchId === 'object' && ('_id' in requestedBranchId || 'id' in requestedBranchId)) {
-    requestedBranchId = requestedBranchId._id || requestedBranchId.id;
+  if (ownBranchId) {
+    updateTenantContext(ownBranchId);
   }
-  const reqStr = String(requestedBranchId || '').trim();
-  const isInvalid = !reqStr || reqStr === '[object Object]' || reqStr === 'undefined' || reqStr === 'null' || reqStr === 'ALL';
-
-  if (!isInvalid && reqStr !== String(req.user.branchId)) {
-    res.status(403).json({ 
-      success: false, 
-      message: 'Forbidden: You do not have permission to access another branch' 
-    });
-    return;
-  }
-
-  // Force branchId to user's assigned branch for security
-  if (req.body && typeof req.body === 'object') {
-    req.body.branchId = req.user.branchId;
-  }
-  if (req.query) {
-    req.query.branchId = req.user.branchId;
-  }
-
   next();
 }

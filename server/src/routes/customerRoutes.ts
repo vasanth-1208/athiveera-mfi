@@ -2,24 +2,54 @@ import { Router, Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { Customer } from '../models/Customer';
 import { Branch } from '../models/Branch';
+import { Group } from '../models/Group';
 import { Loan } from '../models/Loan';
 import { Installment } from '../models/Installment';
 import { Payment } from '../models/Payment';
 import { FollowUp } from '../models/FollowUp';
 import { getNextCustomerId } from '../services/customerService';
 import { authenticate } from '../middleware/auth';
-import { assertOwnBranch, enforceBranchScope, requireRole } from '../middleware/roles';
+import {
+  assertBranchActionPermission,
+  enforceBranchScope,
+  getRequestTargetBranchId,
+  requirePagePermission
+} from '../middleware/roles';
 import { tenantContext, withTenant, isMadathukulamBranch } from '../config/tenantContext';
-import { attachBranchRef, mapAcrossBranches, resolveScopedBranchId } from '../utils/branchScope';
+import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
+import { syncTenantOverdueLoanStatuses } from '../utils/loanStatus';
+
+const customerOverdueSyncMap = new Map<string, number>();
+const CUSTOMER_OD_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
 
 const router = Router();
 
 router.use(authenticate);
 router.use(enforceBranchScope);
 
-const isLoanActiveStatus = (status?: string) => status === 'ACTIVE' || status === 'OVERDUE';
+const isLoanActiveStatus = (status?: string) => status === 'ACTIVE' || status === 'OVERDUE' || status === 'LIVE_OD' || status === 'CLOSED_OD';
+
+const LOAN_DISPLAY_PRIORITY: Record<string, number> = {
+  LIVE_OD: 8,
+  CLOSED_OD: 7,
+  BAD_DEBT: 6,
+  ACTIVE: 5,
+  APPROVED: 4,
+  VERIFIED: 4,
+  PENDING_VERIFICATION: 3,
+  SUBMITTED: 3,
+  DISBURSED: 2,
+  CLOSED: 1,
+  SETTLED: 0
+};
+
+function getLoanPriorityScore(loan: any, preferredStatus?: string): number {
+  if (!loan) return -1;
+  if (preferredStatus && loan.status === preferredStatus) return 100;
+  return LOAN_DISPLAY_PRIORITY[loan.status] ?? 1;
+}
 
 async function fetchBucketedCustomers(
   bucketQueries: any[],
@@ -33,7 +63,7 @@ async function fetchBucketedCustomers(
     for (let i = 0; i < bucketQueries.length && remaining > 0; i++) {
       const docs = await Customer.find(bucketQueries[i])
         .populate('branchId', 'name code')
-        .populate('activeGroupId', 'name collectionDay groupCode')
+        .populate('activeGroupId', 'name collectionDay groupCode staffId staffName')
         .sort(sortObj)
         .limit(remaining)
         .lean();
@@ -56,7 +86,7 @@ async function fetchBucketedCustomers(
     }
     const docs = await Customer.find(bucketQueries[i])
       .populate('branchId', 'name code')
-      .populate('activeGroupId', 'name collectionDay groupCode')
+      .populate('activeGroupId', 'name collectionDay groupCode staffId staffName')
       .sort(sortObj)
       .skip(offset)
       .limit(remaining)
@@ -69,11 +99,14 @@ async function fetchBucketedCustomers(
   return results;
 }
 
-router.get('/', async (req: Request, res: Response) => {
+router.get('/', requirePagePermission('customers', 'VIEW'), async (req: Request, res: Response) => {
   try {
-    const { search, area, branchId, page = 1, limit = 100, sortBy = 'id_asc' } = req.query;
-    const targetBranchId = resolveScopedBranchId(req, branchId);
+    const { search, area, branchId, page = 1, limit = 100, sortBy = 'id_asc', status, staffId, assignedStaffId } = req.query;
+    const targetBranchId = resolveScopedBranchId(req, branchId, 'customers');
     const baseQuery: any = {};
+    const statusFilter = status && status !== 'ALL' ? String(status) : '';
+    const staffFilter = (staffId && staffId !== 'ALL' ? String(staffId) : '') ||
+      (assignedStaffId && assignedStaffId !== 'ALL' ? String(assignedStaffId) : '');
 
     const hasAreaFilter = Boolean(area && area !== 'ALL' && String(area).trim() !== '');
     if (hasAreaFilter) {
@@ -92,7 +125,7 @@ router.get('/', async (req: Request, res: Response) => {
       ];
     }
 
-    const hasAnyFilter = hasAreaFilter || hasSearchFilter;
+    const hasAnyFilter = hasAreaFilter || hasSearchFilter || Boolean(statusFilter) || Boolean(staffFilter);
 
     const p = Math.max(1, parseInt(String(page)) || 1);
     let l = limit === 'all' || limit === 'ALL' || limit === '0' ? 5000 : (parseInt(String(limit)) || 100);
@@ -111,12 +144,69 @@ router.get('/', async (req: Request, res: Response) => {
     const useExplicitStatusSort = sortStr === 'status_asc' || sortStr === 'status_desc';
     const isConsolidated = !targetBranchId;
 
-    const perBranchResults = await mapAcrossBranches(targetBranchId, async (branch) => {
+    const perBranchResults = await mapAcrossUserBranches(req, branchId, 'customers', async (branch) => {
+      const syncKey = String(branch._id || branch.code || 'PL');
+      const now = Date.now();
+      if (now - (customerOverdueSyncMap.get(syncKey) || 0) >= CUSTOMER_OD_SYNC_COOLDOWN_MS) {
+        customerOverdueSyncMap.set(syncKey, now);
+        await syncTenantOverdueLoanStatuses(branch._id).catch(() => {});
+      }
+
       const query: any = { ...baseQuery };
       const loanScopeQuery: any = {};
       if (branch._id) {
         query.branchId = branch._id;
         loanScopeQuery.branchId = branch._id;
+      }
+
+      if (staffFilter) {
+        const staffGroupIds = await Group.find({ ...loanScopeQuery, staffId: staffFilter }).distinct('_id');
+        const [loanCustIds, grpCustIds] = await Promise.all([
+          Loan.distinct('customerId', {
+            ...loanScopeQuery,
+            $or: [
+              { assignedStaffId: staffFilter },
+              ...(staffGroupIds.length > 0 ? [{ groupId: { $in: staffGroupIds } }] : [])
+            ]
+          }),
+          staffGroupIds.length > 0
+            ? Customer.distinct('_id', { ...loanScopeQuery, activeGroupId: { $in: staffGroupIds } })
+            : Promise.resolve([])
+        ]);
+        const allowedSet = new Set([...loanCustIds, ...grpCustIds].map((id: any) => String(id)));
+        const allowedIds = Array.from(allowedSet).map((id) => new mongoose.Types.ObjectId(id));
+        query._id = { $in: allowedIds };
+      }
+
+      if (statusFilter) {
+        if (statusFilter === 'NO_LOAN') {
+          const allLoanCustIds = await Loan.distinct('customerId', loanScopeQuery);
+          const excluded = new Set(allLoanCustIds.map((id: any) => String(id)));
+          if (query._id?.$in) {
+            query._id = { $in: query._id.$in.filter((id: any) => !excluded.has(String(id))) };
+          } else {
+            query._id = { $nin: allLoanCustIds };
+          }
+        } else if (statusFilter === 'CLOSED' || statusFilter === 'SETTLED') {
+          const [statusCustIds, liveCustIds] = await Promise.all([
+            Loan.distinct('customerId', { ...loanScopeQuery, status: statusFilter }),
+            Loan.distinct('customerId', { ...loanScopeQuery, status: { $in: ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'] } })
+          ]);
+          const liveSet = new Set(liveCustIds.map((id: any) => String(id)));
+          let matched = statusCustIds.filter((id: any) => !liveSet.has(String(id)));
+          if (query._id?.$in) {
+            const existingSet = new Set(query._id.$in.map((id: any) => String(id)));
+            matched = matched.filter((id: any) => existingSet.has(String(id)));
+          }
+          query._id = { $in: matched };
+        } else {
+          let matched = await Loan.distinct('customerId', { ...loanScopeQuery, status: statusFilter });
+          if (query._id?.$in) {
+            const existingSet = new Set(query._id.$in.map((id: any) => String(id)));
+            matched = matched.filter((id: any) => existingSet.has(String(id)));
+          }
+          query._id = { $in: matched };
+        }
       }
 
       const needStatusBuckets = useDefaultActiveFirst || useExplicitStatusSort;
@@ -126,16 +216,28 @@ router.get('/', async (req: Request, res: Response) => {
         closedCount,
         activeLoansCount,
         closedLoansCount,
-        activeCustIds,
+        liveOdCustIds,
+        closedOdCustIds,
+        badDebtCustIds,
+        activeOnlyCustIds,
         rawClosedCustIds
       ] = await Promise.all([
         Customer.countDocuments(query),
         Customer.countDocuments({ ...query, status: 'ACTIVE' }),
         Customer.countDocuments({ ...query, status: { $in: ['CLOSED', 'SETTLED', 'INACTIVE'] } }),
-        Loan.countDocuments({ ...loanScopeQuery, status: { $in: ['ACTIVE', 'OVERDUE'] } }),
-        Loan.countDocuments({ ...loanScopeQuery, status: 'CLOSED' }),
+        Loan.countDocuments({ ...loanScopeQuery, status: { $in: ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD'] } }),
+        Loan.countDocuments({ ...loanScopeQuery, status: { $in: ['CLOSED', 'SETTLED'] } }),
         needStatusBuckets
-          ? Loan.distinct('customerId', { ...loanScopeQuery, status: { $in: ['ACTIVE', 'OVERDUE'] } })
+          ? Loan.distinct('customerId', { ...loanScopeQuery, status: 'LIVE_OD' })
+          : Promise.resolve([]),
+        needStatusBuckets
+          ? Loan.distinct('customerId', { ...loanScopeQuery, status: 'CLOSED_OD' })
+          : Promise.resolve([]),
+        needStatusBuckets
+          ? Loan.distinct('customerId', { ...loanScopeQuery, status: 'BAD_DEBT' })
+          : Promise.resolve([]),
+        needStatusBuckets
+          ? Loan.distinct('customerId', { ...loanScopeQuery, status: 'ACTIVE' })
           : Promise.resolve([]),
         sortStr === 'status_desc'
           ? Loan.distinct('customerId', { ...loanScopeQuery, status: { $in: ['CLOSED', 'SETTLED'] } })
@@ -146,28 +248,57 @@ router.get('/', async (req: Request, res: Response) => {
       const branchLimit = isConsolidated ? skip + l : l;
 
       let customers: any[];
-      const activeIdSet = new Set(activeCustIds.map((id: any) => String(id)));
+      const liveOdSet = new Set(liveOdCustIds.map((id: any) => String(id)));
+      const closedOdSet = new Set(closedOdCustIds.map((id: any) => String(id)));
+      const badDebtSet = new Set(badDebtCustIds.map((id: any) => String(id)));
+      const activeOnlySet = new Set(activeOnlyCustIds.map((id: any) => String(id)));
+      const allLiveCustIds = Array.from(new Set([...liveOdSet, ...closedOdSet, ...badDebtSet, ...activeOnlySet])).map(
+        (id) => new mongoose.Types.ObjectId(id)
+      );
       let closedIdSet = new Set<string>();
+
+      const combineBucketQuery = (bucketIdFilter: any) => {
+        if (!query._id) {
+          return { ...query, _id: bucketIdFilter };
+        }
+        const { _id: existingIdFilter, ...rest } = query;
+        return {
+          ...rest,
+          $and: [...(rest.$and || []), { _id: existingIdFilter }, { _id: bucketIdFilter }]
+        };
+      };
 
       if (needStatusBuckets) {
         if (sortStr === 'status_desc') {
-          const closedCustIds = rawClosedCustIds.filter((id: any) => !activeIdSet.has(String(id)));
+          const closedCustIds = rawClosedCustIds.filter(
+            (id: any) => !liveOdSet.has(String(id)) && !closedOdSet.has(String(id)) && !badDebtSet.has(String(id)) && !activeOnlySet.has(String(id))
+          );
           closedIdSet = new Set(closedCustIds.map((id: any) => String(id)));
           customers = await fetchBucketedCustomers(
             [
-              { ...query, _id: { $in: closedCustIds } },
-              { ...query, _id: { $in: activeCustIds } },
-              { ...query, _id: { $nin: [...activeCustIds, ...closedCustIds] } }
+              combineBucketQuery({ $in: closedCustIds }),
+              combineBucketQuery({ $in: allLiveCustIds }),
+              combineBucketQuery({ $nin: [...allLiveCustIds, ...closedCustIds] })
             ],
             { customerId: 1 },
             branchSkip,
             branchLimit
           );
         } else {
+          // Priority: LIVE_OD -> CLOSED_OD -> BAD_DEBT -> ACTIVE -> CLOSED/No Loan
+          const b1 = liveOdCustIds;
+          const b2 = closedOdCustIds.filter((id: any) => !liveOdSet.has(String(id)));
+          const b3 = badDebtCustIds.filter((id: any) => !liveOdSet.has(String(id)) && !closedOdSet.has(String(id)));
+          const b4 = activeOnlyCustIds.filter(
+            (id: any) => !liveOdSet.has(String(id)) && !closedOdSet.has(String(id)) && !badDebtSet.has(String(id))
+          );
           customers = await fetchBucketedCustomers(
             [
-              { ...query, _id: { $in: activeCustIds } },
-              { ...query, _id: { $nin: activeCustIds } }
+              combineBucketQuery({ $in: b1 }),
+              combineBucketQuery({ $in: b2 }),
+              combineBucketQuery({ $in: b3 }),
+              combineBucketQuery({ $in: b4 }),
+              combineBucketQuery({ $nin: allLiveCustIds })
             ],
             { customerId: 1 },
             branchSkip,
@@ -177,7 +308,7 @@ router.get('/', async (req: Request, res: Response) => {
       } else {
         customers = await Customer.find(query)
           .populate('branchId', 'name code')
-          .populate('activeGroupId', 'name collectionDay groupCode')
+          .populate('activeGroupId', 'name collectionDay groupCode staffId staffName')
           .sort(sortObj)
           .skip(branchSkip)
           .limit(branchLimit)
@@ -187,25 +318,54 @@ router.get('/', async (req: Request, res: Response) => {
       const customerIds = customers.map(c => c._id);
       const loans = customerIds.length > 0
         ? await Loan.find({ customerId: { $in: customerIds } })
-            .select('customerId loanNumber loanAccountNumber status principal totalPayable totalReceivable amountPaid totalPaid outstandingTotal productType productTier')
+            .select('customerId loanNumber loanAccountNumber status principal totalPayable totalReceivable amountPaid totalPaid outstandingTotal productType productTier groupId assignedStaffId assignedStaffName disbursedDate createdAt')
+            .populate('assignedStaffId', 'name')
+            .populate('groupId', 'name collectionDay groupCode staffId staffName')
             .lean()
         : [];
 
-      const loanMap = new Map();
+      const loanMap = new Map<string, any>();
       for (const loan of loans) {
-        const existing = loanMap.get(String(loan.customerId));
-        if (!existing || (isLoanActiveStatus(loan.status) && !isLoanActiveStatus(existing.status))) {
-          loanMap.set(String(loan.customerId), loan);
+        const key = String(loan.customerId);
+        const existing = loanMap.get(key);
+        const newScore = getLoanPriorityScore(loan, statusFilter);
+        const curScore = existing ? getLoanPriorityScore(existing, statusFilter) : -1;
+        if (
+          !existing ||
+          newScore > curScore ||
+          (newScore === curScore &&
+            new Date(loan.disbursedDate || loan.createdAt || 0).getTime() >
+              new Date(existing.disbursedDate || existing.createdAt || 0).getTime())
+        ) {
+          loanMap.set(key, loan);
         }
       }
 
       const enhanced = customers.map(c => {
         const doc: any = attachBranchRef(c, branch);
-        doc.loan = loanMap.get(String(c._id)) || null;
+        const latestLoan = loanMap.get(String(c._id)) || null;
+        doc.loan = latestLoan;
+        if (!doc.activeGroupId && latestLoan?.groupId) {
+          doc.activeGroupId = latestLoan.groupId;
+        }
+        doc.staffName =
+          latestLoan?.assignedStaffId?.name ||
+          latestLoan?.assignedStaffName ||
+          (doc.activeGroupId as any)?.staffName ||
+          '';
+        const cid = String(c._id);
         if (sortStr === 'status_desc') {
-          doc._bucketRank = closedIdSet.has(String(c._id)) ? 0 : (activeIdSet.has(String(c._id)) ? 1 : 2);
+          doc._bucketRank = closedIdSet.has(cid) ? 0 : (liveOdSet.has(cid) || closedOdSet.has(cid) || badDebtSet.has(cid) || activeOnlySet.has(cid) ? 1 : 2);
         } else if (useDefaultActiveFirst || sortStr === 'status_asc') {
-          doc._bucketRank = activeIdSet.has(String(c._id)) ? 0 : 1;
+          doc._bucketRank = liveOdSet.has(cid)
+            ? 0
+            : closedOdSet.has(cid)
+            ? 1
+            : badDebtSet.has(cid)
+            ? 2
+            : activeOnlySet.has(cid)
+            ? 3
+            : 4;
         }
         return doc;
       });
@@ -323,12 +483,17 @@ router.get('/check-duplicate', async (req: Request, res: Response) => {
       query._id = { $ne: excludeId };
     }
 
-    const existingCustomer = await Customer.findOne(query).populate('branchId', 'name code').lean();
+    const dupLocated = await findTenantForId(() => Customer.findOne(query).lean());
+    const existingCustomer: any = dupLocated?.doc || null;
 
     if (!existingCustomer) {
       res.json({ success: true, exists: false });
       return;
     }
+
+    const dupBranch = existingCustomer.branchId
+      ? await withTenant('PL', () => Branch.findById(existingCustomer.branchId).select('name code').lean()).catch(() => null)
+      : null;
 
     // Determine which field matched
     let matchedField = 'KYC Number';
@@ -362,7 +527,7 @@ router.get('/check-duplicate', async (req: Request, res: Response) => {
         name: existingCustomer.name,
         phone: existingCustomer.phone,
         area: existingCustomer.area,
-        branchName: (existingCustomer.branchId as any)?.name || '',
+        branchName: dupBranch?.name || existingCustomer.area || '',
         aadharNumber: existingCustomer.aadharNumber,
         voterIdNumber: existingCustomer.voterIdNumber,
         smartCardNumber: existingCustomer.smartCardNumber,
@@ -378,38 +543,27 @@ router.get('/check-duplicate', async (req: Request, res: Response) => {
   }
 });
 
-router.get('/:id', async (req: Request, res: Response) => {
+router.get('/:id', requirePagePermission('customers', 'VIEW'), async (req: Request, res: Response) => {
   try {
-    let customer = await Customer.findById(req.params.id)
-      .populate('branchId')
-      .populate('activeGroupId');
+    const located = await findTenantForId<any>(() =>
+      Customer.findById(req.params.id).populate('activeGroupId')
+    );
 
-    if (!customer) {
-      const currentStore = tenantContext.getStore();
-      const altTenant = currentStore?.isMadathukulam ? 'PL' : 'MD';
-      customer = await withTenant(altTenant, async () => {
-        return Customer.findById(req.params.id)
-          .populate('branchId')
-          .populate('activeGroupId');
-      });
-    }
-
-    if (!customer) {
+    if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Customer not found' });
       return;
     }
 
-    // Branch authorization check
-    if (
-      req.user?.role !== 'MAIN_ADMIN' &&
-      req.user?.role !== 'BRANCH_ADMIN' &&
-      String((customer.branchId as any)?._id || customer.branchId) !== String(req.user?.branchId)
-    ) {
-      res.status(403).json({ success: false, message: 'Forbidden' });
-      return;
-    }
+    const customer: any = located.doc;
+    const rawBranchId = (customer.branchId as any)?._id || customer.branchId;
 
-    const custBranchCode = isMadathukulamBranch(String((customer.branchId as any)?._id || customer.branchId)) ? 'MD' : 'PL';
+    // Branch authorization check
+    if (!assertBranchActionPermission(req, res, 'customers', 'VIEW', rawBranchId)) return;
+
+    const custBranchCode = located.tenant;
+    const branchObj = rawBranchId
+      ? await withTenant('PL', () => Branch.findById(rawBranchId).select('_id name code').lean()).catch(() => null)
+      : null;
 
     // Fetch related loan history in customer's branch
     const { loans, activeLoan, installments, payments, followUps } = await withTenant(custBranchCode, async () => {
@@ -417,7 +571,7 @@ router.get('/:id', async (req: Request, res: Response) => {
         .populate('groupId', 'name collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
         .sort({ createdAt: -1 });
 
-      const aLoan = lList.find(l => l.status === 'ACTIVE' || l.status === 'OVERDUE') || lList[0];
+      const aLoan = lList.find(l => isLoanActiveStatus(l.status)) || lList[0];
       let insts: any[] = [];
       let pymts: any[] = [];
 
@@ -433,9 +587,12 @@ router.get('/:id', async (req: Request, res: Response) => {
       return { loans: lList, activeLoan: aLoan, installments: insts, payments: pymts, followUps: fUps };
     });
 
+    const customerResponse: any = customer.toObject ? customer.toObject() : { ...customer };
+    if (branchObj) customerResponse.branchId = branchObj;
+
     res.json({
       success: true,
-      customer,
+      customer: customerResponse,
       loans,
       activeLoan,
       installments,
@@ -447,7 +604,7 @@ router.get('/:id', async (req: Request, res: Response) => {
   }
 });
 
-router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+router.post('/', requirePagePermission('customers', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const {
       name,
@@ -507,13 +664,15 @@ router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), as
       }
     }
 
-    const branchId = req.user?.role === 'MAIN_ADMIN' ? (req.body.branchId || req.user?.branchId) : req.user?.branchId;
+    const reqTarget = getRequestTargetBranchId(req);
+    const branchId = (reqTarget && reqTarget !== 'ALL' ? reqTarget : '') || req.user?.branchId;
     if (!branchId) {
       res.status(400).json({ success: false, message: 'Branch ID is required' });
       return;
     }
+    if (!assertBranchActionPermission(req, res, 'customers', 'DELETE', branchId)) return;
 
-    const branch = await Branch.findById(branchId);
+    const branch = await withTenant('PL', () => Branch.findById(branchId));
     const customerId = await getNextCustomerId(branch?.code || 'PL');
 
     const customer = await Customer.create({
@@ -543,118 +702,167 @@ router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), as
   }
 });
 
-router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const customer = await Customer.findById(req.params.id);
-    if (!customer) {
+    const located = await findTenantForId<any>(() => Customer.findById(req.params.id));
+    if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Customer not found' });
       return;
     }
+    const customer: any = located.doc;
 
-    if (!assertOwnBranch(req, res, customer.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'customers', 'EDIT', customer.branchId)) return;
 
-    const {
-      name,
-      phone,
-      spouseName,
-      nomineeName,
-      nomineeRelationship,
-      nomineePhone,
-      address,
-      area,
-      smartCardNumber,
-      aadharNumber,
-      voterIdNumber,
-      panNumber,
-      activeGroupId,
-      status,
-      notes
-    } = req.body;
+    const updated = await withTenant(located.tenant, async () => {
+      const {
+        name,
+        phone,
+        spouseName,
+        nomineeName,
+        nomineeRelationship,
+        nomineePhone,
+        address,
+        area,
+        smartCardNumber,
+        aadharNumber,
+        voterIdNumber,
+        panNumber,
+        activeGroupId,
+        status,
+        notes
+      } = req.body;
 
-    // Duplicate check on KYC & Phone excluding current customer
-    const dupChecks: any[] = [];
-    if (aadharNumber && String(aadharNumber).trim().length >= 4) {
-      dupChecks.push({ aadharNumber: String(aadharNumber).trim() });
-    }
-    if (voterIdNumber && String(voterIdNumber).trim().length >= 3) {
-      dupChecks.push({ voterIdNumber: String(voterIdNumber).trim().toUpperCase() });
-    }
-    if (smartCardNumber && String(smartCardNumber).trim().length >= 3) {
-      dupChecks.push({ smartCardNumber: String(smartCardNumber).trim().toUpperCase() });
-    }
-    if (panNumber && String(panNumber).trim().length >= 5) {
-      dupChecks.push({ panNumber: String(panNumber).trim().toUpperCase() });
-    }
-    if (phone && String(phone).trim().length >= 8) {
-      dupChecks.push({ phone: String(phone).trim() });
-    }
-
-    if (dupChecks.length > 0) {
-      const existing = await Customer.findOne({ _id: { $ne: req.params.id }, $or: dupChecks }).populate('branchId', 'name').lean();
-      if (existing) {
-        let fieldName = 'KYC details';
-        if (aadharNumber && existing.aadharNumber === String(aadharNumber).trim()) fieldName = 'Aadhaar Number';
-        else if (voterIdNumber && existing.voterIdNumber?.toUpperCase() === String(voterIdNumber).trim().toUpperCase()) fieldName = 'Voter ID';
-        else if (smartCardNumber && existing.smartCardNumber?.toUpperCase() === String(smartCardNumber).trim().toUpperCase()) fieldName = 'Smart Card';
-        else if (panNumber && existing.panNumber?.toUpperCase() === String(panNumber).trim().toUpperCase()) fieldName = 'PAN Number';
-        else if (phone && existing.phone === String(phone).trim()) fieldName = 'Phone Number';
-
-        res.status(400).json({
-          success: false,
-          message: `Cannot update: ${fieldName} already belongs to another customer: ${existing.name} (${existing.customerId}) in ${(existing.branchId as any)?.name || existing.area || 'system'}`
-        });
-        return;
+      // Duplicate check on KYC & Phone excluding current customer
+      const dupChecks: any[] = [];
+      if (aadharNumber && String(aadharNumber).trim().length >= 4) {
+        dupChecks.push({ aadharNumber: String(aadharNumber).trim() });
       }
+      if (voterIdNumber && String(voterIdNumber).trim().length >= 3) {
+        dupChecks.push({ voterIdNumber: String(voterIdNumber).trim().toUpperCase() });
+      }
+      if (smartCardNumber && String(smartCardNumber).trim().length >= 3) {
+        dupChecks.push({ smartCardNumber: String(smartCardNumber).trim().toUpperCase() });
+      }
+      if (panNumber && String(panNumber).trim().length >= 5) {
+        dupChecks.push({ panNumber: String(panNumber).trim().toUpperCase() });
+      }
+      if (phone && String(phone).trim().length >= 8) {
+        dupChecks.push({ phone: String(phone).trim() });
+      }
+
+      if (dupChecks.length > 0) {
+        const existing = await Customer.findOne({ _id: { $ne: req.params.id }, $or: dupChecks }).lean();
+        if (existing) {
+          let fieldName = 'KYC details';
+          if (aadharNumber && existing.aadharNumber === String(aadharNumber).trim()) fieldName = 'Aadhaar Number';
+          else if (voterIdNumber && existing.voterIdNumber?.toUpperCase() === String(voterIdNumber).trim().toUpperCase()) fieldName = 'Voter ID';
+          else if (smartCardNumber && existing.smartCardNumber?.toUpperCase() === String(smartCardNumber).trim().toUpperCase()) fieldName = 'Smart Card';
+          else if (panNumber && existing.panNumber?.toUpperCase() === String(panNumber).trim().toUpperCase()) fieldName = 'PAN Number';
+          else if (phone && existing.phone === String(phone).trim()) fieldName = 'Phone Number';
+
+          return {
+            errorStatus: 400,
+            errorMessage: `Cannot update: ${fieldName} already belongs to another customer: ${existing.name} (${existing.customerId})`
+          };
+        }
+      }
+
+      const oldGroupId = customer.activeGroupId ? String(customer.activeGroupId) : null;
+      if (name) customer.name = String(name).trim();
+      if (phone !== undefined) customer.phone = String(phone).trim();
+      if (spouseName !== undefined) customer.spouseName = String(spouseName).trim();
+      if (nomineeName !== undefined) customer.nomineeName = String(nomineeName).trim();
+      if (nomineeRelationship !== undefined) customer.nomineeRelationship = String(nomineeRelationship).trim();
+      if (nomineePhone !== undefined) customer.nomineePhone = String(nomineePhone).trim();
+      if (address !== undefined) customer.address = String(address).trim();
+      if (area !== undefined) customer.area = String(area).trim();
+      if (smartCardNumber !== undefined) customer.smartCardNumber = String(smartCardNumber).trim().toUpperCase();
+      if (aadharNumber !== undefined) customer.aadharNumber = String(aadharNumber).trim();
+      if (voterIdNumber !== undefined) customer.voterIdNumber = String(voterIdNumber).trim().toUpperCase();
+      if (panNumber !== undefined) customer.panNumber = String(panNumber).trim().toUpperCase();
+      if (activeGroupId !== undefined) customer.activeGroupId = activeGroupId || null;
+      if (status) customer.status = status;
+      if (notes !== undefined) customer.notes = notes;
+
+      await customer.save();
+
+      // Sync denormalized borrower fields onto existing Loan documents
+      const loanSync: any = {};
+      if (name) loanSync.customerName = customer.name;
+      if (phone !== undefined) loanSync.customerPhone = customer.phone;
+      if (spouseName !== undefined) loanSync.spouseName = customer.spouseName;
+      if (nomineeName !== undefined) loanSync.nomineeName = customer.nomineeName;
+      if (nomineePhone !== undefined) loanSync.nomineePhone = customer.nomineePhone;
+      if (area !== undefined) loanSync.area = customer.area;
+      if (Object.keys(loanSync).length > 0) {
+        await Loan.updateMany({ customerId: customer._id }, { $set: loanSync });
+      }
+
+      // Sync Group head fields if this customer is a group head
+      const headSync: any = {};
+      if (name) headSync.headName = customer.name;
+      if (phone !== undefined) headSync.headPhone = customer.phone;
+      if (Object.keys(headSync).length > 0) {
+        await Group.updateMany({ headCustomerId: customer._id }, { $set: headSync });
+      }
+
+      // Refresh Group.totalMembers if activeGroupId changed
+      const newGroupId = customer.activeGroupId ? String(customer.activeGroupId) : null;
+      if (activeGroupId !== undefined && newGroupId !== oldGroupId) {
+        for (const gid of [oldGroupId, newGroupId].filter(Boolean) as string[]) {
+          const cnt = await Customer.countDocuments({ activeGroupId: gid });
+          await Group.findByIdAndUpdate(gid, { totalMembers: cnt });
+        }
+      }
+
+      invalidateDashboardCache(customer.branchId);
+      return { customer };
+    });
+
+    if ((updated as any).errorStatus) {
+      res.status((updated as any).errorStatus).json({ success: false, message: (updated as any).errorMessage });
+      return;
     }
 
-    if (name) customer.name = String(name).trim();
-    if (phone !== undefined) customer.phone = String(phone).trim();
-    if (spouseName !== undefined) customer.spouseName = String(spouseName).trim();
-    if (nomineeName !== undefined) customer.nomineeName = String(nomineeName).trim();
-    if (nomineeRelationship !== undefined) customer.nomineeRelationship = String(nomineeRelationship).trim();
-    if (nomineePhone !== undefined) customer.nomineePhone = String(nomineePhone).trim();
-    if (address !== undefined) customer.address = String(address).trim();
-    if (area !== undefined) customer.area = String(area).trim();
-    if (smartCardNumber !== undefined) customer.smartCardNumber = String(smartCardNumber).trim().toUpperCase();
-    if (aadharNumber !== undefined) customer.aadharNumber = String(aadharNumber).trim();
-    if (voterIdNumber !== undefined) customer.voterIdNumber = String(voterIdNumber).trim().toUpperCase();
-    if (panNumber !== undefined) customer.panNumber = String(panNumber).trim().toUpperCase();
-    if (activeGroupId !== undefined) customer.activeGroupId = activeGroupId;
-    if (status) customer.status = status;
-    if (notes !== undefined) customer.notes = notes;
-
-    await customer.save();
-
-    // Sync denormalized borrower fields onto existing Loan documents
-    const loanSync: any = {};
-    if (name) loanSync.customerName = customer.name;
-    if (phone !== undefined) loanSync.customerPhone = customer.phone;
-    if (spouseName !== undefined) loanSync.spouseName = customer.spouseName;
-    if (nomineeName !== undefined) loanSync.nomineeName = customer.nomineeName;
-    if (nomineePhone !== undefined) loanSync.nomineePhone = customer.nomineePhone;
-    if (Object.keys(loanSync).length > 0) {
-      await Loan.updateMany({ customerId: customer._id }, { $set: loanSync });
-    }
-
-    invalidateDashboardCache(customer.branchId);
-    res.json({ success: true, customer, message: 'Customer profile updated successfully' });
+    res.json({ success: true, customer: (updated as any).customer, message: 'Customer profile updated successfully' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Delete customer (MAIN_ADMIN only)
-router.delete('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) => {
+// Delete customer (Requires DELETE permission on 'customers')
+router.delete('/:id', requirePagePermission('customers', 'DELETE'), async (req: Request, res: Response) => {
   try {
-    const customer = await Customer.findById(req.params.id);
-    if (!customer) {
+    const located = await findTenantForId<any>(() => Customer.findById(req.params.id));
+    if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Customer not found' });
       return;
     }
-    if (!assertOwnBranch(req, res, customer.branchId)) return;
+    const customer: any = located.doc;
+    if (!assertBranchActionPermission(req, res, 'customers', 'DELETE', customer.branchId)) return;
 
-    const hasLoans = await Loan.exists({ customerId: customer._id });
-    if (hasLoans) {
+    const delRes = await withTenant(located.tenant, async () => {
+      const hasLoans = await Loan.exists({ customerId: customer._id });
+      if (hasLoans) {
+        return { blocked: true };
+      }
+
+      await FollowUp.deleteMany({ customerId: customer._id });
+      await Group.updateMany(
+        { headCustomerId: customer._id },
+        { $set: { headCustomerId: null, headName: '', headPhone: '' } }
+      );
+      const prevGroupId = customer.activeGroupId;
+      await Customer.findByIdAndDelete(customer._id);
+      if (prevGroupId) {
+        const cnt = await Customer.countDocuments({ activeGroupId: prevGroupId });
+        await Group.findByIdAndUpdate(prevGroupId, { totalMembers: cnt });
+      }
+      invalidateDashboardCache(customer.branchId);
+      return { blocked: false };
+    });
+
+    if (delRes.blocked) {
       res.status(400).json({
         success: false,
         message: `Cannot delete ${customer.name} (${customer.customerId}) because they have existing loan records.`
@@ -662,8 +870,6 @@ router.delete('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Respo
       return;
     }
 
-    await Customer.findByIdAndDelete(req.params.id);
-    invalidateDashboardCache(customer.branchId);
     res.json({ success: true, message: `Customer ${customer.name} deleted successfully` });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

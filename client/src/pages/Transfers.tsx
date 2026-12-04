@@ -23,6 +23,8 @@ import {
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { getLocalDateString } from '../utils/dateUtils';
 import { SortableTh } from '../components/SortableTh';
@@ -43,10 +45,10 @@ const GlassTransferTableSkeleton: React.FC<{ columnsCount: number }> = ({ column
 );
 
 export const Transfers: React.FC = () => {
-  const { selectedBranchId, selectedBranch, branches, isReadOnlyBranch } = useBranch();
-  const { isAdmin, isBranchAdmin, isManager } = useAuth();
-  const canAct = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
-  const canDelete = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const { selectedBranchId, selectedBranch, branches } = useBranch();
+  const { user } = useAuth();
+  const { canCreate, canEdit, canDelete } = usePagePermission('transfers');
+  const canAct = canEdit;
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlDate = searchParams.get('date');
@@ -58,7 +60,10 @@ export const Transfers: React.FC = () => {
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const [directionFilter, setDirectionFilter] = useState<'ALL' | 'RECEIVED' | 'PAID'>('ALL');
+  const [directionFilter, setDirectionFilter] = useState<'ALL' | 'RECEIVED' | 'PAID' | 'PENDING'>('ALL');
+  const [receivingTransfer, setReceivingTransfer] = useState<any | null>(null);
+  const [receiveDate, setReceiveDate] = useState<string>(getLocalDateString());
+  const [receiveError, setReceiveError] = useState('');
 
   const [formData, setFormData] = useState({
     sourceBranchId: '',
@@ -78,6 +83,7 @@ export const Transfers: React.FC = () => {
     accountType: 'CASH' as 'CASH' | 'BANK',
     purpose: '',
     transferDate: getLocalDateString(),
+    receivedDate: '',
     status: 'COMPLETED' as 'COMPLETED' | 'PENDING' | 'CANCELLED'
   });
   const [editTransferError, setEditTransferError] = useState('');
@@ -137,6 +143,19 @@ export const Transfers: React.FC = () => {
     }
   });
 
+  const receiveTransferMutation = useMutation({
+    mutationFn: ({ id, receivedDate }: { id: string; receivedDate: string }) =>
+      api.receiveTransfer(id, { receivedDate }),
+    onSuccess: () => {
+      invalidateTransferCaches();
+      setReceivingTransfer(null);
+      setReceiveError('');
+    },
+    onError: (err: any) => {
+      setReceiveError(err.message || 'Failed to confirm receipt');
+    }
+  });
+
   const handleOpenEditTransfer = (t: any) => {
     setEditingTransfer(t);
     setEditTransferForm({
@@ -145,7 +164,8 @@ export const Transfers: React.FC = () => {
       amount: String(t.amount || 0),
       accountType: t.accountType || 'CASH',
       purpose: t.purpose || '',
-      transferDate: t.transferDate ? getLocalDateString(t.transferDate) : getLocalDateString(),
+      transferDate: t.sentDate ? getLocalDateString(t.sentDate) : (t.transferDate ? getLocalDateString(t.transferDate) : getLocalDateString()),
+      receivedDate: t.receivedDate ? getLocalDateString(t.receivedDate) : '',
       status: t.status || 'COMPLETED'
     });
     setEditTransferError('');
@@ -175,6 +195,7 @@ export const Transfers: React.FC = () => {
         accountType: editTransferForm.accountType,
         purpose: editTransferForm.purpose,
         transferDate: editTransferForm.transferDate,
+        receivedDate: editTransferForm.receivedDate || undefined,
         status: editTransferForm.status
       }
     });
@@ -211,8 +232,9 @@ export const Transfers: React.FC = () => {
   const targetCode = activeBranch?.code;
   const targetName = activeBranch?.name || 'All Branches';
 
-  // Dynamic aggregates (only COMPLETED transfers count toward settled inter-branch totals)
+  // Dynamic aggregates (only COMPLETED transfers count toward receiver inflows; sender outflows apply on PENDING + COMPLETED)
   const completedTransfers = transfers.filter((t: any) => t.status === 'COMPLETED' || !t.status);
+  const pendingTransfers = transfers.filter((t: any) => t.status === 'PENDING');
   const receivedList = isConsolidated
     ? completedTransfers
     : completedTransfers.filter((t: any) =>
@@ -222,9 +244,10 @@ export const Transfers: React.FC = () => {
   const totalReceived = receivedList.reduce((s: number, t: any) => s + (t.amount || 0), 0);
   const receivedCount = receivedList.length;
 
+  const paidTransfers = transfers.filter((t: any) => t.status === 'COMPLETED' || t.status === 'PENDING' || !t.status);
   const paidList = isConsolidated
     ? completedTransfers
-    : completedTransfers.filter((t: any) =>
+    : paidTransfers.filter((t: any) =>
         (t.sourceBranchId?._id && targetId && String(t.sourceBranchId._id) === String(targetId)) ||
         t.sourceBranchId?.code === targetCode
       );
@@ -238,20 +261,30 @@ export const Transfers: React.FC = () => {
 
   const filteredTransfers = useMemo(() => {
     return transfers.filter((t: any) => {
-      const isReceived = (t.destinationBranchId?._id && targetId && String(t.destinationBranchId._id) === String(targetId)) ||
-        t.destinationBranchId?.code === targetCode;
-      if (directionFilter === 'RECEIVED' && !isReceived) return false;
-      if (directionFilter === 'PAID' && isReceived) return false;
+      const isReceived = isConsolidated
+        ? false
+        : ((t.destinationBranchId?._id && targetId && String(t.destinationBranchId._id) === String(targetId)) ||
+          t.destinationBranchId?.code === targetCode);
+      const isCompleted = t.status === 'COMPLETED' || !t.status;
+      if (directionFilter === 'RECEIVED') {
+        if (isConsolidated ? !isCompleted : !(isReceived && isCompleted)) return false;
+      }
+      if (directionFilter === 'PAID') {
+        if (isConsolidated ? t.status === 'CANCELLED' : isReceived) return false;
+      }
+      if (directionFilter === 'PENDING' && t.status !== 'PENDING') return false;
 
       if (dateFilter) {
-        const d = (t.transferDate || t.createdAt || '').split('T')[0];
-        if (d !== dateFilter) return false;
+        const sendD = t.sentDate || t.transferDate || t.createdAt ? getLocalDateString(t.sentDate || t.transferDate || t.createdAt) : '';
+        const recvD = t.receivedDate ? getLocalDateString(t.receivedDate) : '';
+        if (sendD !== dateFilter && recvD !== dateFilter) return false;
       }
 
       if (!search.trim()) return true;
       const s = search.toLowerCase();
       return (
         t.transferNumber?.toLowerCase().includes(s) ||
+        t.counterpartTransferNumber?.toLowerCase().includes(s) ||
         t.purpose?.toLowerCase().includes(s) ||
         String(t.amount).includes(s) ||
         t.sourceBranchId?.name?.toLowerCase().includes(s) ||
@@ -296,10 +329,10 @@ export const Transfers: React.FC = () => {
             <span>Branch-to-Branch Cash Transfers</span>
           </h2>
           <p className="text-xs text-stone-500 font-medium mt-0.5">
-            Canonical CASH TRANSFER register: verified liquidity movements and inter-branch settlement records across branch offices.
+            Inter-branch cash transfer register: verified liquidity movements and settlement records across branch offices.
           </p>
         </div>
-        {!isReadOnlyBranch && (
+        {canCreate && (
           <button
             onClick={() => {
               const otherBranch = branches.find((b: any) => String(b._id) !== String(activeBranch?._id)) || branches[0];
@@ -445,6 +478,18 @@ export const Transfers: React.FC = () => {
             >
               Paid ({paidCount})
             </button>
+            {pendingTransfers.length > 0 && (
+              <button
+                onClick={() => setDirectionFilter('PENDING')}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  directionFilter === 'PENDING'
+                    ? 'bg-amber-700 text-white shadow-xs'
+                    : 'text-amber-800 hover:text-amber-950'
+                }`}
+              >
+                Pending ({pendingTransfers.length})
+              </button>
+            )}
           </div>
         </div>
 
@@ -525,12 +570,29 @@ export const Transfers: React.FC = () => {
 
                   return (
                     <tr key={t._id} className="hover:bg-[#fbf7f0] transition">
-                      <td className="px-4 py-3.5 font-mono font-bold text-stone-900">{t.transferNumber}</td>
+                      <td className="px-4 py-3.5 font-mono font-bold text-stone-900">
+                        <div>{t.transferNumber}</div>
+                        {t.counterpartTransferNumber && (
+                          <div className="text-[10px] font-semibold text-stone-500 mt-0.5">
+                            Pair: {t.counterpartTransferNumber}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3.5 font-mono font-bold text-stone-800">
-                        {t.transferDate ? new Date(t.transferDate).toLocaleDateString('en-GB') : '-'}
+                        <div>Sent: {(t.sentDate || t.transferDate) ? new Date(t.sentDate || t.transferDate).toLocaleDateString('en-GB') : '-'}</div>
+                        <div className={`text-[10px] font-semibold mt-0.5 ${t.receivedDate || t.status === 'COMPLETED' ? 'text-emerald-700' : 'text-amber-700'}`}>
+                          Recv: {(t.receivedDate || (t.status === 'COMPLETED' ? t.transferDate : null))
+                            ? new Date(t.receivedDate || t.transferDate).toLocaleDateString('en-GB')
+                            : 'Pending'}
+                        </div>
                       </td>
                       <td className="px-4 py-3.5">
-                        {isReceived ? (
+                        {isConsolidated ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
+                            <ArrowLeftRight className="w-3 h-3 text-amber-700" />
+                            <span>INTER-BRANCH</span>
+                          </span>
+                        ) : isReceived ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
                             <ArrowDownLeft className="w-3 h-3 text-emerald-700" />
                             <span>INFLOW</span>
@@ -569,31 +631,55 @@ export const Transfers: React.FC = () => {
                           {t.purpose || '-'}
                         </span>
                       </td>
-                      {canAct && (
-                        <td className="px-4 py-3.5 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              onClick={() => handleOpenEditTransfer(t)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-[11px] border border-amber-300 transition cursor-pointer"
-                              title="Edit Transfer Details"
-                            >
-                              <Edit3 className="w-3 h-3 text-amber-700" />
-                              <span>Edit</span>
-                            </button>
+                      {canAct && (() => {
+                        const rowSrcCaps = getPageCapabilities(user, 'transfers', extractBranchId(t.sourceBranchId) || selectedBranchId);
+                        const rowDstCaps = getPageCapabilities(user, 'transfers', extractBranchId(t.destinationBranchId) || selectedBranchId);
+                        const canMarkReceived =
+                          t.status === 'PENDING' &&
+                          (isReceived || isConsolidated) &&
+                          rowDstCaps.canEdit;
+                        return (
+                          <td className="px-4 py-3.5 text-right">
+                            <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                              {canMarkReceived && (
+                                <button
+                                  onClick={() => {
+                                    setReceivingTransfer(t);
+                                    setReceiveDate(getLocalDateString());
+                                    setReceiveError('');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-[11px] shadow-xs transition cursor-pointer"
+                                  title="Confirm receipt and add funds to receiving branch on acceptance date"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>Mark Received</span>
+                                </button>
+                              )}
+                              {rowSrcCaps.canEdit && (
+                                <button
+                                  onClick={() => handleOpenEditTransfer(t)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-[11px] border border-amber-300 transition cursor-pointer"
+                                  title="Edit Transfer Details"
+                                >
+                                  <Edit3 className="w-3 h-3 text-amber-700" />
+                                  <span>Edit</span>
+                                </button>
+                              )}
 
-                            {canDelete && (
-                              <button
-                                onClick={() => handleDeleteTransfer(t)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[11px] border border-rose-300 transition cursor-pointer"
-                                title="Delete Transfer (Admin Only)"
-                              >
-                                <Trash2 className="w-3 h-3 text-rose-600" />
-                                <span>Delete</span>
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      )}
+                              {canDelete && rowSrcCaps.canDelete && (
+                                <button
+                                  onClick={() => handleDeleteTransfer(t)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[11px] border border-rose-300 transition cursor-pointer"
+                                  title="Delete Transfer"
+                                >
+                                  <Trash2 className="w-3 h-3 text-rose-600" />
+                                  <span>Delete</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        );
+                      })()}
                     </tr>
                   );
                 })
@@ -775,9 +861,12 @@ export const Transfers: React.FC = () => {
                   disabled={transferMutation.isPending}
                   className="px-5 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl font-bold shadow-md shadow-amber-900/20 disabled:opacity-50 cursor-pointer"
                 >
-                  {transferMutation.isPending ? 'Processing...' : 'Complete Transfer'}
+                  {transferMutation.isPending ? 'Initiating...' : 'Initiate Transfer (Deduct Sender Now)'}
                 </button>
               </div>
+              <p className="text-[10px] text-stone-500 font-medium pt-1">
+                Funds are deducted from Sending Branch immediately on Transfer Date and remain Pending until Receiving Branch marks it received.
+              </p>
             </form>
           </div>
         </div>
@@ -929,6 +1018,91 @@ export const Transfers: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Mark Received Confirmation Modal */}
+      {receivingTransfer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+          <div className="bg-[#fffdfa] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-700/30 text-xs">
+            <div className="flex items-center justify-between border-b border-[#ded3be] pb-3">
+              <div>
+                <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-700" />
+                  <span>Confirm Receipt of Transfer</span>
+                </h3>
+                <p className="text-[11px] text-stone-500 mt-0.5 font-mono font-bold">
+                  {receivingTransfer.transferNumber}
+                  {receivingTransfer.counterpartTransferNumber ? ` • Sender Ref: ${receivingTransfer.counterpartTransferNumber}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceivingTransfer(null)}
+                className="p-1 rounded-lg text-stone-400 hover:text-stone-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-1">
+              <p className="font-bold text-stone-900">
+                Amount: <span className="text-emerald-800 text-sm font-black">₹{Number(receivingTransfer.amount || 0).toLocaleString('en-IN')}</span> ({receivingTransfer.accountType})
+              </p>
+              <p className="text-stone-700">
+                From <strong>{receivingTransfer.sourceBranchId?.name}</strong> (Sent{' '}
+                {receivingTransfer.sentDate || receivingTransfer.transferDate
+                  ? new Date(receivingTransfer.sentDate || receivingTransfer.transferDate).toLocaleDateString('en-GB')
+                  : '-'})
+              </p>
+              <p className="text-stone-700">
+                To <strong>{receivingTransfer.destinationBranchId?.name}</strong>
+              </p>
+            </div>
+
+            {receiveError && (
+              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-2.5 rounded-xl font-medium">
+                {receiveError}
+              </p>
+            )}
+
+            <div>
+              <label className="block font-bold text-stone-800 mb-1">Receipt Acceptance Date *</label>
+              <input
+                type="date"
+                required
+                value={receiveDate}
+                onChange={(e) => setReceiveDate(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+              />
+              <p className="text-[10px] text-stone-500 mt-1">
+                Funds will be credited to {receivingTransfer.destinationBranchId?.name}&apos;s vault &amp; ledger strictly on this acceptance date.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be]">
+              <button
+                type="button"
+                onClick={() => setReceivingTransfer(null)}
+                className="px-4 py-2 border border-[#ded3be] rounded-xl font-bold text-stone-700 hover:bg-[#faf6ee] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={receiveTransferMutation.isPending || !receiveDate}
+                onClick={() =>
+                  receiveTransferMutation.mutate({
+                    id: receivingTransfer._id,
+                    receivedDate: receiveDate
+                  })
+                }
+                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-md disabled:opacity-50 cursor-pointer"
+              >
+                {receiveTransferMutation.isPending ? 'Crediting...' : 'Confirm Mark Received'}
+              </button>
+            </div>
           </div>
         </div>
       )}

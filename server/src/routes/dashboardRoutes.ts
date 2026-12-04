@@ -14,15 +14,18 @@ import { getRouteDateForWeekday, invalidateCollectionsCache } from './collection
 import { getPendingOverdueRegister, getPendingOverdueSummary } from '../services/pendingService';
 import { getFullDailyLedger, onLedgerCacheInvalidate } from './cashbookRoutes';
 import { authenticate } from '../middleware/auth';
-import { enforceBranchScope, requirePageAccess, requireRole } from '../middleware/roles';
-import { withTenant } from '../config/tenantContext';
+import { enforceBranchScope, requirePagePermission } from '../middleware/roles';
+import { getMadathukulamConnection, withTenant } from '../config/tenantContext';
+import { resolveScopedBranchId, mapAcrossUserBranches } from '../utils/branchScope';
+import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
+import { ACTIVE_PORTFOLIO_STATUSES, DISBURSED_LOAN_STATUSES } from '../utils/loanStatus';
+import { doesMonthlyScheduleMatchDate } from '../utils/dateUtils';
 
 const router = Router();
 
 router.use(authenticate);
 router.use(enforceBranchScope);
-router.use(requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'));
-router.use(requirePageAccess('dashboard'));
+router.use(requirePagePermission('dashboard', 'VIEW'));
 
 const DASHBOARD_CACHE_TTL_MS = 20 * 1000;
 const dashboardMetricsCache = new Map<string, { metrics: any; expiresAt: number }>();
@@ -36,6 +39,11 @@ export function invalidateDashboardCache(branchId?: any) {
   const bStr = String((branchId as any)?._id || branchId);
   dashboardMetricsCache.delete(bStr);
   dashboardMetricsCache.delete('ALL');
+  for (const key of dashboardMetricsCache.keys()) {
+    if (key.startsWith('ALL:')) {
+      dashboardMetricsCache.delete(key);
+    }
+  }
 }
 
 onLedgerCacheInvalidate(invalidateDashboardCache);
@@ -76,12 +84,12 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     targetBranchId ? Branch.findById(targetBranchId).lean() : Promise.resolve(null),
     Customer.countDocuments(query),
     Group.countDocuments({ ...query, status: 'LIVE' }),
-    Loan.countDocuments({ ...query, status: { $in: ['ACTIVE', 'OVERDUE'] } }),
+    Loan.countDocuments({ ...query, status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] } }),
     Loan.aggregate([
       {
         $match: {
           ...aggBranchMatch,
-          status: { $in: ['ACTIVE', 'OVERDUE', 'CLOSED', 'SETTLED', 'BAD_DEBT'] }
+          status: { $in: [...DISBURSED_LOAN_STATUSES] }
         }
       },
       {
@@ -95,7 +103,7 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
           totalPrincipalOutstanding: {
             $sum: {
               $cond: [
-                { $in: ['$status', ['ACTIVE', 'OVERDUE']] },
+                { $in: ['$status', [...ACTIVE_PORTFOLIO_STATUSES]] },
                 { $ifNull: ['$outstandingPrincipal', 0] },
                 0
               ]
@@ -104,7 +112,7 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
           totalRouteBalance: {
             $sum: {
               $cond: [
-                { $in: ['$status', ['ACTIVE', 'OVERDUE']] },
+                { $in: ['$status', [...ACTIVE_PORTFOLIO_STATUSES]] },
                 {
                   $cond: [
                     { $ne: [{ $type: '$outstandingTotal' }, 'missing'] },
@@ -129,12 +137,32 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
           totalCollectedAmount: {
             $sum: {
               $cond: [
-                { $in: ['$status', ['ACTIVE', 'OVERDUE']] },
+                { $in: ['$status', [...ACTIVE_PORTFOLIO_STATUSES]] },
                 { $ifNull: ['$totalPaid', 0] },
                 {
                   $cond: [
                     { $gt: [{ $ifNull: ['$totalPaid', 0] }, { $add: ['$principal', '$interestAmount'] }] },
-                    { $max: [0, { $subtract: [{ $ifNull: ['$totalPaid', 0] }, { $ifNull: ['$savingsAmount', 0] }] }] },
+                    {
+                      $max: [
+                        0,
+                        {
+                          $subtract: [
+                            { $ifNull: ['$totalPaid', 0] },
+                            {
+                              $min: [
+                                { $ifNull: ['$savingsAmount', 0] },
+                                {
+                                  $subtract: [
+                                    { $ifNull: ['$totalPaid', 0] },
+                                    { $add: ['$principal', '$interestAmount'] }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
                     { $ifNull: ['$totalPaid', 0] }
                   ]
                 }
@@ -146,19 +174,40 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     ]),
     Group.find({
       ...query,
-      collectionDay: currentWeekday,
+      collectionDay: { $in: [currentWeekday, 'MONTHLY'] },
       status: { $ne: 'CLOSED' }
-    }).select('_id').lean(),
+    })
+      .select('_id collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
+      .lean()
+      .then((gs: any[]) =>
+        gs.filter((g) => g.collectionDay !== 'MONTHLY' || doesMonthlyScheduleMatchDate(g, [], todayRouteStart))
+      ),
     getPendingOverdueSummary(targetBranchId || undefined),
     Loan.countDocuments({ ...query, status: 'SUBMITTED' }),
-    targetBranchId ? withTenant('PL', () => BranchTransfer.aggregate([
-      { $match: { destinationBranchId: new mongoose.Types.ObjectId(String(targetBranchId)), status: 'COMPLETED' } },
-      { $group: { _id: null, total: { $sum: '$amount' } } }
-    ])) : Promise.resolve([]),
-    targetBranchId ? withTenant('PL', () => BranchTransfer.aggregate([
-      { $match: { sourceBranchId: new mongoose.Types.ObjectId(String(targetBranchId)), status: 'COMPLETED' } },
-      { $group: { _id: null, total: { $sum: '$amount' } } }
-    ])) : Promise.resolve([]),
+    targetBranchId ? Promise.all([
+      withTenant('PL', () => BranchTransfer.aggregate([
+        { $match: { destinationBranchId: new mongoose.Types.ObjectId(String(targetBranchId)), status: 'COMPLETED', direction: { $ne: 'OUTGOING' } } },
+        { $group: { _id: null, total: { $sum: '$amount' } } }
+      ])),
+      getMadathukulamConnection() ? withTenant('MD', () => BranchTransfer.aggregate([
+        { $match: { destinationBranchId: new mongoose.Types.ObjectId(String(targetBranchId)), status: 'COMPLETED', direction: 'INCOMING' } },
+        { $group: { _id: null, total: { $sum: '$amount' } } }
+      ])) : Promise.resolve([])
+    ]).then(([a, b]) => [{ total: (a[0]?.total || 0) + (b[0]?.total || 0) }]) : Promise.resolve([]),
+    targetBranchId ? Promise.all([
+      withTenant(String(targetBranchId), () => BranchTransfer.aggregate([
+        { $match: { sourceBranchId: new mongoose.Types.ObjectId(String(targetBranchId)), status: { $in: ['PENDING', 'COMPLETED'] }, direction: { $ne: 'INCOMING' } } },
+        { $group: { _id: null, total: { $sum: '$amount' } } }
+      ])),
+      withTenant('PL', () => BranchTransfer.aggregate([
+        { $match: { sourceBranchId: new mongoose.Types.ObjectId(String(targetBranchId)), status: { $in: ['PENDING', 'COMPLETED'] }, direction: { $exists: false } } },
+        { $group: { _id: null, total: { $sum: '$amount' } } }
+      ]))
+    ]).then(([a, b]) => {
+      const sumA = a[0]?.total || 0;
+      const sumB = b[0]?.total || 0;
+      return [{ total: sumA > 0 ? sumA : sumB }];
+    }) : Promise.resolve([]),
     targetBranchId
       ? getFullDailyLedger(targetBranchId, todayDateKey, true, knownBranchCode).catch(() => null)
       : Promise.resolve(null)
@@ -206,7 +255,7 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     const routeLoans = await Loan.find({
       groupId: { $in: routeGroupIds },
       $or: [
-        { status: { $in: ['ACTIVE', 'OVERDUE', 'BAD_DEBT'] } },
+        { status: { $in: [...ACTIVE_PORTFOLIO_STATUSES, 'BAD_DEBT'] } },
         { _id: { $in: paidLoanIds } }
       ]
     }).select('_id status outstandingTotal disbursedDate').lean();
@@ -281,6 +330,35 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     : Math.max(0, selectedBranch?.cashBalance || 0);
   const totalBankBalance = Math.max(0, selectedBranch?.bankBalance || 0);
 
+  // Pending incoming transfers awaiting receiver confirmation at this branch
+  let pendingIncomingTransfers: any[] = [];
+  if (targetBranchId) {
+    const [pendingDocs, allBranchList] = await Promise.all([
+      withTenant(String(targetBranchId), () =>
+        BranchTransfer.find({
+          destinationBranchId: new mongoose.Types.ObjectId(String(targetBranchId)),
+          status: 'PENDING',
+          direction: { $ne: 'OUTGOING' }
+        })
+          .sort({ sentDate: -1, transferDate: -1 })
+          .lean()
+      ),
+      withTenant('PL', () => Branch.find({}).select('_id name code').lean())
+    ]);
+    const bLookup = new Map<string, any>(allBranchList.map((b: any) => [String(b._id), b]));
+    pendingIncomingTransfers = pendingDocs.map((d: any) => ({
+      _id: String(d._id),
+      transferNumber: d.transferNumber,
+      counterpartTransferNumber: d.counterpartTransferNumber || '',
+      amount: d.amount,
+      accountType: d.accountType || 'CASH',
+      purpose: d.purpose || 'Inter-branch funding',
+      sentDate: d.sentDate || d.transferDate,
+      sourceBranch: bLookup.get(String(d.sourceBranchId)) || { _id: String(d.sourceBranchId), name: 'Sender Branch' },
+      destinationBranch: bLookup.get(String(d.destinationBranchId)) || { _id: String(d.destinationBranchId), name: 'Destination Branch' }
+    }));
+  }
+
   return {
     totalCustomers,
     activeGroups,
@@ -306,40 +384,43 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     pendingApprovals,
     totalCashBalance,
     totalBankBalance,
-    interBranchBalance
+    interBranchBalance,
+    pendingIncomingTransfers
   };
 }
 
 router.get('/metrics', async (req: Request, res: Response) => {
   try {
     const { branchId } = req.query;
-    let targetBranchId: any = undefined;
-
-    if (req.user?.role !== 'MAIN_ADMIN' && req.user?.role !== 'BRANCH_ADMIN') {
-      targetBranchId = req.user?.branchId;
-    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
-      targetBranchId = branchId;
-    }
-
-    const cacheKey = targetBranchId ? String(targetBranchId) : 'ALL';
+    const targetBranchId: any = resolveScopedBranchId(req, branchId, 'dashboard');
     const forceRefresh = req.headers['x-force-refresh'] === '1';
-    const cached = forceRefresh ? undefined : dashboardMetricsCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      res.json({ success: true, metrics: cached.metrics });
-      return;
-    }
-
     const todayDateKey = getIstDateKey();
 
     if (targetBranchId) {
+      const cacheKey = String(targetBranchId);
+      const cached = forceRefresh ? undefined : dashboardMetricsCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json({ success: true, metrics: cached.metrics });
+        return;
+      }
       const metrics = await withTenant(String(targetBranchId), () => computeBranchMetrics(targetBranchId, todayDateKey));
       dashboardMetricsCache.set(cacheKey, { metrics, expiresAt: Date.now() + DASHBOARD_CACHE_TTL_MS });
       res.json({ success: true, metrics });
       return;
     }
 
-    // Consolidated across all active branches
-    const branches = await withTenant('PL', () => Branch.find({ active: true }).select('_id code').lean());
+    // Consolidated across permitted active branches
+    const allBranches = await withTenant('PL', () => Branch.find({ active: true }).select('_id code').sort({ createdAt: 1 }).lean());
+    const branches = allBranches.filter((b: any) =>
+      req.user?.role === 'MAIN_ADMIN' || hasMinPermission(getUserPagePermission(req.user, 'dashboard', b._id), 'VIEW')
+    );
+    const cacheKey = `ALL:${branches.map((b: any) => String(b._id)).join(',')}`;
+    const cached = forceRefresh ? undefined : dashboardMetricsCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ success: true, metrics: cached.metrics });
+      return;
+    }
+
     const perBranchMetrics = await Promise.all(
       branches.map((b: any) => withTenant(String(b._id), () => computeBranchMetrics(b._id, todayDateKey, b.code)))
     );
@@ -381,10 +462,11 @@ router.get('/metrics', async (req: Request, res: Response) => {
       pendingApprovals: sumField('pendingApprovals'),
       totalCashBalance,
       totalBankBalance: sumField('totalBankBalance'),
-      interBranchBalance: 0
+      interBranchBalance: 0,
+      pendingIncomingTransfers: perBranchMetrics.flatMap((m: any) => m.pendingIncomingTransfers || [])
     };
 
-    dashboardMetricsCache.set('ALL', { metrics: consolidatedMetrics, expiresAt: Date.now() + DASHBOARD_CACHE_TTL_MS });
+    dashboardMetricsCache.set(cacheKey, { metrics: consolidatedMetrics, expiresAt: Date.now() + DASHBOARD_CACHE_TTL_MS });
     res.json({ success: true, metrics: consolidatedMetrics });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -445,13 +527,7 @@ async function computeTenantCharts(targetBranchId?: any) {
 router.get('/charts', async (req: Request, res: Response) => {
   try {
     const { branchId } = req.query;
-    let targetBranchId: any = undefined;
-
-    if (req.user?.role !== 'MAIN_ADMIN' && req.user?.role !== 'BRANCH_ADMIN') {
-      targetBranchId = req.user?.branchId;
-    } else if (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL') {
-      targetBranchId = branchId;
-    }
+    const targetBranchId: any = resolveScopedBranchId(req, branchId, 'dashboard');
 
     let weekdayDistribution: any[] = [];
     let ageingBuckets: any[] = [];
@@ -467,55 +543,61 @@ router.get('/charts', async (req: Request, res: Response) => {
       recentPayments = data.recentPayments;
       priorityFollowups = data.priorityFollowups;
     } else {
-      const [plData, mdData] = await Promise.all([
-        withTenant('PL', () => computeTenantCharts(undefined)),
-        withTenant('MD', () => computeTenantCharts(undefined))
-      ]);
+      const branchResults = await mapAcrossUserBranches(req, branchId, 'dashboard', (b) =>
+        computeTenantCharts(b._id || undefined)
+      );
 
       const weekdayMap = new Map<string, { _id: string; count: number; totalMembers: number }>();
-      for (const item of [...plData.weekdayDistribution, ...mdData.weekdayDistribution]) {
-        const cur = weekdayMap.get(item._id) || { _id: item._id, count: 0, totalMembers: 0 };
-        cur.count += item.count || 0;
-        cur.totalMembers += item.totalMembers || 0;
-        weekdayMap.set(item._id, cur);
-      }
-      weekdayDistribution = Array.from(weekdayMap.values());
-
-      ageingBuckets = ['1 Week', '2 Weeks', '3 Weeks', '4+ Weeks'].map(bucket => ({
-        bucket,
-        amount: (plData.ageing[bucket] || 0) + (mdData.ageing[bucket] || 0)
-      }));
-
+      const ageingMap: Record<string, number> = { '1 Week': 0, '2 Weeks': 0, '3 Weeks': 0, '4+ Weeks': 0 };
       const statusMap = new Map<string, { _id: string; count: number; totalPrincipal: number }>();
-      for (const s of [...plData.loanStatuses, ...mdData.loanStatuses]) {
-        const cur = statusMap.get(s._id) || { _id: s._id, count: 0, totalPrincipal: 0 };
-        cur.count += s.count || 0;
-        cur.totalPrincipal += s.totalPrincipal || 0;
-        statusMap.set(s._id, cur);
-      }
-      loanStatuses = Array.from(statusMap.values());
+      const allRecentPayments: any[] = [];
+      const allPriorityFollowups: any[] = [];
 
-      recentPayments = [...plData.recentPayments, ...mdData.recentPayments]
+      for (const brData of branchResults) {
+        for (const item of brData.weekdayDistribution) {
+          const cur = weekdayMap.get(item._id) || { _id: item._id, count: 0, totalMembers: 0 };
+          cur.count += item.count || 0;
+          cur.totalMembers += item.totalMembers || 0;
+          weekdayMap.set(item._id, cur);
+        }
+        for (const bucket of ['1 Week', '2 Weeks', '3 Weeks', '4+ Weeks']) {
+          ageingMap[bucket] += brData.ageing[bucket] || 0;
+        }
+        for (const s of brData.loanStatuses) {
+          const cur = statusMap.get(s._id) || { _id: s._id, count: 0, totalPrincipal: 0 };
+          cur.count += s.count || 0;
+          cur.totalPrincipal += s.totalPrincipal || 0;
+          statusMap.set(s._id, cur);
+        }
+        allRecentPayments.push(...brData.recentPayments);
+        allPriorityFollowups.push(...brData.priorityFollowups);
+      }
+
+      weekdayDistribution = Array.from(weekdayMap.values());
+      ageingBuckets = ['1 Week', '2 Weeks', '3 Weeks', '4+ Weeks'].map((bucket) => ({
+        bucket,
+        amount: ageingMap[bucket] || 0
+      }));
+      loanStatuses = Array.from(statusMap.values());
+      recentPayments = allRecentPayments
         .sort((a: any, b: any) => new Date(b.paymentDate).getTime() - new Date(a.paymentDate).getTime())
         .slice(0, 8);
-
-      priorityFollowups = [...plData.priorityFollowups, ...mdData.priorityFollowups]
+      priorityFollowups = allPriorityFollowups
         .sort((a: any, b: any) => (b.overdueWeeks - a.overdueWeeks) || (b.actualPending - a.actualPending))
         .slice(0, 6);
     }
 
-    // Branch performance comparison (for Admin / Manager)
+    // Branch performance comparison (for users with dashboard permission)
     const branchComparison: any[] = [];
     const todayDateKey = getIstDateKey();
-    if (req.user?.role === 'MAIN_ADMIN' || req.user?.role === 'BRANCH_ADMIN' || req.user?.role === 'BRANCH_MANAGER') {
-      const branchFilter: any = { active: true };
-      if (req.user?.role === 'BRANCH_MANAGER' && req.user?.branchId) {
-        branchFilter._id = req.user.branchId;
-      }
-      const branches = await withTenant('PL', () => Branch.find(branchFilter).lean());
+    const allBranches = await withTenant('PL', () => Branch.find({ active: true }).lean());
+    const branches = allBranches.filter((b: any) =>
+      req.user?.role === 'MAIN_ADMIN' || hasMinPermission(getUserPagePermission(req.user, 'dashboard', b._id), 'VIEW')
+    );
+    if (branches.length > 0) {
       for (const b of branches) {
         await withTenant(String(b._id), async () => {
-          const bLoans = await Loan.countDocuments({ branchId: b._id, status: { $in: ['ACTIVE', 'OVERDUE'] } });
+          const bLoans = await Loan.countDocuments({ branchId: b._id, status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] } });
           const bCust = await Customer.countDocuments({ branchId: b._id });
           let realCash = Math.max(0, b.cashBalance || 0);
           try {

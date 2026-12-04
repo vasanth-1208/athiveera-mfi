@@ -10,7 +10,8 @@ export type LoanStatus =
   | 'REJECTED' 
   | 'DISBURSED' 
   | 'ACTIVE' 
-  | 'OVERDUE' 
+  | 'LIVE_OD'
+  | 'CLOSED_OD'
   | 'CLOSED' 
   | 'SETTLED'
   | 'BAD_DEBT';
@@ -118,7 +119,7 @@ const LoanSchema: Schema = new Schema(
     disbursedDate: { type: Date, default: null },
     status: { 
       type: String, 
-      enum: ['DRAFT', 'SUBMITTED', 'PENDING_VERIFICATION', 'VERIFIED', 'APPROVED', 'REJECTED', 'DISBURSED', 'ACTIVE', 'OVERDUE', 'CLOSED', 'SETTLED', 'BAD_DEBT'], 
+      enum: ['DRAFT', 'SUBMITTED', 'PENDING_VERIFICATION', 'VERIFIED', 'APPROVED', 'REJECTED', 'DISBURSED', 'ACTIVE', 'LIVE_OD', 'CLOSED_OD', 'CLOSED', 'SETTLED', 'BAD_DEBT'], 
       default: 'ACTIVE' 
     },
     assignedStaffId: { type: Schema.Types.ObjectId, ref: 'User', default: null },

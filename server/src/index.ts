@@ -21,6 +21,8 @@ import dashboardRoutes from './routes/dashboardRoutes';
 import enquiryRoutes from './routes/enquiryRoutes';
 import loanTierRoutes from './routes/loanTierRoutes';
 import masterDataRoutes from './routes/masterDataRoutes';
+import logRoutes from './routes/logRoutes';
+import notificationRoutes from './routes/notificationRoutes';
 import { tenantMiddleware } from './config/tenantContext';
 
 export const app = express();
@@ -90,6 +92,8 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/enquiries', enquiryRoutes);
 app.use('/api/loan-tiers', loanTierRoutes);
 app.use('/api/master-data', masterDataRoutes);
+app.use('/api/logs', logRoutes);
+app.use('/api/notifications', notificationRoutes);
 
 // Error Handler
 app.use(errorHandler);

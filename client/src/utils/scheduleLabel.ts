@@ -38,10 +38,25 @@ export function formatMonthlyScheduleLabel(obj?: MonthlyScheduleInfo | null): st
 
 export function isMonthlyLoan(loan?: any): boolean {
   if (!loan) return false;
-  const grp = typeof loan.groupId === 'object' ? loan.groupId : null;
+  const grp = typeof loan.groupId === 'object' ? loan.groupId : (typeof loan.group === 'object' ? loan.group : null);
   const routeDay = String(grp?.collectionDay || loan.collectionDay || '').toUpperCase();
   const freq = String(loan.repaymentFrequency || '').toUpperCase();
   return routeDay === 'MONTHLY' || freq === 'MONTHLY';
+}
+
+export function getInstallmentUnits(loan?: any) {
+  const monthly = isMonthlyLoan(loan);
+  return {
+    isMonthly: monthly,
+    singular: monthly ? 'Month' : 'Week',
+    plural: monthly ? 'Months' : 'Weeks',
+    lowerSingular: monthly ? 'month' : 'week',
+    lowerPlural: monthly ? 'months' : 'weeks',
+    shortCode: monthly ? 'M' : 'W',
+    shortLower: monthly ? 'm' : 'w',
+    shortAbbr: monthly ? 'Mo' : 'Wk',
+    shortAbbrPlural: monthly ? 'Mos' : 'Wks',
+  };
 }
 
 /**

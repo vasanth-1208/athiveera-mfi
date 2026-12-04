@@ -203,19 +203,21 @@ export async function prefetchStaffRoutesForOffline(
       // ignore if offline
     }
 
-    // Prioritize today's weekday first, then prefetch remaining routes 2 at a time to avoid saturating mobile bandwidth
+    // Prioritize today's weekday first, then prefetch remaining routes + MONTHLY to match Collections queryKey
     const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
     const todayDay = dayNames[new Date().getDay()];
-    const orderedDays = [todayDay, ...DAYS_OF_WEEK.filter((d) => d !== todayDay)];
+    const orderedDays = [todayDay, ...DAYS_OF_WEEK.filter((d) => d !== todayDay), 'MONTHLY'];
 
     const prefetchDay = async (day: string) => {
-      const routeDate = getDateForDayInWeek(todayStr, day);
-      const queryKey = ['dailySheet', opts.branchId, day, 'ALL', routeDate];
+      const routeDate = day === 'MONTHLY' ? todayStr : getDateForDayInWeek(todayStr, day);
+      const queryKey = ['dailySheet', opts.branchId, day, 'ALL', routeDate, todayStr, 'LIVE'];
       try {
         const data = await api.getDailySheet({
           branchId: opts.branchId,
           weekday: day,
-          date: routeDate
+          date: routeDate,
+          collectionDate: todayStr,
+          mode: 'LIVE'
         });
         if (data?.success) {
           queryClient.setQueryData(queryKey, data);
@@ -287,8 +289,8 @@ export async function syncOfflineOutbox(
     }
 
     const allItems = await getOutboxItems(opts.userId, opts.branchId);
-    // Sync PENDING or FAILED transport retries (leave CONFLICT for explicit user review)
-    const toSync = allItems.filter((item) => item.status === 'PENDING' || item.status === 'FAILED');
+    // Sync PENDING, FAILED, or interrupted SYNCING retries (idempotent via clientMutationId)
+    const toSync = allItems.filter((item) => item.status === 'PENDING' || item.status === 'FAILED' || item.status === 'SYNCING');
 
     if (toSync.length === 0) {
       return { synced: 0, alreadySynced: 0, conflicts: 0, failed: 0, syncedReceipts: [] };

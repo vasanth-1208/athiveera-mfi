@@ -3,6 +3,10 @@ import { registerTenantSchema } from '../config/tenantContext';
 
 export type UserRole = 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF';
 
+export type PermissionLevel = 'NONE' | 'VIEW' | 'EDIT' | 'DELETE';
+
+export type BranchPermissionsMap = Record<string, Record<string, PermissionLevel>>;
+
 export interface IUser extends Document {
   username: string;
   passwordHash: string;
@@ -12,6 +16,7 @@ export interface IUser extends Document {
   phone: string;
   active: boolean;
   allowedPages?: string[];
+  branchPermissions?: BranchPermissionsMap;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -30,7 +35,8 @@ const UserSchema: Schema = new Schema(
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', default: null },
     phone: { type: String, default: '' },
     active: { type: Boolean, default: true },
-    allowedPages: { type: [String], default: [] }
+    allowedPages: { type: [String], default: [] },
+    branchPermissions: { type: Schema.Types.Mixed, default: {} }
   },
   { timestamps: true }
 );

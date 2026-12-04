@@ -11,8 +11,7 @@ import {
   Sliders
 } from 'lucide-react';
 import { api } from '../services/api';
-import { useAuth } from '../context/AuthContext';
-import { useBranch } from '../context/BranchContext';
+import { usePagePermission } from '../hooks/usePagePermission';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 
@@ -24,6 +23,21 @@ interface SlabItem {
   savings: number;
   total: number;
 }
+
+const DEFAULT_TIER_CODES = new Set([
+  'TIER_10K_17W',
+  'TIER_15K_25W',
+  'TIER_20K_32W',
+  'TIER_25K_42W',
+  'TIER_30K_52W',
+  'TIER_35K_60W',
+  'TIER_30K_40W_BIZ',
+  'MONTHLY_25K_12M',
+  'MONTHLY_30K_15M',
+  'MONTHLY_35K_15M',
+  'MONTHLY_40K_15M',
+  'MONTHLY_40K_12M'
+]);
 
 interface LoanTierItem {
   _id: string;
@@ -44,10 +58,7 @@ interface LoanTierItem {
 }
 
 export const LoanTiers: React.FC = () => {
-  const { isReadOnlyBranch } = useBranch();
-  const { isAdmin, isBranchAdmin, isManager } = useAuth();
-  const isManagerOrAdmin = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
-  const canDelete = !isReadOnlyBranch && isAdmin;
+  const { canCreate, canEdit, canDelete } = usePagePermission('loan-tiers');
   const queryClient = useQueryClient();
 
   const [filterTab, setFilterTab] = useState<'ALL' | 'WEEKLY' | 'MONTHLY' | 'SPECIAL'>('ALL');
@@ -158,7 +169,7 @@ export const LoanTiers: React.FC = () => {
 
   const handleAddSlab = () => {
     setFormData(prev => {
-      const isMon = prev.frequency === 'MONTHLY' || prev.code.toUpperCase().startsWith('MONTHLY');
+      const isMon = prev.frequency ? prev.frequency === 'MONTHLY' : prev.code.toUpperCase().startsWith('MONTHLY');
       const last = prev.slabs[prev.slabs.length - 1];
       const nextFrom = last ? last.toWeek + 1 : 1;
       const nextTo = isMon ? nextFrom : nextFrom + 9;
@@ -204,10 +215,19 @@ export const LoanTiers: React.FC = () => {
     e.preventDefault();
     if (!formData.name.trim()) return alert('Tier name is required.');
     if (formData.slabs.length === 0) return alert('At least one amortization slab is required.');
-    for (const s of formData.slabs) {
-      if (s.fromWeek > s.toWeek || s.fromWeek < 1 || s.principal < 0 || s.interest < 0 || (s.savings || 0) < 0) {
+    const sortedSlabs = [...formData.slabs].sort((a, b) => a.fromWeek - b.fromWeek);
+    let expectedNext = 1;
+    for (const s of sortedSlabs) {
+      if (!Number.isInteger(s.fromWeek) || !Number.isInteger(s.toWeek) || s.fromWeek > s.toWeek || s.fromWeek < 1 || s.principal < 0 || s.interest < 0 || (s.savings || 0) < 0) {
         return alert('Please fix invalid slab week range or negative amounts before saving.');
       }
+      if (s.fromWeek < expectedNext) {
+        return alert(`Overlapping slab range at ${unitShort} ${s.fromWeek}–${s.toWeek} (previous slab ended at ${unitShort} ${expectedNext - 1}).`);
+      }
+      if (s.fromWeek > expectedNext) {
+        return alert(`Gap in slab sequence before ${unitShort} ${s.fromWeek} (expected ${unitShort} ${expectedNext}).`);
+      }
+      expectedNext = s.toWeek + 1;
     }
     if (!isPrincipalMatched) {
       return alert(`Slab principal sum (₹${calcPrincipalSum.toLocaleString('en-IN')}) must equal Principal (₹${Number(formData.principal).toLocaleString('en-IN')}).`);
@@ -222,7 +242,7 @@ export const LoanTiers: React.FC = () => {
       docCharges: Number(formData.docCharges),
       sortOrder: Number(formData.sortOrder),
       isActive: formData.isActive,
-      slabs: formData.slabs
+      slabs: sortedSlabs
     };
 
     if (editingTierId) {
@@ -232,7 +252,7 @@ export const LoanTiers: React.FC = () => {
     }
   };
 
-  const isFormMonthly = formData.frequency === 'MONTHLY' || formData.code.toUpperCase().startsWith('MONTHLY');
+  const isFormMonthly = formData.frequency ? formData.frequency === 'MONTHLY' : formData.code.toUpperCase().startsWith('MONTHLY');
   const unitShort = isFormMonthly ? 'Mo' : 'Wk';
   const unitPlural = isFormMonthly ? 'Months' : 'Weeks';
 
@@ -243,8 +263,9 @@ export const LoanTiers: React.FC = () => {
     if (statusFilter === 'ACTIVE' && t.isActive === false) return false;
     if (statusFilter === 'INACTIVE' && t.isActive !== false) return false;
     if (filterTab === 'ALL') return true;
-    if (filterTab === 'WEEKLY') return t.frequency === 'WEEKLY' && t.category !== 'SPECIAL';
-    if (filterTab === 'MONTHLY') return t.frequency === 'MONTHLY' || t.code.startsWith('MONTHLY');
+    const isTierMonthly = t.frequency ? t.frequency === 'MONTHLY' : t.code.startsWith('MONTHLY');
+    if (filterTab === 'WEEKLY') return !isTierMonthly && t.category !== 'SPECIAL';
+    if (filterTab === 'MONTHLY') return isTierMonthly;
     if (filterTab === 'SPECIAL') return t.category === 'SPECIAL';
     return true;
   });
@@ -272,11 +293,11 @@ export const LoanTiers: React.FC = () => {
             <h2 className="text-2xl font-black text-stone-900 tracking-tight">Loan Tiers & Slab Management</h2>
           </div>
           <p className="text-xs text-stone-500 font-medium mt-1">
-            Canonical loan product tiers from <strong className="text-stone-800">NEW LOAN INT.xlsx</strong> with graduated weekly repayment distributions. Any modification updates the defaults when creating new loans.
+            Standardized loan product tiers with graduated weekly and monthly repayment distributions. Any modification updates the defaults when creating new loans.
           </p>
         </div>
 
-        {isManagerOrAdmin && (
+        {canCreate && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -465,7 +486,7 @@ export const LoanTiers: React.FC = () => {
                               {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                             </button>
 
-                            {isManagerOrAdmin && (
+                            {canEdit && (
                               <button
                                 type="button"
                                 onClick={() => handleOpenEdit(tier)}
@@ -476,7 +497,7 @@ export const LoanTiers: React.FC = () => {
                               </button>
                             )}
 
-                            {canDelete && tier.code.startsWith('TIER_CUSTOM') && (
+                            {canDelete && !DEFAULT_TIER_CODES.has(tier.code) && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -506,7 +527,7 @@ export const LoanTiers: React.FC = () => {
                                     : `Graduated Installment Schedule (${tier.tenureWeeks} Total Weeks)`}
                                 </h4>
                                 <span className="text-[11px] text-stone-500 font-medium">
-                                  Standard microfinance graduated structure from NEW LOAN INT.xlsx
+                                  Standard microfinance graduated repayment slab structure
                                 </span>
                               </div>
 

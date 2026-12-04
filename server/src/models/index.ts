@@ -15,3 +15,6 @@ export * from './LoanTier';
 export * from './Counter';
 export * from './Denomination';
 export * from './DailyLedgerSnapshot';
+export * from './CollectionDeletionRequest';
+export * from './AuditLog';
+export * from './Notification';

@@ -732,7 +732,9 @@ export const WeeklyGroupsRegisterTable: React.FC<WeeklyGroupsRegisterTableProps>
                           ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
                           : g.status === 'PARTIAL'
                             ? 'bg-amber-100 text-amber-900 border-amber-300'
-                            : 'bg-rose-100 text-rose-800 border-rose-300'
+                            : g.status === 'NO DUES'
+                              ? 'bg-stone-100 text-stone-600 border-stone-300'
+                              : 'bg-rose-100 text-rose-800 border-rose-300'
                       }`}
                     >
                       {g.status}

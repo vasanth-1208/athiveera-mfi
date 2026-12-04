@@ -19,18 +19,19 @@ import { api } from '../services/api';
 import { formatProductTierName } from './Loans';
 import { useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
-import { getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
+import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
 
 export const CustomerDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { isReadOnlyBranch } = useBranch();
-  const { isAdmin, isBranchAdmin, isManager } = useAuth();
-  const isManagerOrAdmin = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
-  const canDelete = !isReadOnlyBranch && isAdmin;
+  const { selectedBranchId } = useBranch();
+  const { user } = useAuth();
+  const { canEdit: pageCanEdit, canDelete: pageCanDelete } = usePagePermission('customers');
 
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editFormData, setEditFormData] = useState({
@@ -133,11 +134,19 @@ export const CustomerDetail: React.FC = () => {
   };
 
   const customer = data?.customer;
+  const custCaps = customer
+    ? getPageCapabilities(user, 'customers', extractBranchId(customer.branchId) || selectedBranchId)
+    : { canEdit: pageCanEdit, canDelete: pageCanDelete };
+  const canEditCustomer = custCaps.canEdit;
+  const canDelete = custCaps.canDelete;
   const loans = data?.loans || [];
   const activeLoan = data?.activeLoan;
 
-  // Derive effective loan ID to view: selected loan or active loan or first loan
-  const effectiveLoanId = selectedLoanId || activeLoan?._id || loans[0]?._id;
+  // Derive effective loan ID to view: selected loan (only if still present in this customer's loans) or active loan or first loan
+  const effectiveLoanId =
+    (selectedLoanId && loans.some((l: any) => l._id === selectedLoanId) ? selectedLoanId : null) ||
+    activeLoan?._id ||
+    loans[0]?._id;
 
   // Fetch full details, installments and payments for the selected cycle
   const { data: loanDetailData } = useQuery({
@@ -207,7 +216,7 @@ export const CustomerDetail: React.FC = () => {
         </Link>
 
         <div className="flex items-center gap-2">
-          {isManagerOrAdmin && (
+          {canEditCustomer && (
             <button
               onClick={handleOpenEdit}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-xl text-xs border border-amber-300 transition cursor-pointer shadow-xs"
@@ -516,7 +525,7 @@ export const CustomerDetail: React.FC = () => {
             <table className="w-full text-left text-[11px] table-auto">
               <thead className="bg-slate-100 text-slate-600 text-[10px] font-semibold uppercase tracking-wide sticky top-0 border-b border-slate-200 z-10">
                 <tr>
-                  <SortableTh label="Wk" sortKey="installmentNumber" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
+                  <SortableTh label={getInstallmentUnits(currentLoan).shortAbbr} sortKey="installmentNumber" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
                   <SortableTh label="Due Date" sortKey="dueDate" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
                   <SortableTh label="Collected Date" sortKey="paidDate" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
                   <SortableTh label="Expected" sortKey="expectedAmount" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
@@ -531,7 +540,7 @@ export const CustomerDetail: React.FC = () => {
               <tbody className="divide-y divide-slate-100">
                 {sortedInstallments.map((inst: any) => (
                   <tr key={inst._id} className="hover:bg-slate-50/80 transition">
-                    <td className="px-2 py-2 font-mono font-bold text-slate-700 whitespace-nowrap">W{inst.installmentNumber}</td>
+                    <td className="px-2 py-2 font-mono font-bold text-slate-700 whitespace-nowrap">{getInstallmentUnits(currentLoan).shortCode}{inst.installmentNumber}</td>
                     <td className="px-2 py-2 text-slate-600 font-mono whitespace-nowrap">
                       {new Date(inst.dueDate).toLocaleDateString('en-IN')}
                     </td>

@@ -4,7 +4,7 @@ import { User } from '../models/User';
 import { Loan } from '../models/Loan';
 import { Customer } from '../models/Customer';
 import { authenticate } from '../middleware/auth';
-import { requireRole } from '../middleware/roles';
+import { assertBranchActionPermission, requirePagePermission } from '../middleware/roles';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { invalidateBranchScopeCache } from '../utils/branchScope';
 import { withTenant } from '../config/tenantContext';
@@ -35,7 +35,7 @@ router.get('/:id', async (req: Request, res: Response) => {
   }
 });
 
-router.post('/', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) => {
+router.post('/', requirePagePermission('branches', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const { code, name, address, phone } = req.body;
     const branch = await Branch.create({ code, name, address, phone });
@@ -47,8 +47,8 @@ router.post('/', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) 
   }
 });
 
-// Update branch (MAIN_ADMIN only)
-router.put('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) => {
+// Update branch (Requires EDIT permission on 'branches')
+router.put('/:id', requirePagePermission('branches', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { code, name, address, phone, cashBalance, bankBalance, active } = req.body;
     const branch = await Branch.findById(req.params.id);
@@ -56,6 +56,7 @@ router.put('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Response
       res.status(404).json({ success: false, message: 'Branch not found' });
       return;
     }
+    if (!assertBranchActionPermission(req, res, 'branches', 'EDIT', branch._id)) return;
 
     if (code) branch.code = code;
     if (name) branch.name = name;
@@ -80,14 +81,15 @@ router.put('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Response
   }
 });
 
-// Delete branch (MAIN_ADMIN only)
-router.delete('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) => {
+// Delete branch (Requires DELETE permission on 'branches')
+router.delete('/:id', requirePagePermission('branches', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const branch = await Branch.findById(req.params.id);
     if (!branch) {
       res.status(404).json({ success: false, message: 'Branch not found' });
       return;
     }
+    if (!assertBranchActionPermission(req, res, 'branches', 'DELETE', branch._id)) return;
 
     const userCount = await User.countDocuments({ branchId: branch._id });
     const [loanCount, custCount] = await withTenant(String(branch._id), () => Promise.all([

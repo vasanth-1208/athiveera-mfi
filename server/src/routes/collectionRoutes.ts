@@ -8,18 +8,59 @@ import { Branch } from '../models/Branch';
 import { FollowUp } from '../models/FollowUp';
 import { User } from '../models/User';
 import { CashTransaction } from '../models/CashTransaction';
+import { CollectionDeletionRequest } from '../models/CollectionDeletionRequest';
+import { AuditLog } from '../models/AuditLog';
 import { recordCashbookEntry } from '../services/cashbookService';
 import { getNextReceiptNumber } from '../services/receiptService';
+import { createNotification } from '../services/notificationService';
 import { invalidateLedgerCache, onLedgerCacheInvalidate } from './cashbookRoutes';
+import { invalidateDashboardCache } from './dashboardRoutes';
 import { tenantContext, withTenant } from '../config/tenantContext';
-import { attachBranchRef, findTenantForId, mapAcrossBranches, resolveScopedBranchId } from '../utils/branchScope';
+import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { authenticate } from '../middleware/auth';
-import { assertOwnBranch, enforceBranchScope, requireRole } from '../middleware/roles';
+import {
+  assertBranchActionPermission,
+  enforceBranchScope,
+  extractBranchIdString,
+  getRequestTargetBranchId,
+  requirePagePermission
+} from '../middleware/roles';
+import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
+import {
+  ACTIVE_PORTFOLIO_STATUSES,
+  getIstTodayDateKey,
+  isLastInstallmentCrossed,
+  isOverdueLoanStatus,
+  resolveOverdueLoanStatus
+} from '../utils/loanStatus';
+import { doesMonthlyScheduleMatchDate, getIstTodayNoonUtc, getIstTodayStartUtc } from '../utils/dateUtils';
 
 const router = Router();
 
 router.use(authenticate);
 router.use(enforceBranchScope);
+router.use((req: Request, res: Response, next) => {
+  if (req.path.startsWith('/reversal-requests')) {
+    if (req.user?.role === 'MAIN_ADMIN') {
+      next();
+      return;
+    }
+    const reqTarget = getRequestTargetBranchId(req);
+    const targetBranchId = reqTarget || extractBranchIdString(req.user?.branchId) || 'ALL';
+    const hasLogsView = hasMinPermission(getUserPagePermission(req.user, 'logs', targetBranchId), 'VIEW');
+    const hasCollectionsView = hasMinPermission(getUserPagePermission(req.user, 'collections', targetBranchId), 'VIEW');
+    if (hasLogsView || hasCollectionsView) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      success: false,
+      message: "Forbidden: You do not have VIEW access to 'logs' or 'collections' in this branch"
+    });
+    return;
+  }
+  requirePagePermission('collections', 'VIEW')(req, res, next);
+});
 
 const COLLECTIONS_CACHE_TTL_MS = 25 * 1000;
 const collectionsSheetCache = new Map<string, { payload: any; expiresAt: number }>();
@@ -95,7 +136,7 @@ async function resolveSheetStaffFilter(req: Request, queryStaffId: any) {
           { assignedStaffId: staffUser.id || staffUser._id },
           { assignedStaffName: { $in: staffNameRegexes } }
         ],
-        status: { $in: ['ACTIVE', 'OVERDUE'] }
+        status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] }
       }).distinct('groupId');
 
       groupStaffOr = [
@@ -217,7 +258,9 @@ async function fetchRouteEntities(opts: {
     return {
       loansByGroup: new Map<string, any[]>(),
       paymentsByGroup: new Map<string, any[]>(),
-      installmentsByLoan: new Map<string, any[]>()
+      installmentsByLoan: new Map<string, any[]>(),
+      pendingReversalPaymentIds: new Set<string>(),
+      offDatePaymentByInstId: new Map<string, any>()
     };
   }
 
@@ -228,7 +271,7 @@ async function fetchRouteEntities(opts: {
         { disbursedDate: null }
       ]
     },
-    { status: { $in: ['ACTIVE', 'OVERDUE'] } }
+    { status: { $in: [...ACTIVE_PORTFOLIO_STATUSES, 'BAD_DEBT'] } }
   ];
   if (effectiveStaffId) {
     baseLoanAnd.push({
@@ -264,8 +307,7 @@ async function fetchRouteEntities(opts: {
   if (missingPaidLoanIds.length > 0) {
     const extraPaidLoans = await Loan.find({
       _id: { $in: missingPaidLoanIds },
-      groupId: { $in: groupIds },
-      status: { $ne: 'BAD_DEBT' }
+      groupId: { $in: groupIds }
     })
       .select(ROUTE_LOAN_SELECT)
       .populate('customerId', ROUTE_CUSTOMER_SELECT)
@@ -275,6 +317,61 @@ async function fetchRouteEntities(opts: {
 
   const allLoanIds = allLoans.map(l => l._id);
   const installmentsByLoan = await fetchInstallmentsByLoanForRoute(allLoanIds, rangeStart, rangeEnd, todayMidnight);
+
+  const routePaidLoanIdSet = new Set(allRoutePayments.map(p => String(p.loanId)));
+  const offDatePaidInstIds: any[] = [];
+  for (const [lId, instList] of installmentsByLoan.entries()) {
+    if (routePaidLoanIdSet.has(lId)) continue;
+    for (const inst of instList) {
+      if (inst.status === 'PAID' && inst.dueDate) {
+        const dTime = new Date(inst.dueDate).getTime();
+        if (dTime >= rangeStart.getTime() && dTime <= rangeEnd.getTime()) {
+          offDatePaidInstIds.push(inst._id);
+        }
+      }
+    }
+  }
+
+  const offDatePayments =
+    offDatePaidInstIds.length > 0
+      ? await Payment.find({
+          'allocations.installmentId': { $in: offDatePaidInstIds },
+          isReversed: false
+        })
+          .select('loanId amount receiptNumber paymentDate paymentMethod allocations.installmentId')
+          .sort({ paymentDate: -1, createdAt: -1 })
+          .lean()
+      : [];
+
+  const offDatePaymentByInstId = new Map<string, any>();
+  const offDateInstIdSet = new Set(offDatePaidInstIds.map(String));
+  for (const p of offDatePayments) {
+    for (const alloc of (p as any).allocations || []) {
+      const iKey = String(alloc.installmentId || '');
+      if (offDateInstIdSet.has(iKey) && !offDatePaymentByInstId.has(iKey)) {
+        offDatePaymentByInstId.set(iKey, p);
+      }
+    }
+  }
+
+  const allPaymentIdsToCheck = [
+    ...allRoutePayments.map(p => p._id),
+    ...offDatePayments.map(p => p._id)
+  ].filter(Boolean);
+
+  const pendingReversalDocs =
+    allPaymentIdsToCheck.length > 0
+      ? await CollectionDeletionRequest.find({
+          paymentId: { $in: allPaymentIdsToCheck },
+          status: 'PENDING'
+        })
+          .select('paymentId')
+          .lean()
+      : [];
+
+  const pendingReversalPaymentIds = new Set<string>(
+    pendingReversalDocs.map((r: any) => String(r.paymentId))
+  );
 
   const loansByGroup = new Map<string, any[]>();
   allLoans.forEach(l => {
@@ -290,7 +387,7 @@ async function fetchRouteEntities(opts: {
     paymentsByGroup.get(gid)!.push(p);
   });
 
-  return { loansByGroup, paymentsByGroup, installmentsByLoan };
+  return { loansByGroup, paymentsByGroup, installmentsByLoan, pendingReversalPaymentIds, offDatePaymentByInstId };
 }
 
 /**
@@ -338,33 +435,6 @@ export function getRouteDateForWeekday(weekday: string, refDate: Date = new Date
   return { targetDate, startOfDay, endOfDay };
 }
 
-/**
- * Checks whether a Monthly-frequency group or loan is scheduled to collect on a given calendar targetDate.
- * Supports DATE_OF_MONTH (e.g. 4th, 5th — capped at last day of shorter months) and
- * DAY_OF_WEEK_PATTERN (e.g. 2nd Thursday, 2nd Tuesday — strict ordinal weekday matching).
- */
-function doesMonthlyScheduleMatchDate(grp: any, grpLoans: any[], targetDate: Date): boolean {
-  const ref = (grp && grp.collectionDay === 'MONTHLY' && grp.monthlyScheduleType)
-    ? grp
-    : (grpLoans.find((l: any) => (l.repaymentFrequency === 'MONTHLY' || l.collectionDay === 'MONTHLY') && l.monthlyScheduleType) || grp);
-  if (!ref) return false;
-  const schedType = ref.monthlyScheduleType;
-  if (schedType === 'DATE_OF_MONTH') {
-    const dom = Number(ref.monthlyDayOfMonth || 5);
-    const daysInMonth = new Date(Date.UTC(targetDate.getUTCFullYear(), targetDate.getUTCMonth() + 1, 0)).getUTCDate();
-    return targetDate.getUTCDate() === Math.min(dom, daysInMonth);
-  }
-  if (schedType === 'DAY_OF_WEEK_PATTERN') {
-    const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-    const targetWeekday = dayNames[targetDate.getUTCDay()];
-    const targetOrdinal = Math.ceil(targetDate.getUTCDate() / 7);
-    const reqWeekday = String(ref.monthlyWeekday || '').toUpperCase();
-    const reqOrdinal = Number(ref.monthlyWeekOrdinal || 2);
-    return targetWeekday === reqWeekday && targetOrdinal === reqOrdinal;
-  }
-  return false;
-}
-
 function buildRouteMemberRows(
   loans: any[],
   routePayments: any[],
@@ -372,15 +442,21 @@ function buildRouteMemberRows(
   startOfDay: Date,
   endOfDay: Date,
   todayMidnight: Date,
-  collectionDay?: string
+  collectionDay?: string,
+  collectionMode: 'LIVE' | 'OVERDUE' | 'ALL' = 'ALL',
+  todayIstKey: string = getIstTodayDateKey(),
+  pendingReversalPaymentIds?: Set<string>,
+  offDatePaymentByInstId?: Map<string, any>
 ) {
   let groupExpected = 0;
+  let groupCollected = 0;
   let groupOutstanding = 0;
   let groupRemaining = 0;
+  let liveMembersCount = 0;
+  let overdueMembersCount = 0;
   const memberRows: any[] = [];
 
   for (const l of loans) {
-    if (l.status === 'BAD_DEBT') continue;
     const loanPayments = routePayments.filter(p => String(p.loanId) === String(l._id));
     const paidOnRouteDate = loanPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
     const lastPayment = loanPayments.length > 0 ? loanPayments[loanPayments.length - 1] : null;
@@ -392,9 +468,25 @@ function buildRouteMemberRows(
     }
 
     const outTotal = l.outstandingTotal || 0;
-    groupOutstanding += outTotal;
-
     const loanInsts = (installmentsByLoan.get(String(l._id)) || []).slice().sort((a, b) => a.installmentNumber - b.installmentNumber);
+    const isLoanClosedOrSettled = (l.status === 'CLOSED' || l.status === 'SETTLED' || outTotal <= 0);
+    const lastDueDate = loanInsts.length > 0 ? loanInsts[loanInsts.length - 1]?.dueDate || null : null;
+    const isLastInstCrossed = !isLoanClosedOrSettled && (
+      l.status === 'CLOSED_OD' || isLastInstallmentCrossed(lastDueDate, todayIstKey)
+    );
+
+    if (isLastInstCrossed) overdueMembersCount++;
+    else liveMembersCount++;
+
+    if (collectionMode === 'LIVE' && isLastInstCrossed) {
+      continue;
+    }
+    if (collectionMode === 'OVERDUE' && !isLastInstCrossed) {
+      continue;
+    }
+
+    groupCollected += paidOnRouteDate;
+    groupOutstanding += outTotal;
 
     // 1. Regular contractual weekly installment amount for this route week
     const scheduledThisWeek = loanInsts.find(i => {
@@ -404,20 +496,30 @@ function buildRouteMemberRows(
     const regularWeeklyAmount = scheduledThisWeek?.expectedAmount || loanInsts.find(i => i.balanceAmount > 0)?.expectedAmount || loanInsts[0]?.expectedAmount || 0;
 
     const isBadDebt = l.status === 'BAD_DEBT' || loanInsts.some(i => i.status === 'BAD_DEBT');
-    const isLoanClosedOrSettled = (l.status === 'CLOSED' || l.status === 'SETTLED' || outTotal <= 0);
 
-    // Route Expected Due represents this week's scheduled amount to be collected
+    // 2. Unpaid installments in strict chronological FIFO order
+    const unpaidInsts = loanInsts.filter(i => i.status !== 'PAID' && (i.balanceAmount > 0));
+    const nextUnpaidInst = unpaidInsts[0];
+    const duesUpToThisWeek = unpaidInsts.filter(i => new Date(i.dueDate).getTime() <= endOfDay.getTime());
+    const isPrePaidThisWeek =
+      !isLoanClosedOrSettled &&
+      !isBadDebt &&
+      Boolean(scheduledThisWeek && scheduledThisWeek.status === 'PAID' && duesUpToThisWeek.length === 0 && paidOnRouteDate === 0);
+    const isScheduledPartialOnly =
+      !isLoanClosedOrSettled &&
+      Boolean(scheduledThisWeek && scheduledThisWeek.status === 'PARTIAL' && paidOnRouteDate === 0 && duesUpToThisWeek.length <= 1);
+    const expectedForWeek = isPrePaidThisWeek
+      ? 0
+      : (isScheduledPartialOnly ? (scheduledThisWeek!.balanceAmount || 0) : regularWeeklyAmount);
+
+    // Route Expected Due represents this week's actual scheduled due to be collected
     if (isLoanClosedOrSettled) {
       if (paidOnRouteDate > 0) {
         groupExpected += paidOnRouteDate;
       }
     } else {
-      groupExpected += (regularWeeklyAmount || paidOnRouteDate);
+      groupExpected += (paidOnRouteDate > 0 ? (regularWeeklyAmount || paidOnRouteDate) : expectedForWeek);
     }
-
-    // 2. Unpaid installments in strict chronological FIFO order
-    const unpaidInsts = loanInsts.filter(i => i.status !== 'PAID' && (i.balanceAmount > 0));
-    const nextUnpaidInst = unpaidInsts[0];
 
     let instToDisplay = nextUnpaidInst;
     let isPaidToday = false;
@@ -427,10 +529,25 @@ function buildRouteMemberRows(
     let overdueWeeks = 0;
     let totalDueUpToToday = 0;
 
-    if (paidOnRouteDate > 0) {
+    let resolvedLastPayment = lastPayment;
+
+    if (isBadDebt && !isLoanClosedOrSettled) {
+      instToDisplay = nextUnpaidInst || loanInsts[loanInsts.length - 1];
+      instStatus = 'BAD_DEBT';
+      const targetDue = isScheduledPartialOnly ? (scheduledThisWeek!.balanceAmount || 0) : regularWeeklyAmount;
+      if (paidOnRouteDate > 0) {
+        isPaidToday = paidOnRouteDate >= targetDue;
+        remainingThisWeek = Math.max(0, targetDue - paidOnRouteDate);
+        expAmt = remainingThisWeek;
+      } else {
+        isPaidToday = false;
+        expAmt = nextUnpaidInst?.balanceAmount ? Math.min(targetDue, nextUnpaidInst.balanceAmount) : targetDue;
+        remainingThisWeek = expAmt;
+      }
+      overdueWeeks = 0;
+    } else if (paidOnRouteDate > 0) {
       // Payments were recorded on this route date
-      const duesUpToThisWeekRemaining = unpaidInsts.filter(i => new Date(i.dueDate).getTime() <= endOfDay.getTime());
-      if (isLoanClosedOrSettled || duesUpToThisWeekRemaining.length === 0) {
+      if (isLoanClosedOrSettled || duesUpToThisWeek.length === 0) {
         isPaidToday = true;
         instStatus = 'PAID';
         const paidThisWeekScheduled = scheduledThisWeek && (scheduledThisWeek.status === 'PAID' || (scheduledThisWeek.paidDate && new Date(scheduledThisWeek.paidDate).getTime() >= startOfDay.getTime() && new Date(scheduledThisWeek.paidDate).getTime() <= endOfDay.getTime())) ? scheduledThisWeek : null;
@@ -442,14 +559,14 @@ function buildRouteMemberRows(
       } else {
         // Borrower paid partially or still has remaining overdue/scheduled weeks up to today
         isPaidToday = false;
-        instToDisplay = duesUpToThisWeekRemaining[0];
+        instToDisplay = duesUpToThisWeek[0];
 
         // Recalculate past due weeks among remaining unpaid installments
-        const pastDueRemaining = duesUpToThisWeekRemaining.filter(i => new Date(i.dueDate).getTime() < todayMidnight.getTime() || i.status === 'OVERDUE');
+        const pastDueRemaining = duesUpToThisWeek.filter(i => new Date(i.dueDate).getTime() < todayMidnight.getTime() || i.status === 'OVERDUE');
         overdueWeeks = pastDueRemaining.length;
 
         if (overdueWeeks > 0) {
-          instStatus = 'OVERDUE';
+          instStatus = isLastInstCrossed ? 'CLOSED_OD' : 'LIVE_OD';
         } else if (instToDisplay.status === 'PARTIAL') {
           instStatus = 'PARTIAL';
         } else {
@@ -467,21 +584,19 @@ function buildRouteMemberRows(
       expAmt = 0;
       remainingThisWeek = 0;
       overdueWeeks = 0;
-    } else if (isBadDebt) {
-      instToDisplay = nextUnpaidInst || loanInsts[loanInsts.length - 1];
-      instStatus = 'BAD_DEBT';
-      if (paidOnRouteDate > 0) {
-        isPaidToday = paidOnRouteDate >= regularWeeklyAmount;
-        remainingThisWeek = Math.max(0, regularWeeklyAmount - paidOnRouteDate);
-        expAmt = remainingThisWeek;
-      } else {
-        isPaidToday = false;
-        expAmt = regularWeeklyAmount;
-        remainingThisWeek = regularWeeklyAmount;
-      }
-      overdueWeeks = 0;
     } else {
-      if (!nextUnpaidInst) {
+      if (scheduledThisWeek && scheduledThisWeek.status === 'PAID' && duesUpToThisWeek.length === 0) {
+        // Already pre-paid or settled on a different date (paidOnRouteDate === 0)
+        instToDisplay = scheduledThisWeek;
+        instStatus = 'PAID';
+        isPaidToday = false;
+        expAmt = 0;
+        remainingThisWeek = 0;
+        overdueWeeks = 0;
+        if (!resolvedLastPayment && offDatePaymentByInstId) {
+          resolvedLastPayment = offDatePaymentByInstId.get(String(scheduledThisWeek._id)) || null;
+        }
+      } else if (!nextUnpaidInst) {
         // All installments cleared up to date
         instStatus = 'PAID';
         instToDisplay = loanInsts[loanInsts.length - 1];
@@ -490,12 +605,12 @@ function buildRouteMemberRows(
         overdueWeeks = 0;
       } else {
         instToDisplay = nextUnpaidInst;
-        // This week's expected amount to be collected
-        expAmt = regularWeeklyAmount;
-        remainingThisWeek = regularWeeklyAmount;
+        // For PARTIAL current week use remaining balanceAmount; otherwise regular installment amount
+        const thisWeekDue = nextUnpaidInst.status === 'PARTIAL' ? nextUnpaidInst.balanceAmount : regularWeeklyAmount;
+        expAmt = thisWeekDue;
+        remainingThisWeek = thisWeekDue;
 
         // Total dues up to this week (FIFO cumulative dues for presets/balance)
-        const duesUpToThisWeek = unpaidInsts.filter(i => new Date(i.dueDate).getTime() <= endOfDay.getTime());
         totalDueUpToToday = duesUpToThisWeek.reduce((sum, i) => sum + i.balanceAmount, 0);
         if (totalDueUpToToday === 0) {
           totalDueUpToToday = nextUnpaidInst.balanceAmount;
@@ -505,8 +620,8 @@ function buildRouteMemberRows(
         const pastDueInsts = unpaidInsts.filter(i => new Date(i.dueDate).getTime() < todayMidnight.getTime() || i.status === 'OVERDUE');
         overdueWeeks = pastDueInsts.length;
 
-        if (overdueWeeks > 0 || l.status === 'OVERDUE') {
-          instStatus = 'OVERDUE';
+        if (overdueWeeks > 0 || isOverdueLoanStatus(l.status)) {
+          instStatus = isLastInstCrossed ? 'CLOSED_OD' : 'LIVE_OD';
         } else if (nextUnpaidInst.status === 'PARTIAL') {
           instStatus = 'PARTIAL';
         } else {
@@ -526,10 +641,17 @@ function buildRouteMemberRows(
       dueDate: instToDisplay?.dueDate || null,
       paidDate: instToDisplay?.paidDate || null,
       installmentStatus: instStatus,
+      overdueType: (overdueWeeks > 0 || isOverdueLoanStatus(l.status)) ? (isLastInstCrossed ? 'CLOSED_OD' : 'LIVE_OD') : null,
+      loanStatus: l.status,
+      isLastInstallmentCrossed: isLastInstCrossed,
+      lastInstallmentDueDate: lastDueDate,
       isBadDebt,
       overdueWeeks,
       collectionDay: collectionDay || l.collectionDay,
+      repaymentFrequency: l.repaymentFrequency || ((collectionDay || l.collectionDay) === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY'),
+      monthlyScheduleType: l.monthlyScheduleType,
       isPaidToday,
+      isPrePaid: isPrePaidThisWeek,
       installmentExpected: regularWeeklyAmount,
       installmentPaid: instToDisplay?.paidAmount || (isPaidToday ? regularWeeklyAmount : 0),
       allocatedPrincipal: instToDisplay?.allocatedPrincipal || 0,
@@ -537,16 +659,17 @@ function buildRouteMemberRows(
       allocatedSavings: instToDisplay?.allocatedSavings || 0,
       expectedAmount: expAmt,
       totalOverdueDue: Math.min(outTotal, totalDueUpToToday || expAmt),
-      todayPaid: paidOnRouteDate > 0 ? paidOnRouteDate : (isPaidToday ? regularWeeklyAmount : 0),
+      todayPaid: paidOnRouteDate,
       outstandingTotal: outTotal,
       tenureWeeks: l.tenureWeeks,
       nomineePhone: l.nomineePhone || (l.customerId as any)?.nomineePhone || '',
       nomineeName: l.nomineeName || (l.customerId as any)?.nomineeName || '',
-      lastPaymentId: lastPayment?._id || null,
-      lastReceiptNumber: lastPayment?.receiptNumber || '',
-      lastPaymentAmount: lastPayment?.amount || 0,
-      lastPaymentDate: lastPayment?.paymentDate || null,
-      lastPaymentMethod: lastPayment?.paymentMethod || '',
+      lastPaymentId: resolvedLastPayment?._id || null,
+      lastReceiptNumber: resolvedLastPayment?.receiptNumber || '',
+      lastPaymentAmount: resolvedLastPayment?.amount || 0,
+      lastPaymentDate: resolvedLastPayment?.paymentDate || null,
+      lastPaymentMethod: resolvedLastPayment?.paymentMethod || '',
+      reversalPending: Boolean(resolvedLastPayment && pendingReversalPaymentIds?.has(String(resolvedLastPayment._id))),
       upcomingInstallments: unpaidInsts.slice(0, 10).map(i => ({
         _id: i._id,
         installmentNumber: i.installmentNumber,
@@ -561,17 +684,26 @@ function buildRouteMemberRows(
   }
 
   // Ensure Bad Debts are shown at the very last place of each group's member list
+  // For CLOSED_OD (OVERDUE mode), sort most recently finished loans first by lastInstallmentDueDate DESC
   memberRows.sort((a, b) => {
     const aBad = (a.installmentStatus === 'BAD_DEBT' || a.isBadDebt) ? 1 : 0;
     const bBad = (b.installmentStatus === 'BAD_DEBT' || b.isBadDebt) ? 1 : 0;
     if (aBad !== bBad) return aBad - bBad;
+    if (collectionMode === 'OVERDUE') {
+      const aTime = a.lastInstallmentDueDate ? new Date(a.lastInstallmentDueDate).getTime() : 0;
+      const bTime = b.lastInstallmentDueDate ? new Date(b.lastInstallmentDueDate).getTime() : 0;
+      if (aTime !== bTime) return bTime - aTime;
+    }
     return 0;
   });
 
   return {
     groupExpected,
+    groupCollected,
     groupOutstanding,
     groupRemaining,
+    liveMembersCount,
+    overdueMembersCount,
     memberRows
   };
 }
@@ -580,16 +712,17 @@ function buildRouteMemberRows(
 router.get('/staff-list', async (req: Request, res: Response) => {
   try {
     const branchFilter: any = {};
-    if (req.user?.role !== 'MAIN_ADMIN' && req.user?.role !== 'BRANCH_ADMIN') {
-      branchFilter.branchId = req.user?.branchId;
-    } else if (req.query.branchId && req.query.branchId !== 'undefined' && req.query.branchId !== 'null' && req.query.branchId !== 'ALL') {
-      branchFilter.branchId = req.query.branchId;
+    const targetBranch = resolveScopedBranchId(req, req.query.branchId, 'collections');
+    if (targetBranch) {
+      branchFilter.branchId = targetBranch;
     }
 
-    const staff = await User.find({ ...branchFilter, role: 'COLLECTION_STAFF', active: true })
-      .select('_id name username role branchId phone')
-      .sort({ name: 1 })
-      .lean();
+    const staff = await withTenant('PL', () =>
+      User.find({ ...branchFilter, role: 'COLLECTION_STAFF', active: true })
+        .select('_id name username role branchId phone')
+        .sort({ name: 1 })
+        .lean()
+    );
 
     res.json({ success: true, staff });
   } catch (error: any) {
@@ -600,15 +733,26 @@ router.get('/staff-list', async (req: Request, res: Response) => {
 // Daily route collection sheet
 router.get('/daily-sheet', async (req: Request, res: Response) => {
   try {
-    const { weekday = 'MONDAY', branchId, staffId: queryStaffId, date: customDateStr } = req.query;
+    const { weekday = 'MONDAY', branchId, staffId: queryStaffId, date: customDateStr, collectionDate: customCollDateStr, mode = 'LIVE' } = req.query;
+    const rawMode = String(mode || 'LIVE').toUpperCase();
+    const collectionMode: 'LIVE' | 'OVERDUE' | 'ALL' =
+      rawMode === 'OVERDUE' || rawMode === 'ALL' ? (rawMode as 'OVERDUE' | 'ALL') : 'LIVE';
     const weekdayStr = String(weekday).toUpperCase();
-    const targetBranchId = resolveScopedBranchId(req, branchId);
+    const targetBranchId = resolveScopedBranchId(req, branchId, 'collections');
 
     let refDate = new Date();
     if (customDateStr && typeof customDateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(customDateStr)) {
       const parts = customDateStr.split('-');
       refDate = new Date(Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 12, 0, 0));
     }
+
+    const todayIstKey = getIstTodayDateKey();
+    const collectionDateKey =
+      customCollDateStr && typeof customCollDateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(customCollDateStr)
+        ? customCollDateStr
+        : todayIstKey;
+    const collDayStart = new Date(`${collectionDateKey}T00:00:00.000Z`);
+    const collDayEnd = new Date(`${collectionDateKey}T23:59:59.999Z`);
 
     const { targetDate, startOfDay, endOfDay } = getRouteDateForWeekday(weekdayStr, refDate);
     const targetDateKey = targetDate.toISOString().split('T')[0];
@@ -617,7 +761,7 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
     const effectiveStaffCacheKey = req.user?.role === 'COLLECTION_STAFF'
       ? String(req.user?.id || req.user?._id || 'STAFF')
       : String(queryStaffId || 'ALL');
-    const cacheKey = `${scopeKey}:${weekdayStr}:${effectiveStaffCacheKey}:${targetDateKey}:${refDateKey}`;
+    const cacheKey = `${scopeKey}:${collectionMode}:${weekdayStr}:${effectiveStaffCacheKey}:${targetDateKey}:${refDateKey}:${collectionDateKey}`;
 
     const forceRefresh = req.headers['x-force-refresh'] === '1';
     const cached = forceRefresh ? undefined : collectionsSheetCache.get(cacheKey);
@@ -633,10 +777,45 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
 
     const rangeStart = new Date(Math.min(startOfDay.getTime(), targetDayStart.getTime()));
     const rangeEnd = new Date(Math.max(endOfDay.getTime(), targetDayEnd.getTime()));
-    const todayMidnight = new Date(`${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0]}T00:00:00.000Z`);
+    const todayMidnight = new Date(`${todayIstKey}T00:00:00.000Z`);
 
-    const perBranchGroupSummaries = await mapAcrossBranches(targetBranchId, async (branch) => {
+    let totalModeLive = 0;
+    let totalModeOverdue = 0;
+    let collectedOnCollectionDateTotal = 0;
+
+    const perBranchGroupSummaries = await mapAcrossUserBranches(req, targetBranchId, 'collections', async (branch) => {
       const { effectiveStaffId, staffNameRegexes, groupStaffOr } = await resolveSheetStaffFilter(req, queryStaffId);
+      const collPayQuery: any = {
+        paymentDate: { $gte: collDayStart, $lte: collDayEnd },
+        isReversed: false
+      };
+      if (branch._id) collPayQuery.branchId = branch._id;
+      const dayMarkedPayments = await Payment.find(collPayQuery)
+        .select('amount collectorId loanId groupId')
+        .populate('loanId', 'assignedStaffId assignedStaffName')
+        .populate('groupId', 'staffId staffName')
+        .lean();
+
+      for (const p of dayMarkedPayments as any[]) {
+        if (effectiveStaffId) {
+          const loanStaffId = p.loanId?.assignedStaffId ? String(p.loanId.assignedStaffId) : '';
+          const loanStaffName = String(p.loanId?.assignedStaffName || '');
+          const grpStaffId = p.groupId?.staffId ? String(p.groupId.staffId) : '';
+          const grpStaffName = String(p.groupId?.staffName || '');
+          const collStaffId = p.collectorId ? String(p.collectorId) : '';
+          const staffIdStr = String(effectiveStaffId);
+          const matchesName = (nm: string) => staffNameRegexes.some((rx) => rx.test(nm));
+          const isMatch =
+            loanStaffId === staffIdStr ||
+            grpStaffId === staffIdStr ||
+            collStaffId === staffIdStr ||
+            matchesName(loanStaffName) ||
+            matchesName(grpStaffName);
+          if (!isMatch) continue;
+        }
+        collectedOnCollectionDateTotal += p.amount || 0;
+      }
+
       const isMonthlyRoute = weekdayStr === 'MONTHLY';
       const query: any = {
         collectionDay: isMonthlyRoute ? 'MONTHLY' : { $in: [weekdayStr, 'MONTHLY'] }
@@ -651,16 +830,11 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
       if (groups.length === 0) return [];
 
       const groupIds = groups.map(g => g._id);
-      const { loansByGroup, paymentsByGroup, installmentsByLoan } = await fetchRouteEntities({
+      const { loansByGroup, paymentsByGroup, installmentsByLoan, pendingReversalPaymentIds, offDatePaymentByInstId } = await fetchRouteEntities({
         groupIds,
-        paymentDateFilter: {
-          $or: [
-            { paymentDate: { $gte: startOfDay, $lte: endOfDay } },
-            { paymentDate: { $gte: targetDayStart, $lte: targetDayEnd } }
-          ]
-        },
-        rangeStart,
-        rangeEnd,
+        paymentDateFilter: { paymentDate: { $gte: startOfDay, $lte: endOfDay } },
+        rangeStart: startOfDay,
+        rangeEnd: endOfDay,
         todayMidnight,
         effectiveStaffId,
         staffNameRegexes
@@ -679,21 +853,39 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
           continue;
         }
 
-        const groupCollected = grpPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
-
-        const { groupExpected, groupOutstanding, groupRemaining, memberRows } = buildRouteMemberRows(
+        const {
+          groupExpected,
+          groupCollected,
+          groupOutstanding,
+          groupRemaining,
+          liveMembersCount,
+          overdueMembersCount,
+          memberRows
+        } = buildRouteMemberRows(
           grpLoans,
           grpPayments,
           installmentsByLoan,
           startOfDay,
           endOfDay,
           todayMidnight,
-          grp.collectionDay
+          grp.collectionDay,
+          collectionMode,
+          todayIstKey,
+          pendingReversalPaymentIds,
+          offDatePaymentByInstId
         );
 
-        if (memberRows.length === 0 && groupCollected === 0) {
+        totalModeLive += liveMembersCount;
+        totalModeOverdue += overdueMembersCount;
+
+        if (memberRows.length === 0 && (collectionMode !== 'ALL' || groupCollected === 0)) {
           continue;
         }
+
+        const latestLastInstallmentDate = memberRows.reduce(
+          (maxT: number, m: any) => Math.max(maxT, m.lastInstallmentDueDate ? new Date(m.lastInstallmentDueDate).getTime() : 0),
+          0
+        );
 
         summaries.push({
           group: attachBranchRef(grp, branch),
@@ -701,6 +893,7 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
           collectedToday: groupCollected,
           remainingDue: groupRemaining,
           outstandingTotal: groupOutstanding,
+          latestLastInstallmentDate,
           members: memberRows
         });
       }
@@ -709,12 +902,26 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
 
     const groupSummaries = perBranchGroupSummaries
       .flat()
-      .sort((a: any, b: any) => (Number(a.group?.groupCode || 0) - Number(b.group?.groupCode || 0)));
+      .sort((a: any, b: any) => {
+        if (collectionMode === 'OVERDUE') {
+          const diff = (b.latestLastInstallmentDate || 0) - (a.latestLastInstallmentDate || 0);
+          if (diff !== 0) return diff;
+        }
+        return Number(a.group?.groupCode || 0) - Number(b.group?.groupCode || 0);
+      });
 
     const payload = {
       success: true,
+      mode: collectionMode,
+      modeCounts: {
+        live: totalModeLive,
+        overdue: totalModeOverdue,
+        all: totalModeLive + totalModeOverdue
+      },
       weekday: weekdayStr,
       targetDate: targetDateKey,
+      collectionDate: collectionDateKey,
+      collectedOnCollectionDate: collectedOnCollectionDateTotal,
       groups: groupSummaries
     };
     collectionsSheetCache.set(cacheKey, { payload, expiresAt: Date.now() + COLLECTIONS_CACHE_TTL_MS });
@@ -727,8 +934,11 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
 // Weekly consolidated route collection sheet (Manager & Admin)
 router.get('/weekly-sheet', async (req: Request, res: Response) => {
   try {
-    const { branchId, staffId: queryStaffId, date: customDateStr } = req.query;
-    const targetBranchId = resolveScopedBranchId(req, branchId);
+    const { branchId, staffId: queryStaffId, date: customDateStr, mode = 'LIVE' } = req.query;
+    const rawMode = String(mode || 'LIVE').toUpperCase();
+    const collectionMode: 'LIVE' | 'OVERDUE' | 'ALL' =
+      rawMode === 'OVERDUE' || rawMode === 'ALL' ? (rawMode as 'OVERDUE' | 'ALL') : 'LIVE';
+    const targetBranchId = resolveScopedBranchId(req, branchId, 'collections');
 
     let refDate = new Date();
     if (customDateStr && typeof customDateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(customDateStr)) {
@@ -744,7 +954,7 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
     const effectiveStaffCacheKey = req.user?.role === 'COLLECTION_STAFF'
       ? String(req.user?.id || req.user?._id || 'STAFF')
       : String(queryStaffId || 'ALL');
-    const cacheKey = `${scopeKey}:${effectiveStaffCacheKey}:${weekStartKey}`;
+    const cacheKey = `${scopeKey}:${collectionMode}:${effectiveStaffCacheKey}:${weekStartKey}`;
 
     const forceRefresh = req.headers['x-force-refresh'] === '1';
     const cached = forceRefresh ? undefined : collectionsSheetCache.get(cacheKey);
@@ -754,9 +964,13 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
     }
 
     const weekdays = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
-    const todayMidnight = new Date(`${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0]}T00:00:00.000Z`);
+    const todayIstKey = getIstTodayDateKey();
+    const todayMidnight = new Date(`${todayIstKey}T00:00:00.000Z`);
 
-    const perBranchWeekly = await mapAcrossBranches(targetBranchId, async (branch) => {
+    let totalModeLive = 0;
+    let totalModeOverdue = 0;
+
+    const perBranchWeekly = await mapAcrossUserBranches(req, targetBranchId, 'collections', async (branch) => {
       const { effectiveStaffId, staffNameRegexes, groupStaffOr } = await resolveSheetStaffFilter(req, queryStaffId);
       const baseQuery: any = {};
       if (branch._id) baseQuery.branchId = branch._id;
@@ -768,7 +982,7 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
         .lean();
       const groupIds = groups.map(g => g._id);
 
-      const { loansByGroup, paymentsByGroup, installmentsByLoan } = await fetchRouteEntities({
+      const { loansByGroup, paymentsByGroup, installmentsByLoan, pendingReversalPaymentIds, offDatePaymentByInstId } = await fetchRouteEntities({
         groupIds,
         paymentDateFilter: { paymentDate: { $gte: weekStart, $lte: weekEnd } },
         rangeStart: weekStart,
@@ -818,21 +1032,40 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
             const t = new Date(p.paymentDate).getTime();
             return t >= startOfDay.getTime() && t <= endOfDay.getTime();
           });
-          const grpColl = dayPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
 
-          const { groupExpected, groupOutstanding, groupRemaining, memberRows } = buildRouteMemberRows(
+          const {
+            groupExpected,
+            groupCollected: grpColl,
+            groupOutstanding,
+            groupRemaining,
+            liveMembersCount,
+            overdueMembersCount,
+            memberRows
+          } = buildRouteMemberRows(
             grpLoans,
             dayPayments,
             installmentsByLoan,
             startOfDay,
             endOfDay,
             todayMidnight,
-            day
+            day,
+            collectionMode,
+            todayIstKey,
+            pendingReversalPaymentIds,
+            offDatePaymentByInstId
           );
 
-          if (memberRows.length === 0 && grpColl === 0) {
+          totalModeLive += liveMembersCount;
+          totalModeOverdue += overdueMembersCount;
+
+          if (memberRows.length === 0 && (collectionMode !== 'ALL' || grpColl === 0)) {
             continue;
           }
+
+          const latestLastInstallmentDate = memberRows.reduce(
+            (maxT: number, m: any) => Math.max(maxT, m.lastInstallmentDueDate ? new Date(m.lastInstallmentDueDate).getTime() : 0),
+            0
+          );
 
           const summaryItem = {
             group: attachBranchRef(grp, branch),
@@ -841,6 +1074,7 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
             collectedToday: grpColl,
             remainingDue: groupRemaining,
             outstandingTotal: groupOutstanding,
+            latestLastInstallmentDate,
             members: memberRows
           };
 
@@ -863,7 +1097,7 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
           expected: dayExpected,
           collected: dayCollected,
           remaining: dayRemaining,
-          groupsCount: dayGroups.length,
+          groupsCount: dayGroupSummaries.length,
           membersCount: dayMembers,
           groups: dayGroupSummaries
         };
@@ -880,11 +1114,19 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
       };
     });
 
+    const sortGroupsList = (a: any, b: any) => {
+      if (collectionMode === 'OVERDUE') {
+        const diff = (b.latestLastInstallmentDate || 0) - (a.latestLastInstallmentDate || 0);
+        if (diff !== 0) return diff;
+      }
+      return Number(a.group?.groupCode || 0) - Number(b.group?.groupCode || 0);
+    };
+
     const days: Record<string, any> = {};
     for (const day of weekdays) {
       const dayGroups = perBranchWeekly
         .flatMap(b => b.daysData[day]?.groups || [])
-        .sort((a: any, b: any) => (Number(a.group?.groupCode || 0) - Number(b.group?.groupCode || 0)));
+        .sort(sortGroupsList);
       days[day] = {
         expected: perBranchWeekly.reduce((s, b) => s + (b.daysData[day]?.expected || 0), 0),
         collected: perBranchWeekly.reduce((s, b) => s + (b.daysData[day]?.collected || 0), 0),
@@ -897,10 +1139,16 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
 
     const allGroupsList = perBranchWeekly
       .flatMap(b => b.allGroupsList)
-      .sort((a: any, b: any) => (Number(a.group?.groupCode || 0) - Number(b.group?.groupCode || 0)));
+      .sort(sortGroupsList);
 
     const payload = {
       success: true,
+      mode: collectionMode,
+      modeCounts: {
+        live: totalModeLive,
+        overdue: totalModeOverdue,
+        all: totalModeLive + totalModeOverdue
+      },
       weeklySummary: {
         weeklyExpected: perBranchWeekly.reduce((s, b) => s + b.weeklyExpected, 0),
         weeklyCollected: perBranchWeekly.reduce((s, b) => s + b.weeklyCollected, 0),
@@ -923,7 +1171,7 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
 router.get('/staff-summary', async (req: Request, res: Response) => {
   try {
     const { branchId, weekday } = req.query;
-    const targetBranchId = resolveScopedBranchId(req, branchId);
+    const targetBranchId = resolveScopedBranchId(req, branchId, 'collections');
 
     const dayNamesIst = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
     const istTodayWeekday = dayNamesIst[new Date(Date.now() + 5.5 * 3600 * 1000).getUTCDay()];
@@ -936,9 +1184,11 @@ router.get('/staff-summary', async (req: Request, res: Response) => {
       groupDayFilter.collectionDay = up === 'MONTHLY' ? 'MONTHLY' : { $in: [up, 'MONTHLY'] };
     }
 
-    const perBranchStaff = await mapAcrossBranches(targetBranchId, async (branch) => {
+    const perBranchStaff = await mapAcrossUserBranches(req, targetBranchId, 'collections', async (branch) => {
       const branchFilter: any = branch._id ? { branchId: branch._id } : {};
-      const staffList = await User.find({ ...branchFilter, active: true }).select('-passwordHash').sort({ role: 1, name: 1 });
+      const staffList = await withTenant('PL', () =>
+        User.find({ ...branchFilter, active: true }).select('-passwordHash').sort({ role: 1, name: 1 })
+      );
 
       const rawBranchGroups = await Group.find({
         ...branchFilter,
@@ -955,7 +1205,7 @@ router.get('/staff-summary', async (req: Request, res: Response) => {
         ? await Promise.all([
             Loan.find({
               groupId: { $in: allBranchGroupIds },
-              status: { $in: ['ACTIVE', 'OVERDUE'] }
+              status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] }
             }).lean(),
             Payment.find({
               groupId: { $in: allBranchGroupIds },
@@ -995,49 +1245,66 @@ router.get('/staff-summary', async (req: Request, res: Response) => {
         }
       });
 
-      const summaries: any[] = [];
-      for (const staff of staffList) {
+      const staffMatchLookup = staffList.map((staff) => {
         const staffIdStr = String(staff._id);
-        const staffUsername = (staff.username || '').toLowerCase();
-        const staffName = (staff.name || '').toLowerCase();
-        const nameParts = staffName.split(' ').filter(Boolean);
+        const staffUsername = (staff.username || '').toLowerCase().trim();
+        const staffName = (staff.name || '').toLowerCase().trim();
+        return { staff, staffIdStr, staffUsername, staffName };
+      });
 
-        const matchesStaff = (nameToCheck: string) => {
-          if (!nameToCheck) return false;
-          const low = nameToCheck.toLowerCase().trim();
-          return low === staffUsername || low === staffName || nameParts.some(p => low.includes(p));
-        };
+      const resolveOwnerId = (grp: any, loan?: any): string | null => {
+        if (loan?.assignedStaffId) return String(loan.assignedStaffId);
+        if (loan?.assignedStaffName) {
+          const low = String(loan.assignedStaffName).toLowerCase().trim();
+          const m = staffMatchLookup.find(s => (s.staffUsername && low === s.staffUsername) || (s.staffName && low === s.staffName));
+          if (m) return m.staffIdStr;
+        }
+        if (grp?.staffId) return String(grp.staffId);
+        if (grp?.staffName) {
+          const low = String(grp.staffName).toLowerCase().trim();
+          const m = staffMatchLookup.find(s => (s.staffUsername && low === s.staffUsername) || (s.staffName && low === s.staffName));
+          if (m) return m.staffIdStr;
+        }
+        return null;
+      };
 
-        const staffGroups = allBranchGroups.filter(grp => {
-          if (grp.staffId && String(grp.staffId) === staffIdStr) return true;
-          if (grp.staffName && matchesStaff(grp.staffName)) return true;
-          const grpLoans = loansByGroupId.get(String(grp._id)) || [];
-          return grpLoans.some(l => (l.assignedStaffId && String(l.assignedStaffId) === staffIdStr) || (l.assignedStaffName && matchesStaff(l.assignedStaffName)));
-        });
-
+      const summaries: any[] = [];
+      for (const { staff, staffIdStr } of staffMatchLookup) {
         let staffExpected = 0;
         let staffCollected = 0;
         let staffTotalBorrowers = 0;
         let staffTotalOutstanding = 0;
         const groupBreakdowns = [];
 
-        for (const grp of staffGroups) {
-          const loans = loansByGroupId.get(String(grp._id)) || [];
-          const todayGrpPayments = paymentsByGroupId.get(String(grp._id)) || [];
-          const grpColl = todayGrpPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+        for (const grp of allBranchGroups) {
+          const allGrpLoans = loansByGroupId.get(String(grp._id)) || [];
+          const ownedLoans = allGrpLoans.filter(l => resolveOwnerId(grp, l) === staffIdStr);
+          const grpPayments = paymentsByGroupId.get(String(grp._id)) || [];
+          const ownedPayments = grpPayments.filter(p => {
+            if (p.collectorId && !ownedLoans.length) return String(p.collectorId) === staffIdStr;
+            const loanMatch = ownedLoans.some(l => String(l._id) === String(p.loanId));
+            return loanMatch || (allGrpLoans.length === 0 && resolveOwnerId(grp) === staffIdStr);
+          });
 
+          if (ownedLoans.length === 0 && ownedPayments.length === 0 && resolveOwnerId(grp) !== staffIdStr) {
+            continue;
+          }
+
+          const grpColl = ownedPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
           let grpExp = 0;
           let grpOut = 0;
 
-          for (const l of loans) {
+          for (const l of ownedLoans) {
             const nextInst = nextInstByLoanId.get(String(l._id));
-            grpExp += nextInst ? nextInst.balanceAmount : 0;
+            if (nextInst && (!nextInst.dueDate || new Date(nextInst.dueDate).getTime() <= endOfDay.getTime())) {
+              grpExp += nextInst.balanceAmount || 0;
+            }
             grpOut += (l.outstandingTotal || 0);
           }
 
           staffExpected += grpExp;
           staffCollected += grpColl;
-          staffTotalBorrowers += loans.length;
+          staffTotalBorrowers += ownedLoans.length;
           staffTotalOutstanding += grpOut;
 
           groupBreakdowns.push({
@@ -1046,7 +1313,7 @@ router.get('/staff-summary', async (req: Request, res: Response) => {
             groupName: grp.name,
             collectionDay: grp.collectionDay,
             area: grp.area,
-            borrowersCount: loans.length,
+            borrowersCount: ownedLoans.length,
             expectedAmount: grpExp,
             collectedToday: grpColl,
             remainingDue: Math.max(0, grpExp - grpColl)
@@ -1059,7 +1326,7 @@ router.get('/staff-summary', async (req: Request, res: Response) => {
           username: staff.username,
           role: staff.role,
           phone: staff.phone || '',
-          totalGroups: staffGroups.length,
+          totalGroups: groupBreakdowns.length,
           totalBorrowers: staffTotalBorrowers,
           expectedAmount: staffExpected,
           collectedToday: staffCollected,
@@ -1190,9 +1457,9 @@ async function processSingleCollection(input: SingleCollectionInput): Promise<Si
     return { status: 'FAILED', message: 'Loan not found' };
   }
 
-  // Branch authorization check for non-MAIN_ADMIN sync items
-  if (user?.role !== 'MAIN_ADMIN' && user?.branchId && String(loan.branchId) !== String(user.branchId)) {
-    return { status: 'FAILED', message: 'Forbidden: Loan belongs to a different branch' };
+  // Branch authorization check: user must have EDIT+ on 'collections' for loan's branch
+  if (!hasMinPermission(getUserPagePermission(user, 'collections', loan.branchId), 'EDIT')) {
+    return { status: 'FAILED', message: 'Forbidden: EDIT permission on Collections is required for this branch' };
   }
 
   if (loan.status === 'CLOSED' || loan.status === 'SETTLED' || (loan.outstandingTotal || 0) <= 0) {
@@ -1203,10 +1470,10 @@ async function processSingleCollection(input: SingleCollectionInput): Promise<Si
     };
   }
 
-  // Parse collection date (defaulting to current noon to avoid UTC boundary shifts)
-  let paymentDate = new Date();
+  // Parse collection date (defaulting to current IST noon to avoid UTC boundary shifts)
+  let paymentDate = getIstTodayNoonUtc();
   if (collectionDate) {
-    const parsedDate = new Date(String(collectionDate).includes('T') ? collectionDate : `${collectionDate}T12:00:00`);
+    const parsedDate = new Date(String(collectionDate).includes('T') ? collectionDate : `${collectionDate}T12:00:00.000Z`);
     if (!isNaN(parsedDate.getTime())) {
       paymentDate = parsedDate;
     }
@@ -1409,13 +1676,22 @@ async function processSingleCollection(input: SingleCollectionInput): Promise<Si
   if (loan.outstandingTotal <= 0) {
     loan.status = 'CLOSED';
     loan.closedDate = paymentDate;
-  } else if (loan.status === 'OVERDUE') {
-    const remainingOverdue = await Installment.countDocuments({
+  } else if (loan.status === 'BAD_DEBT') {
+    loan.status = 'BAD_DEBT';
+  } else if (isOverdueLoanStatus(loan.status)) {
+    const todayMidnight = getIstTodayStartUtc();
+    const remainingPastDue = await Installment.countDocuments({
       loanId: loan._id,
-      status: 'OVERDUE'
+      balanceAmount: { $gt: 0 },
+      $or: [
+        { status: { $in: ['OVERDUE', 'BAD_DEBT'] } },
+        { dueDate: { $lt: todayMidnight } }
+      ]
     });
-    if (remainingOverdue === 0) {
+    if (remainingPastDue === 0) {
       loan.status = 'ACTIVE';
+    } else {
+      loan.status = await resolveOverdueLoanStatus(loan._id);
     }
   }
   await loan.save();
@@ -1435,17 +1711,24 @@ async function processSingleCollection(input: SingleCollectionInput): Promise<Si
     createdById: user?.id
   });
 
-  // Resolve or reduce any pending follow-up for this customer
-  await FollowUp.updateMany(
-    { customerId: loan.customerId, status: 'PENDING' },
-    { $inc: { actualPending: -payAmt } }
-  );
-  await FollowUp.updateMany(
-    { customerId: loan.customerId, actualPending: { $lte: 0 } },
-    { $set: { status: 'RESOLVED' } }
-  );
+  // Resolve or reduce any active follow-up specifically for this loan
+  const activeFollowUps = await FollowUp.find({
+    loanId: loan._id,
+    status: { $nin: ['RESOLVED', 'BAD_DEBT'] }
+  });
+  for (const fu of activeFollowUps) {
+    const nextPending = Math.max(0, (fu.actualPending || 0) - payAmt);
+    fu.actualPending = nextPending;
+    if (typeof fu.customerKnown === 'number') {
+      fu.customerKnown = Math.max(0, fu.customerKnown - payAmt);
+    }
+    if (nextPending <= 0) {
+      fu.status = 'RESOLVED';
+    }
+    await fu.save();
+  }
 
-  invalidateLedgerCache(loan.branchId, payment.paymentDate);
+  await invalidateLedgerCache(loan.branchId, payment.paymentDate);
 
   return {
     status: 'SYNCED',
@@ -1459,8 +1742,8 @@ async function processSingleCollection(input: SingleCollectionInput): Promise<Si
   };
 }
 
-// Record payment collection
-router.post('/record', async (req: Request, res: Response) => {
+// Record payment collection (Requires EDIT permission on 'collections')
+router.post('/record', requirePagePermission('collections', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const {
       loanId,
@@ -1504,8 +1787,8 @@ router.post('/record', async (req: Request, res: Response) => {
   }
 });
 
-// Idempotent Conflict-Aware Batch Sync for Offline Collection Staff Outbox
-router.post('/sync-batch', requireRole('COLLECTION_STAFF', 'BRANCH_MANAGER', 'BRANCH_ADMIN', 'MAIN_ADMIN'), async (req: Request, res: Response) => {
+// Idempotent Conflict-Aware Batch Sync for Offline Collection Staff Outbox (Requires EDIT permission)
+router.post('/sync-batch', requirePagePermission('collections', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { items } = req.body;
     if (!Array.isArray(items) || items.length === 0) {
@@ -1568,10 +1851,10 @@ router.post('/sync-batch', requireRole('COLLECTION_STAFF', 'BRANCH_MANAGER', 'BR
   }
 });
 
-// Fast 1-click Collect Entire Group
-router.post('/record-group', async (req: Request, res: Response) => {
+// Fast 1-click Collect Entire Group (Requires EDIT permission)
+router.post('/record-group', requirePagePermission('collections', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { groupId, weekday, paymentMethod = 'CASH', remarks = 'Full group collection', collectionDate } = req.body;
+    const { groupId, weekday, paymentMethod = 'CASH', remarks = 'Full group collection', collectionDate, mode = 'LIVE', date: customDateStr } = req.body;
     if (!groupId) {
       res.status(400).json({ success: false, message: 'Valid groupId is required' });
       return;
@@ -1582,13 +1865,23 @@ router.post('/record-group', async (req: Request, res: Response) => {
       res.status(404).json({ success: false, message: 'Group not found' });
       return;
     }
-    if (!assertOwnBranch(req, res, grp.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'collections', 'EDIT', grp.branchId)) return;
 
     const targetWeekday = weekday || grp.collectionDay || 'MONDAY';
-    const routeInfo = getRouteDateForWeekday(targetWeekday);
-    const { startOfDay, endOfDay } = routeInfo;
+    let refDate = new Date();
+    if (customDateStr && typeof customDateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(customDateStr)) {
+      const parts = customDateStr.split('-');
+      refDate = new Date(Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 12, 0, 0));
+    }
+    const routeInfo = getRouteDateForWeekday(targetWeekday, refDate);
+    const { endOfDay } = routeInfo;
+    const todayIstKey = getIstTodayDateKey();
+    const rawMode = String(mode || 'LIVE').toUpperCase();
+    const collectionMode: 'LIVE' | 'OVERDUE' | 'ALL' =
+      rawMode === 'OVERDUE' || rawMode === 'ALL' ? (rawMode as 'OVERDUE' | 'ALL') : 'LIVE';
+
     // Target installment is matched against the route schedule, while physical cash is stamped on collectionDate
-    let paymentDate = new Date();
+    let paymentDate = getIstTodayNoonUtc();
     if (collectionDate) {
       const parsedDate = new Date(String(collectionDate).includes('T') ? collectionDate : `${collectionDate}T12:00:00.000Z`);
       if (!isNaN(parsedDate.getTime())) {
@@ -1596,27 +1889,41 @@ router.post('/record-group', async (req: Request, res: Response) => {
       }
     }
 
+    const loanFilter: any = {
+      groupId: grp._id,
+      status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] },
+      $or: [{ disbursedDate: { $lte: endOfDay } }, { disbursedDate: null }]
+    };
+    if (req.user?.role === 'COLLECTION_STAFF') {
+      const { effectiveStaffId, staffNameRegexes } = await resolveSheetStaffFilter(req, undefined);
+      if (effectiveStaffId) {
+        loanFilter.$and = [{
+          $or: [
+            { assignedStaffId: effectiveStaffId },
+            { assignedStaffName: { $in: staffNameRegexes } },
+            { assignedStaffId: null }
+          ]
+        }];
+      }
+    }
+
     const [loanBranch, loans] = await Promise.all([
-      Branch.findById(grp.branchId).select('code').lean(),
-      Loan.find({
-        groupId: grp._id,
-        status: { $in: ['ACTIVE', 'OVERDUE'] }
-      })
+      withTenant('PL', () => Branch.findById(grp.branchId).select('code').lean()),
+      Loan.find(loanFilter)
     ]);
 
     const groupLoanIds = loans.map(l => l._id);
-    const allUnpaidInsts = groupLoanIds.length > 0
+    const allInsts = groupLoanIds.length > 0
       ? await Installment.find({
-          loanId: { $in: groupLoanIds },
-          status: { $in: ['PENDING', 'PARTIAL', 'OVERDUE'] }
+          loanId: { $in: groupLoanIds }
         }).sort({ installmentNumber: 1 })
       : [];
 
-    const unpaidByLoan = new Map<string, any[]>();
-    for (const inst of allUnpaidInsts) {
+    const instsByLoan = new Map<string, any[]>();
+    for (const inst of allInsts) {
       const lid = String(inst.loanId);
-      if (!unpaidByLoan.has(lid)) unpaidByLoan.set(lid, []);
-      unpaidByLoan.get(lid)!.push(inst);
+      if (!instsByLoan.has(lid)) instsByLoan.set(lid, []);
+      instsByLoan.get(lid)!.push(inst);
     }
 
     const branchCode = loanBranch?.code || 'PL';
@@ -1624,15 +1931,22 @@ router.post('/record-group', async (req: Request, res: Response) => {
     let groupTotalCollected = 0;
 
     for (const loan of loans) {
-      // Find all unpaid installments in strict FIFO sequence
-      const unpaidInsts = unpaidByLoan.get(String(loan._id)) || [];
+      const loanInsts = instsByLoan.get(String(loan._id)) || [];
+      const lastDueDate = loanInsts.length > 0 ? loanInsts[loanInsts.length - 1]?.dueDate || null : null;
+      const isLastInstCrossed = loan.status === 'CLOSED_OD' || isLastInstallmentCrossed(lastDueDate, todayIstKey);
+      if (collectionMode === 'LIVE' && isLastInstCrossed) continue;
+      if (collectionMode === 'OVERDUE' && !isLastInstCrossed) continue;
 
-      if (unpaidInsts.length === 0) {
+      // Collect ONLY unpaid installments due up to endOfDay (never charge pre-paid borrowers ahead)
+      const unpaidInstsDue = loanInsts.filter(
+        i => i.status !== 'PAID' && (i.balanceAmount > 0) && new Date(i.dueDate).getTime() <= endOfDay.getTime()
+      );
+
+      if (unpaidInstsDue.length === 0) {
         continue;
       }
 
-      // Collect dues for ONE weekly installment per member in strict FIFO sequence
-      const targetInst = unpaidInsts[0];
+      const targetInst = unpaidInstsDue[0];
       const instsToPay = [targetInst];
       const payAmt = Math.min(loan.outstandingTotal, targetInst.balanceAmount);
 
@@ -1726,13 +2040,27 @@ router.post('/record-group', async (req: Request, res: Response) => {
       if (loan.outstandingTotal <= 0) {
         loan.status = 'CLOSED';
         loan.closedDate = paymentDate;
-      } else if (loan.status === 'OVERDUE') {
-        const remainingOverdue = unpaidInsts.slice(1).some(i => i.status === 'OVERDUE');
-        if (!remainingOverdue) {
+      } else if (isOverdueLoanStatus(loan.status)) {
+        const todayMidnight = getIstTodayStartUtc();
+        const hasRemainingPastDue = unpaidInstsDue.some(
+          i => (i.balanceAmount > 0) && (i.status === 'OVERDUE' || new Date(i.dueDate).getTime() < todayMidnight.getTime())
+        );
+        if (!hasRemainingPastDue) {
           loan.status = 'ACTIVE';
+        } else {
+          loan.status = await resolveOverdueLoanStatus(loan._id);
         }
       }
       await loan.save();
+
+      await FollowUp.updateMany(
+        { loanId: loan._id, status: { $nin: ['RESOLVED', 'BAD_DEBT'] } },
+        { $inc: { actualPending: -payAmt } }
+      );
+      await FollowUp.updateMany(
+        { loanId: loan._id, status: { $nin: ['RESOLVED', 'BAD_DEBT'] }, actualPending: { $lte: 0 } },
+        { $set: { actualPending: 0, balancePending: 0, status: 'RESOLVED' } }
+      );
 
       await recordCashbookEntry({
         branchId: loan.branchId,
@@ -1753,7 +2081,7 @@ router.post('/record-group', async (req: Request, res: Response) => {
     }
 
     if (recordedPayments.length > 0) {
-      invalidateLedgerCache(grp.branchId, paymentDate);
+      await invalidateLedgerCache(grp.branchId, paymentDate);
     }
 
     res.status(201).json({
@@ -1792,7 +2120,7 @@ router.get('/receipt/:receiptNumber', async (req: Request, res: Response) => {
       res.status(404).json({ success: false, message: 'Receipt not found' });
       return;
     }
-    if (req.user?.role === 'COLLECTION_STAFF' && !assertOwnBranch(req, res, payment.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'collections', 'VIEW', payment.branchId)) return;
 
     res.json({ success: true, receipt: payment });
   } catch (error: any) {
@@ -1800,15 +2128,530 @@ router.get('/receipt/:receiptNumber', async (req: Request, res: Response) => {
   }
 });
 
-// Controlled Payment Reversal / Undo (MAIN_ADMIN, BRANCH_ADMIN, BRANCH_MANAGER, or COLLECTION_STAFF for own payment)
-router.post('/reverse/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF'), async (req: Request, res: Response) => {
+/**
+ * Hard-deletes a Payment receipt + linked CashTransaction(s) (zero trace remaining in receipts/ledger),
+ * restores all impacted Installment balances/dates/statuses, updates Loan balances/status and Branch vault/bank,
+ * and invalidates ledger/dashboard/collections caches. Returns full installment revert summary for AuditLog.
+ */
+async function hardDeleteAndRevertPayment(payment: any): Promise<{
+  revertedInstallments: Array<{
+    installmentId: any;
+    installmentNumber: number | null;
+    dueDate: Date | null;
+    revertedAmount: number;
+    principalPortion: number;
+    interestPortion: number;
+    savingsPortion: number;
+    restoredStatus: string;
+  }>;
+  loanNumber: string;
+  loanPreviousStatus: string;
+  loanNewStatus: string;
+}> {
+  const revertedInstallments: Array<{
+    installmentId: any;
+    installmentNumber: number | null;
+    dueDate: Date | null;
+    revertedAmount: number;
+    principalPortion: number;
+    interestPortion: number;
+    savingsPortion: number;
+    restoredStatus: string;
+  }> = [];
+
+  let loanNumber = '';
+  let loanPreviousStatus = '';
+  let loanNewStatus = '';
+
+  const loan = await Loan.findById(payment.loanId);
+  if (loan) {
+    loanNumber = loan.loanNumber;
+    loanPreviousStatus = loan.status;
+    loan.totalPaid = Math.max(0, (loan.totalPaid || 0) - payment.amount);
+    loan.outstandingTotal = Math.min(
+      loan.totalPayable || (loan.principal + (loan.interestAmount || 0)),
+      (loan.outstandingTotal || 0) + payment.amount
+    );
+
+    let reversedP = 0;
+    let reversedI = 0;
+
+    const todayMidnight = new Date(`${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0]}T00:00:00.000Z`);
+
+    for (const alloc of payment.allocations || []) {
+      reversedP += (alloc.principalPortion || 0);
+      reversedI += (alloc.interestPortion || 0);
+      const inst = await Installment.findById(alloc.installmentId);
+      if (inst) {
+        inst.paidAmount = Math.max(0, (inst.paidAmount || 0) - (alloc.amount || 0));
+        inst.balanceAmount = Math.min(inst.expectedAmount, (inst.balanceAmount || 0) + (alloc.amount || 0));
+        if (inst.paidAmount <= 0) {
+          inst.paidDate = null;
+          inst.status = new Date(inst.dueDate).getTime() < todayMidnight.getTime() ? 'OVERDUE' : 'PENDING';
+        } else {
+          const latestRemainingPayment = await Payment.findOne({
+            _id: { $ne: payment._id },
+            loanId: loan._id,
+            isReversed: false,
+            'allocations.installmentId': inst._id
+          }).sort({ paymentDate: -1 }).select('paymentDate').lean();
+          inst.paidDate = latestRemainingPayment?.paymentDate || null;
+          inst.status = new Date(inst.dueDate).getTime() < todayMidnight.getTime() ? 'OVERDUE' : 'PARTIAL';
+        }
+        await inst.save();
+        revertedInstallments.push({
+          installmentId: inst._id,
+          installmentNumber: inst.installmentNumber ?? null,
+          dueDate: inst.dueDate || null,
+          revertedAmount: alloc.amount || 0,
+          principalPortion: alloc.principalPortion || 0,
+          interestPortion: alloc.interestPortion || 0,
+          savingsPortion: alloc.savingsPortion || 0,
+          restoredStatus: inst.status
+        });
+      }
+    }
+
+    loan.outstandingPrincipal = Math.min(loan.principal, (loan.outstandingPrincipal || 0) + reversedP);
+    loan.outstandingInterest = Math.min(loan.interestAmount || 0, (loan.outstandingInterest || 0) + reversedI);
+
+    if (loan.status === 'CLOSED' || loan.status === 'SETTLED') {
+      loan.closedDate = null;
+    }
+    if (loan.status !== 'BAD_DEBT') {
+      const hasOverdueInst = await Installment.exists({
+        loanId: loan._id,
+        balanceAmount: { $gt: 0 },
+        $or: [{ status: 'OVERDUE' }, { dueDate: { $lt: todayMidnight } }]
+      });
+      loan.status = hasOverdueInst ? await resolveOverdueLoanStatus(loan._id) : 'ACTIVE';
+    }
+    loanNewStatus = loan.status;
+    await loan.save();
+
+    // Restore FollowUp pending amount for this loan
+    const fUps = await FollowUp.find({ loanId: loan._id, status: { $ne: 'BAD_DEBT' } });
+    for (const fu of fUps) {
+      fu.actualPending = Math.max(0, (fu.actualPending || 0) + payment.amount);
+      if (fu.status === 'RESOLVED' && fu.actualPending > 0) {
+        fu.status = loan.status === 'CLOSED_OD' ? 'CLOSED_OD' : 'LIVE_OD';
+      }
+      await fu.save();
+    }
+  }
+
+  // Cleanly delete matching CashTransaction(s) by entity ID or exact voucher number (avoid substring regex false matches)
+  await CashTransaction.deleteMany({
+    branchId: payment.branchId,
+    $or: [
+      { relatedEntityId: payment._id },
+      ...(payment.receiptNumber ? [{ vNo: payment.receiptNumber, relatedEntityType: { $in: ['COLLECTION', 'SETTLEMENT'] } }] : [])
+    ]
+  });
+
+  // Deduct payment amount from branch cash/bank balance (Branch lives in primary PL DB)
+  const branch = await withTenant('PL', () => Branch.findById(payment.branchId));
+  if (branch) {
+    if (payment.paymentMethod === 'CASH') {
+      branch.cashBalance = Math.max(0, (branch.cashBalance || 0) - payment.amount);
+    } else {
+      branch.bankBalance = Math.max(0, (branch.bankBalance || 0) - payment.amount);
+    }
+    await branch.save();
+  }
+
+  // Hard delete the Payment receipt BEFORE invalidating caches so refetches never see deleted payment
+  await Payment.findByIdAndDelete(payment._id);
+
+  await invalidateLedgerCache(payment.branchId, payment.paymentDate);
+  collectionsSheetCache.clear();
+  invalidateDashboardCache();
+
+  return { revertedInstallments, loanNumber, loanPreviousStatus, loanNewStatus };
+}
+
+// Reversal / Deletion Requests Workflow
+router.get('/reversal-requests', async (req: Request, res: Response) => {
   try {
-    const payment = await Payment.findById(req.params.id);
-    if (!payment) {
+    const targetBranchId = resolveScopedBranchId(req, req.query.branchId);
+    const statusFilter = String(req.query.status || 'ALL').toUpperCase();
+
+    const lists = await mapAcrossUserBranches(req, targetBranchId, 'logs', async (branch) => {
+      const canSeeLogs = req.user?.role === 'MAIN_ADMIN' || hasMinPermission(getUserPagePermission(req.user, 'logs', branch._id), 'VIEW');
+      const canSeeCols = req.user?.role === 'MAIN_ADMIN' || hasMinPermission(getUserPagePermission(req.user, 'collections', branch._id), 'VIEW');
+      if (!canSeeLogs && !canSeeCols) return [];
+      const query: any = {};
+      if (branch._id) query.branchId = branch._id;
+      if (statusFilter !== 'ALL' && ['PENDING', 'APPROVED', 'REJECTED'].includes(statusFilter)) {
+        query.status = statusFilter;
+      }
+      if (req.user?.role === 'COLLECTION_STAFF') {
+        const myId = req.user.id || req.user._id;
+        query.$or = [{ requestedById: myId }, { collectorId: myId }];
+      }
+      return CollectionDeletionRequest.find(query).sort({ createdAt: -1 }).limit(150).lean();
+    });
+
+    const requests = lists
+      .flat()
+      .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    res.json({ success: true, requests });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Staff / User requests deletion of a marked collection entry -> awaits Manager / Branch Admin / Main Admin approval
+router.post('/reversal-requests', requirePagePermission('collections', 'EDIT'), async (req: Request, res: Response) => {
+  try {
+    const { paymentId, reason } = req.body;
+    const cleanReason = String(reason || '').trim();
+    if (!paymentId || !cleanReason) {
+      res.status(400).json({ success: false, message: 'paymentId and a clear reason are required' });
+      return;
+    }
+
+    const located = await findTenantForId<any>(async () => Payment.findById(paymentId));
+    if (!located || !located.doc) {
+      res.status(404).json({ success: false, message: 'Collection receipt not found' });
+      return;
+    }
+
+    const payment: any = located.doc;
+    if (!assertBranchActionPermission(req, res, 'collections', 'EDIT', payment.branchId)) return;
+
+    const result = await withTenant(located.tenant, async () => {
+      const existingPending = await CollectionDeletionRequest.findOne({
+        paymentId: payment._id,
+        status: 'PENDING'
+      }).lean();
+      if (existingPending) {
+        return { duplicate: true };
+      }
+
+      const [loan, customer, group, collector, instDocs, branch] = await Promise.all([
+        Loan.findById(payment.loanId).select('loanNumber').lean(),
+        Customer.findById(payment.customerId).select('name customerId phone').lean(),
+        payment.groupId ? Group.findById(payment.groupId).select('name groupCode').lean() : Promise.resolve(null),
+        payment.collectorId ? withTenant('PL', () => User.findById(payment.collectorId).select('name').lean()) : Promise.resolve(null),
+        Installment.find({
+          _id: { $in: (payment.allocations || []).map((a: any) => a.installmentId).filter(Boolean) }
+        })
+          .select('_id installmentNumber dueDate')
+          .lean(),
+        withTenant('PL', () => Branch.findById(payment.branchId).select('_id name code').lean())
+      ]);
+
+      const instLookup = new Map<string, any>(instDocs.map((i: any) => [String(i._id), i]));
+      const allocationsSnapshot = (payment.allocations || []).map((a: any) => {
+        const inst = instLookup.get(String(a.installmentId));
+        return {
+          installmentId: a.installmentId,
+          installmentNumber: inst?.installmentNumber ?? null,
+          dueDate: inst?.dueDate || null,
+          amount: a.amount || 0,
+          principalPortion: a.principalPortion || 0,
+          interestPortion: a.interestPortion || 0,
+          savingsPortion: a.savingsPortion || 0
+        };
+      });
+
+      const firstInst = allocationsSnapshot[0];
+
+      const doc = await CollectionDeletionRequest.create({
+        branchId: payment.branchId,
+        paymentId: payment._id,
+        receiptNumber: payment.receiptNumber || '',
+        loanId: payment.loanId,
+        loanNumber: loan?.loanNumber || '',
+        customerId: payment.customerId,
+        customerName: customer?.name || 'Borrower',
+        customerCode: (customer as any)?.customerId || '',
+        customerPhone: customer?.phone || '',
+        groupId: payment.groupId || null,
+        groupName: group?.name || '',
+        groupCode: group?.groupCode ?? null,
+        installmentNumber: firstInst?.installmentNumber ?? null,
+        installmentDueDate: firstInst?.dueDate || null,
+        amount: payment.amount,
+        paymentDate: payment.paymentDate,
+        paymentMethod: payment.paymentMethod || 'CASH',
+        allocationsSnapshot,
+        collectorId: payment.collectorId || null,
+        collectorName: collector?.name || 'Staff',
+        requestedById: req.user!.id || req.user!._id,
+        requestedByName: req.user!.name || 'User',
+        requestedByRole: req.user!.role,
+        reason: cleanReason,
+        status: 'PENDING'
+      });
+
+      return { duplicate: false, doc, branch };
+    });
+
+    if ((result as any).duplicate) {
+      res.status(400).json({ success: false, message: 'A deletion request for this collection is already pending approval.' });
+      return;
+    }
+
+    const { doc, branch }: any = result;
+    collectionsSheetCache.clear();
+
+    await createNotification({
+      recipientRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'],
+      recipientBranchId: payment.branchId,
+      type: 'REVERSAL_REQUESTED',
+      title: `Collection Deletion Request (${doc.receiptNumber})`,
+      message: `${req.user!.name} requested deletion of ₹${Number(payment.amount || 0).toLocaleString('en-IN')} collection for ${doc.customerName} (${doc.loanNumber}). Reason: ${cleanReason}`,
+      link: '/logs',
+      relatedEntityId: String(doc._id),
+      actorId: req.user!.id || req.user!._id,
+      actorName: req.user!.name || '',
+      actorBranchName: branch?.name || ''
+    });
+
+    res.status(201).json({
+      success: true,
+      request: doc,
+      message: 'Collection deletion request submitted to Branch Manager / Admin for approval.'
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Approve a collection deletion request -> hard deletes Payment & CashTransaction, restores installment & balances, creates AuditLog
+router.post('/reversal-requests/:id/approve', async (req: Request, res: Response) => {
+  try {
+    const role = req.user?.role;
+    if (role !== 'MAIN_ADMIN' && role !== 'BRANCH_ADMIN' && role !== 'BRANCH_MANAGER') {
+      res.status(403).json({
+        success: false,
+        message: 'Only Branch Manager, Branch Admin, or Main Admin can approve collection deletion requests'
+      });
+      return;
+    }
+
+    const located = await findTenantForId<any>(async () => CollectionDeletionRequest.findById(req.params.id));
+    if (!located || !located.doc) {
+      res.status(404).json({ success: false, message: 'Deletion request not found' });
+      return;
+    }
+
+    const delReq: any = located.doc;
+    if (role !== 'MAIN_ADMIN') {
+      if (getRequestTargetBranchId(req) === 'ALL') {
+        res.status(403).json({ success: false, message: 'Forbidden: Consolidated All-Branches mode is read-only' });
+        return;
+      }
+      const userBranchStr = String((req.user?.branchId as any)?._id || req.user?.branchId || '');
+      if (!userBranchStr || userBranchStr !== String(delReq.branchId)) {
+        res.status(403).json({ success: false, message: 'You can only approve requests in your own branch' });
+        return;
+      }
+      const canApprove =
+        hasMinPermission(getUserPagePermission(req.user, 'logs', delReq.branchId), 'EDIT') ||
+        hasMinPermission(getUserPagePermission(req.user, 'collections', delReq.branchId), 'DELETE');
+      if (!canApprove) {
+        res.status(403).json({ success: false, message: 'Forbidden: Read-only users cannot approve deletion requests' });
+        return;
+      }
+    }
+
+    if (delReq.status !== 'PENDING') {
+      res.status(400).json({ success: false, message: `Request is already ${delReq.status}` });
+      return;
+    }
+
+    const reviewNotes = String(req.body?.reviewNotes || '').trim();
+
+    const auditPayload = await withTenant(located.tenant, async () => {
+      const payment = await Payment.findById(delReq.paymentId);
+      let revertedInstallments: any[] = [];
+      let loanPreviousStatus = '';
+      let loanNewStatus = '';
+
+      if (payment) {
+        const resHard = await hardDeleteAndRevertPayment(payment);
+        revertedInstallments = resHard.revertedInstallments;
+        loanPreviousStatus = resHard.loanPreviousStatus;
+        loanNewStatus = resHard.loanNewStatus;
+      } else {
+        revertedInstallments = (delReq.allocationsSnapshot || []).map((a: any) => ({
+          installmentId: a.installmentId,
+          installmentNumber: a.installmentNumber ?? null,
+          dueDate: a.dueDate || null,
+          revertedAmount: a.amount || 0,
+          principalPortion: a.principalPortion || 0,
+          interestPortion: a.interestPortion || 0,
+          savingsPortion: a.savingsPortion || 0,
+          restoredStatus: 'REVERTED'
+        }));
+      }
+
+      delReq.status = 'APPROVED';
+      delReq.reviewedById = (req.user!.id || req.user!._id) as any;
+      delReq.reviewedByName = req.user!.name || 'Approver';
+      delReq.reviewedByRole = req.user!.role;
+      delReq.reviewedAt = new Date();
+      delReq.reviewNotes = reviewNotes;
+      await delReq.save();
+
+      const [branch, loanDoc] = await Promise.all([
+        withTenant('PL', () => Branch.findById(delReq.branchId).select('_id name code').lean()),
+        delReq.loanId ? Loan.findById(delReq.loanId).select('repaymentFrequency collectionDay').lean() : Promise.resolve(null)
+      ]);
+      const isMonthlyLoanDoc = Boolean(
+        loanDoc && (String((loanDoc as any).repaymentFrequency || '').toUpperCase() === 'MONTHLY' || String((loanDoc as any).collectionDay || '').toUpperCase() === 'MONTHLY')
+      );
+      const unitLabel = isMonthlyLoanDoc ? 'Month' : 'Week';
+      const wkLabel = revertedInstallments.map((i: any) => (i.installmentNumber ? `${unitLabel} ${i.installmentNumber} (₹${i.revertedAmount})` : `₹${i.revertedAmount}`)).join(', ');
+      const statusShift =
+        loanPreviousStatus && loanNewStatus && loanPreviousStatus !== loanNewStatus
+          ? `; loan status restored ${loanPreviousStatus} -> ${loanNewStatus}`
+          : '';
+      const changesSummary = `Deleted receipt ${delReq.receiptNumber} (₹${Number(delReq.amount || 0).toLocaleString('en-IN')}, ${delReq.paymentMethod || 'CASH'}) & ledger entry; restored ${wkLabel || 'installment'}${statusShift}.`;
+
+      const logDoc = await AuditLog.create({
+        branchId: delReq.branchId,
+        branchName: branch?.name || '',
+        branchCode: branch?.code || '',
+        actionType: 'COLLECTION_DELETED',
+        entityType: 'PAYMENT',
+        receiptNumber: delReq.receiptNumber,
+        loanId: delReq.loanId,
+        loanNumber: delReq.loanNumber,
+        amount: delReq.amount,
+        paymentDate: delReq.paymentDate,
+        paymentMethod: delReq.paymentMethod,
+        requestedById: delReq.requestedById,
+        requestedByName: delReq.requestedByName,
+        requestedByRole: delReq.requestedByRole,
+        approvedById: req.user!.id || req.user!._id,
+        approvedByName: req.user!.name || 'Approver',
+        approvedByRole: req.user!.role,
+        collectorId: delReq.collectorId || null,
+        collectorName: delReq.collectorName || '',
+        customerId: delReq.customerId,
+        customerName: delReq.customerName,
+        customerCode: delReq.customerCode || '',
+        customerPhone: delReq.customerPhone || '',
+        groupId: delReq.groupId || null,
+        groupName: delReq.groupName || '',
+        groupCode: delReq.groupCode ?? null,
+        installmentDetails: revertedInstallments,
+        changesSummary,
+        reason: delReq.reason,
+        deletionRequestId: delReq._id
+      });
+
+      return { logDoc, branch };
+    });
+
+    await createNotification({
+      recipientUserId: delReq.requestedById,
+      type: 'REVERSAL_APPROVED',
+      title: `Deletion Approved: ${delReq.receiptNumber}`,
+      message: `${req.user!.name} approved deletion of ₹${Number(delReq.amount || 0).toLocaleString('en-IN')} receipt for ${delReq.customerName} (${delReq.loanNumber}). Receipt removed & installment restored.`,
+      link: '/logs',
+      relatedEntityId: String(auditPayload.logDoc._id),
+      actorId: req.user!.id || req.user!._id,
+      actorName: req.user!.name || '',
+      actorBranchName: auditPayload.branch?.name || ''
+    });
+
+    res.json({
+      success: true,
+      request: delReq,
+      log: auditPayload.logDoc,
+      message: `Approved and deleted receipt ${delReq.receiptNumber}. Installment restored and audit log recorded.`
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Reject a collection deletion request
+router.post('/reversal-requests/:id/reject', async (req: Request, res: Response) => {
+  try {
+    const role = req.user?.role;
+    if (role !== 'MAIN_ADMIN' && role !== 'BRANCH_ADMIN' && role !== 'BRANCH_MANAGER') {
+      res.status(403).json({
+        success: false,
+        message: 'Only Branch Manager, Branch Admin, or Main Admin can reject collection deletion requests'
+      });
+      return;
+    }
+
+    const located = await findTenantForId<any>(async () => CollectionDeletionRequest.findById(req.params.id));
+    if (!located || !located.doc) {
+      res.status(404).json({ success: false, message: 'Deletion request not found' });
+      return;
+    }
+
+    const delReq: any = located.doc;
+    if (role !== 'MAIN_ADMIN') {
+      if (getRequestTargetBranchId(req) === 'ALL') {
+        res.status(403).json({ success: false, message: 'Forbidden: Consolidated All-Branches mode is read-only' });
+        return;
+      }
+      const userBranchStr = String((req.user?.branchId as any)?._id || req.user?.branchId || '');
+      if (!userBranchStr || userBranchStr !== String(delReq.branchId)) {
+        res.status(403).json({ success: false, message: 'You can only review requests in your own branch' });
+        return;
+      }
+      const canReject =
+        hasMinPermission(getUserPagePermission(req.user, 'logs', delReq.branchId), 'EDIT') ||
+        hasMinPermission(getUserPagePermission(req.user, 'collections', delReq.branchId), 'DELETE');
+      if (!canReject) {
+        res.status(403).json({ success: false, message: 'Forbidden: Read-only users cannot reject deletion requests' });
+        return;
+      }
+    }
+
+    if (delReq.status !== 'PENDING') {
+      res.status(400).json({ success: false, message: `Request is already ${delReq.status}` });
+      return;
+    }
+
+    delReq.status = 'REJECTED';
+    delReq.reviewedById = (req.user!.id || req.user!._id) as any;
+    delReq.reviewedByName = req.user!.name || 'Reviewer';
+    delReq.reviewedByRole = req.user!.role;
+    delReq.reviewedAt = new Date();
+    delReq.reviewNotes = String(req.body?.reviewNotes || '').trim();
+    await delReq.save();
+
+    collectionsSheetCache.clear();
+
+    await createNotification({
+      recipientUserId: delReq.requestedById,
+      type: 'REVERSAL_REJECTED',
+      title: `Deletion Rejected: ${delReq.receiptNumber}`,
+      message: `${req.user!.name} rejected deletion of ${delReq.receiptNumber} (${delReq.customerName}).${delReq.reviewNotes ? ` Note: ${delReq.reviewNotes}` : ''}`,
+      link: '/logs',
+      relatedEntityId: String(delReq._id),
+      actorId: req.user!.id || req.user!._id,
+      actorName: req.user!.name || ''
+    });
+
+    res.json({ success: true, request: delReq, message: 'Collection deletion request rejected.' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Controlled Payment Reversal / Undo (Requires DELETE permission on 'collections')
+router.post('/reverse/:id', requirePagePermission('collections', 'DELETE'), async (req: Request, res: Response) => {
+  try {
+    const located = await findTenantForId<any>(() => Payment.findById(req.params.id));
+    if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Payment not found' });
       return;
     }
-    if (!assertOwnBranch(req, res, payment.branchId)) return;
+    const payment: any = located.doc;
+    if (!assertBranchActionPermission(req, res, 'collections', 'DELETE', payment.branchId)) return;
     if ((payment as any).isReversed) {
       res.status(400).json({ success: false, message: 'Payment has already been reversed' });
       return;
@@ -1822,74 +2665,22 @@ router.post('/reverse/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MA
       }
     }
 
-    const loan = await Loan.findById(payment.loanId);
-    if (loan) {
-      loan.totalPaid = Math.max(0, (loan.totalPaid || 0) - payment.amount);
-      loan.outstandingTotal = Math.min(
-        loan.totalPayable || (loan.principal + (loan.interestAmount || 0)),
-        (loan.outstandingTotal || 0) + payment.amount
-      );
-
-      let reversedP = 0;
-      let reversedI = 0;
-
-      const todayMidnight = new Date(`${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0]}T00:00:00.000Z`);
-
-      // Reverse installment allocations
-      for (const alloc of payment.allocations) {
-        reversedP += (alloc.principalPortion || 0);
-        reversedI += (alloc.interestPortion || 0);
-        const inst = await Installment.findById(alloc.installmentId);
-        if (inst) {
-          inst.paidAmount = Math.max(0, (inst.paidAmount || 0) - (alloc.amount || 0));
-          inst.balanceAmount = Math.min(inst.expectedAmount, (inst.balanceAmount || 0) + (alloc.amount || 0));
-          if (inst.paidAmount <= 0) {
-            inst.paidDate = null; // REMOVE DATE COLLECTED ALSO
-            inst.status = new Date(inst.dueDate).getTime() < todayMidnight.getTime() ? 'OVERDUE' : 'PENDING';
-          } else {
-            inst.status = 'PARTIAL';
+    await withTenant(located.tenant, async () => {
+      await hardDeleteAndRevertPayment(payment);
+      await CollectionDeletionRequest.updateMany(
+        { paymentId: payment._id, status: 'PENDING' },
+        {
+          $set: {
+            status: 'APPROVED',
+            reviewedById: (req.user?.id || req.user?._id) as any,
+            reviewedByName: req.user?.name || 'Admin/Manager',
+            reviewedByRole: req.user?.role || '',
+            reviewedAt: new Date(),
+            reviewNotes: 'Auto-approved via direct reversal'
           }
-          await inst.save();
         }
-      }
-
-      loan.outstandingPrincipal = Math.min(loan.principal, (loan.outstandingPrincipal || 0) + reversedP);
-      loan.outstandingInterest = Math.min(loan.interestAmount || 0, (loan.outstandingInterest || 0) + reversedI);
-
-      if (loan.status === 'CLOSED' || loan.status === 'SETTLED') {
-        const hasOverdueInst = await Installment.exists({ loanId: loan._id, status: 'OVERDUE', balanceAmount: { $gt: 0 } });
-        loan.status = hasOverdueInst ? 'OVERDUE' : 'ACTIVE';
-        loan.closedDate = null;
-      }
-      await loan.save();
-    }
-
-    // Cleanly delete matching CashTransaction(s) created for this collection
-    const escapedReceipt = String(payment.receiptNumber || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    await CashTransaction.deleteMany({
-      branchId: payment.branchId,
-      $or: [
-        { relatedEntityId: payment._id },
-        ...(escapedReceipt ? [{ description: { $regex: escapedReceipt, $options: 'i' } }] : [])
-      ]
+      );
     });
-
-    // Deduct payment amount from branch cash/bank balance
-    const branch = await Branch.findById(payment.branchId);
-    if (branch) {
-      if (payment.paymentMethod === 'CASH') {
-        branch.cashBalance = Math.max(0, (branch.cashBalance || 0) - payment.amount);
-      } else {
-        branch.bankBalance = Math.max(0, (branch.bankBalance || 0) - payment.amount);
-      }
-      await branch.save();
-    }
-
-    // Invalidate ledger cache from this payment date forward
-    invalidateLedgerCache(payment.branchId, payment.paymentDate);
-
-    // Completely delete the payment record
-    await Payment.findByIdAndDelete(payment._id);
 
     res.json({ success: true, message: 'Collection undone successfully. The installment has been restored to unpaid.' });
   } catch (error: any) {

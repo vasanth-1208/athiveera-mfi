@@ -10,11 +10,17 @@ import { DailyLedgerSnapshot } from '../models/DailyLedgerSnapshot';
 import { recordCashbookEntry } from '../services/cashbookService';
 import { generateCashbookExcel } from '../services/cashbookExportService';
 import { authenticate } from '../middleware/auth';
-import { enforceBranchScope, requirePageAccess, requireRole } from '../middleware/roles';
-import { isMadathukulamBranch, withTenant } from '../config/tenantContext';
-import { attachBranchRef, mapAcrossBranches, resolveScopedBranchId } from '../utils/branchScope';
+import {
+  assertBranchActionPermission,
+  enforceBranchScope,
+  getRequestTargetBranchId,
+  requirePagePermission
+} from '../middleware/roles';
+import { getMadathukulamConnection, isMadathukulamBranch, withTenant } from '../config/tenantContext';
+import { attachBranchRef, mapAcrossBranches, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
+import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 
-const isTakeToCoverEntry = (item: any): boolean => {
+export const isTakeToCoverEntry = (item: any): boolean => {
   const s = `${item?.particulars || ''} ${item?.category || ''} ${item?.details || ''} ${item?.description || ''} ${item?.vNo || ''}`;
   return /\b(TAKE|TAKR|GIVE)\s*TO\s*V?COVER|COVER\s*ADJUSTMENT/i.test(s);
 };
@@ -23,8 +29,6 @@ const router = Router();
 
 router.use(authenticate);
 router.use(enforceBranchScope);
-router.use(requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'));
-router.use(requirePageAccess('cashbook'));
 
 // Helper to determine if two branch identifiers point to the same branch
 const isSameBranch = (b1: any, b2: any): boolean => {
@@ -56,11 +60,12 @@ const getNextDateKey = (dateKey: string): string => {
 
 // Helper to resolve a single concrete branchId (for single-branch writes)
 const getTargetBranchId = async (req: Request, branchIdParam?: any) => {
-  if (req.user?.role !== 'MAIN_ADMIN' && req.user?.role !== 'BRANCH_ADMIN' && req.user?.branchId) {
-    return req.user.branchId;
-  }
   if (branchIdParam && branchIdParam !== 'undefined' && branchIdParam !== 'null' && branchIdParam !== '' && branchIdParam !== 'ALL') {
-    return branchIdParam;
+    return String(branchIdParam).trim();
+  }
+  const reqTarget = getRequestTargetBranchId(req);
+  if (reqTarget && reqTarget !== 'ALL') {
+    return reqTarget;
   }
   if (req.user?.branchId) {
     return req.user.branchId;
@@ -81,7 +86,7 @@ const computeSingleDayTransactions = async (
   const loanQuery: any = {
     branchId,
     excludeFromCashbook: { $ne: true },
-    status: { $in: ['ACTIVE', 'OVERDUE', 'CLOSED', 'SETTLED', 'BAD_DEBT'] },
+    status: { $in: ['ACTIVE', 'DISBURSED', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'CLOSED', 'SETTLED', 'BAD_DEBT'] },
     disbursedDate: { $gte: startOfDay, $lte: endOfDay }
   };
 
@@ -99,15 +104,17 @@ const computeSingleDayTransactions = async (
           .lean()
       : Payment.find({ branchId, paymentDate: { $gte: startOfDay, $lte: endOfDay }, isReversed: false })
           .populate('customerId', 'name phone')
-          .populate('groupId', 'name groupCode collectionDay')
+          .populate('groupId', 'name groupCode collectionDay staffId staffName')
           .populate('collectorId', 'name')
+          .populate('loanId', 'status')
           .sort({ createdAt: -1 })
           .lean(),
     summaryOnly
       ? Loan.find(loanQuery).select('principal docCharges').lean()
       : Loan.find(loanQuery)
           .populate('customerId', 'name phone')
-          .populate('groupId', 'name groupCode')
+          .populate('groupId', 'name groupCode staffId staffName')
+          .populate('assignedStaffId', 'name')
           .sort({ createdAt: -1 })
           .lean(),
     summaryOnly
@@ -119,11 +126,18 @@ const computeSingleDayTransactions = async (
           .lean()
   ]);
 
+  const cashSettlementPaymentIds = new Set(
+    cashTxList
+      .filter((t) => t.relatedEntityType === 'SETTLEMENT' && t.relatedEntityId)
+      .map((t) => String(t.relatedEntityId))
+  );
   const isSettlement = (p: any) => {
-    const rem = (p.remarks || '').toLowerCase();
-    const ref = (p.referenceNo || '').toLowerCase();
-    const rcp = (p.receiptNumber || '').toLowerCase();
-    return rem.includes('settlement') || ref.includes('settle') || rcp.includes('settle');
+    if (cashSettlementPaymentIds.has(String(p._id))) return true;
+    const method = String(p.paymentMethod || '').toUpperCase();
+    if (method === 'SETTLEMENT') return true;
+    const rcp = String(p.receiptNumber || '').toUpperCase();
+    if (rcp.startsWith('SETTLE')) return true;
+    return false;
   };
 
   const routePayments = payments.filter(p => !isSettlement(p));
@@ -185,6 +199,118 @@ const computeSingleDayTransactions = async (
     }
   });
 
+  const isLinkedExpenseIds = new Set(expenses.map(e => String(e._id)));
+  const remainingCashTxs = !summaryOnly
+    ? cashTxList.filter(t => !isTakeToCoverEntry(t) && !(t.relatedEntityId && isLinkedExpenseIds.has(String(t.relatedEntityId))))
+    : [];
+
+  const txEntityMetaMap = new Map<string, { customerName: string; groupLabel: string }>();
+  if (remainingCashTxs.length > 0) {
+    const formatGrpLabel = (g: any) => {
+      const name = String(g?.name || '').trim();
+      const code = g?.groupCode !== undefined && g?.groupCode !== null ? String(g.groupCode) : '';
+      if (!name && !code) return '';
+      if (code && !name.includes(code)) return `${name} (#${code})`;
+      return name || `Group #${code}`;
+    };
+
+    for (const p of payments) {
+      const cName = String((p.customerId as any)?.name || '').trim();
+      const gLabel = formatGrpLabel(p.groupId);
+      if (cName || gLabel) {
+        const meta = { customerName: cName, groupLabel: gLabel };
+        txEntityMetaMap.set(String(p._id), meta);
+        if (p.receiptNumber) txEntityMetaMap.set(String(p.receiptNumber), meta);
+      }
+    }
+
+    for (const d of disbursements) {
+      const cName = String((d.customerId as any)?.name || '').trim();
+      const gLabel = formatGrpLabel(d.groupId);
+      if (cName || gLabel) {
+        const meta = { customerName: cName, groupLabel: gLabel };
+        txEntityMetaMap.set(String(d._id), meta);
+        if (d.loanNumber) txEntityMetaMap.set(String(d.loanNumber), meta);
+      }
+    }
+
+    const unresolvedIds: any[] = [];
+    const unresolvedVnos: string[] = [];
+    for (const t of remainingCashTxs) {
+      const idKey = t.relatedEntityId ? String(t.relatedEntityId) : '';
+      const vKey = (t as any).vNo ? String((t as any).vNo).trim() : '';
+      if (idKey && !txEntityMetaMap.has(idKey)) unresolvedIds.push(t.relatedEntityId);
+      if (vKey && !txEntityMetaMap.has(vKey)) unresolvedVnos.push(vKey);
+    }
+
+    if (unresolvedIds.length > 0 || unresolvedVnos.length > 0) {
+      const [extraPayments, extraLoans] = await Promise.all([
+        Payment.find({
+          $or: [
+            ...(unresolvedIds.length > 0 ? [{ _id: { $in: unresolvedIds } }] : []),
+            ...(unresolvedVnos.length > 0 ? [{ receiptNumber: { $in: unresolvedVnos } }] : [])
+          ]
+        })
+          .select('_id receiptNumber customerId groupId')
+          .populate('customerId', 'name')
+          .populate('groupId', 'name groupCode')
+          .lean(),
+        Loan.find({
+          $or: [
+            ...(unresolvedIds.length > 0 ? [{ _id: { $in: unresolvedIds } }] : []),
+            ...(unresolvedVnos.length > 0 ? [{ loanNumber: { $in: unresolvedVnos } }] : [])
+          ]
+        })
+          .select('_id loanNumber customerId groupId')
+          .populate('customerId', 'name')
+          .populate('groupId', 'name groupCode')
+          .lean()
+      ]);
+
+      for (const ep of extraPayments) {
+        const meta = {
+          customerName: String((ep.customerId as any)?.name || '').trim(),
+          groupLabel: formatGrpLabel(ep.groupId)
+        };
+        if (meta.customerName || meta.groupLabel) {
+          txEntityMetaMap.set(String(ep._id), meta);
+          if (ep.receiptNumber) txEntityMetaMap.set(String(ep.receiptNumber), meta);
+        }
+      }
+      for (const el of extraLoans) {
+        const meta = {
+          customerName: String((el.customerId as any)?.name || '').trim(),
+          groupLabel: formatGrpLabel(el.groupId)
+        };
+        if (meta.customerName || meta.groupLabel) {
+          txEntityMetaMap.set(String(el._id), meta);
+          if (el.loanNumber) txEntityMetaMap.set(String(el.loanNumber), meta);
+        }
+      }
+    }
+  }
+
+  const formatCashTxRow = (t: any, fallbackTitle: string) => {
+    const idKey = t.relatedEntityId ? String(t.relatedEntityId) : '';
+    const vKey = t.vNo ? String(t.vNo).trim() : '';
+    const meta = (idKey ? txEntityMetaMap.get(idKey) : undefined) || (vKey ? txEntityMetaMap.get(vKey) : undefined);
+    const cat = String(t.category || '').trim();
+    const desc = String(t.description || '').trim();
+    const actorTag = meta ? [meta.customerName, meta.groupLabel].filter(Boolean).join(' • ') : '';
+    const baseTitle = cat || desc || fallbackTitle;
+    const particulars = actorTag && meta?.customerName && !baseTitle.toLowerCase().includes(meta.customerName.toLowerCase())
+      ? `${baseTitle} — ${actorTag}`
+      : baseTitle;
+    return {
+      particulars,
+      category: t.category,
+      entityType: t.relatedEntityType || 'CASH_TX',
+      amount: t.amount,
+      details: desc || cat,
+      vNo: t.vNo
+    };
+  };
+
   // Add other credits from cash transactions (deduplicating collections, doc charges, and linked expenses)
   cashTxList.filter(t => t.type === 'CREDIT' && !isTakeToCoverEntry(t)).forEach(t => {
     const cat = (t.category || '').toUpperCase();
@@ -196,14 +322,7 @@ const computeSingleDayTransactions = async (
     if (isDocCharge && disbursements.some(d => d.docCharges && d.docCharges > 0)) return;
     if (isLinkedExpense) return;
 
-    credits.push({
-      particulars: t.description || t.category || 'CASH RECEIPT',
-      category: t.category,
-      entityType: t.relatedEntityType || 'CASH_TX',
-      amount: t.amount,
-      details: t.description,
-      vNo: (t as any).vNo
-    });
+    credits.push(formatCashTxRow(t, 'CASH RECEIPT'));
   });
 
   // Add Loan Disbursements (Debits / Payments Outflows ONLY - full principal)
@@ -220,23 +339,21 @@ const computeSingleDayTransactions = async (
     });
   }
 
+  const disbursedLoanIds = new Set(disbursements.map(d => String(d._id)));
+
   // Add other debits from cash transactions (deduplicating loans and linked expenses)
   cashTxList.filter(t => t.type === 'DEBIT' && !isTakeToCoverEntry(t)).forEach(t => {
     const cat = (t.category || '').toUpperCase();
-    const isLoan = cat.includes('LOAN') || t.relatedEntityType === 'LOAN_DISBURSEMENT';
+    const isLoan =
+      t.relatedEntityType === 'LOAN_DISBURSEMENT'
+        ? (!t.relatedEntityId || disbursedLoanIds.has(String(t.relatedEntityId)) || disbursements.length > 0)
+        : (cat.endsWith('LOAN PAID') && disbursements.length > 0);
     const isLinkedExpense = t.relatedEntityId && loadedExpenseIds.has(String(t.relatedEntityId));
 
-    if (isLoan && disbursements.length > 0) return;
+    if (isLoan) return;
     if (isLinkedExpense) return;
 
-    debits.push({
-      particulars: t.description || t.category || 'CASH PAYMENT',
-      category: t.category,
-      entityType: t.relatedEntityType || 'CASH_TX',
-      amount: t.amount,
-      details: t.description,
-      vNo: (t as any).vNo
-    });
+    debits.push(formatCashTxRow(t, 'CASH PAYMENT'));
   });
 
   const totalCredits = credits.reduce((s, c) => s + c.amount, 0);
@@ -249,7 +366,7 @@ const computeSingleDayTransactions = async (
     totalDebits,
     payments: summaryOnly ? undefined : payments,
     disbursements: summaryOnly ? undefined : disbursements,
-    expenses: summaryOnly ? undefined : expenses
+    expenses: summaryOnly ? undefined : expenses.filter(e => !isTakeToCoverEntry(e))
   };
 };
 
@@ -289,8 +406,9 @@ const resolveMinCutoffDateKey = (fromDate?: Date | string | null): string | unde
   return utcKey < istKey ? utcKey : istKey;
 };
 
-export const invalidateLedgerCache = (branchId?: any, fromDate?: Date | string | null) => {
+export const invalidateLedgerCache = async (branchId?: any, fromDate?: Date | string | null): Promise<void> => {
   const cutoffKey = resolveMinCutoffDateKey(fromDate);
+  let pendingDelete: Promise<any> = Promise.resolve();
 
   if (branchId) {
     const bIdStr = String((branchId as any)?._id || branchId);
@@ -306,7 +424,7 @@ export const invalidateLedgerCache = (branchId?: any, fromDate?: Date | string |
     const snapQuery: any = cutoffKey
       ? { branchId: bIdStr, dateKey: { $gte: cutoffKey }, isHistorical: { $ne: true } }
       : { branchId: bIdStr, isHistorical: { $ne: true } };
-    withTenant(bIdStr, () => DailyLedgerSnapshot.deleteMany(snapQuery)).catch(() => {});
+    pendingDelete = withTenant(bIdStr, () => DailyLedgerSnapshot.deleteMany(snapQuery)).catch(() => {});
   } else {
     if (!cutoffKey) {
       dailyClosingCache.clear();
@@ -319,11 +437,13 @@ export const invalidateLedgerCache = (branchId?: any, fromDate?: Date | string |
     const snapQuery: any = cutoffKey
       ? { dateKey: { $gte: cutoffKey }, isHistorical: { $ne: true } }
       : { isHistorical: { $ne: true } };
-    Promise.all([
+    pendingDelete = Promise.all([
       withTenant('PL', () => DailyLedgerSnapshot.deleteMany(snapQuery)),
-      withTenant('MD', () => DailyLedgerSnapshot.deleteMany(snapQuery))
+      getMadathukulamConnection() ? withTenant('MD', () => DailyLedgerSnapshot.deleteMany(snapQuery)) : Promise.resolve()
     ]).catch(() => {});
   }
+
+  await pendingDelete;
 
   for (const listener of ledgerInvalidationListeners) {
     try {
@@ -439,7 +559,7 @@ const computeBranchClosingUpTo = async (branchId: any, upToDateKey: string, bran
     Loan.find({
       branchId,
       excludeFromCashbook: { $ne: true },
-      status: { $in: ['ACTIVE', 'OVERDUE', 'CLOSED', 'SETTLED', 'BAD_DEBT'] },
+      status: { $in: ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'CLOSED', 'SETTLED', 'BAD_DEBT'] },
       ...dateFilter('disbursedDate')
     }).select('disbursedDate').lean(),
     Expense.find({ branchId, status: 'APPROVED', ...dateFilter('expenseDate') }).select('expenseDate').lean()
@@ -596,29 +716,57 @@ export const getTransfersForDate = async (branchId: any, dateKey: string) => {
   }).lean();
 
   const transferTx = cashTxList.filter(t =>
-    t.relatedEntityType === 'BRANCH_TRANSFER' ||
-    (t.category && t.category.toUpperCase().includes('TRANSFER')) ||
-    (t.description && /Transfer (to|from)/i.test(t.description))
+    !isTakeToCoverEntry(t) && (
+      t.relatedEntityType === 'BRANCH_TRANSFER' ||
+      (t.category && t.category.toUpperCase().includes('TRANSFER')) ||
+      (t.description && /Transfer (to|from)/i.test(t.description))
+    )
   );
 
   const transferEntityIds = transferTx.map(t => t.relatedEntityId).filter(Boolean);
 
-  const btDocs = await BranchTransfer.find({
-    $or: [
-      { _id: { $in: transferEntityIds } },
-      {
-        $or: [{ sourceBranchId: branchId }, { destinationBranchId: branchId }],
-        transferDate: { $gte: startOfDay, $lte: endOfDay }
-      }
-    ]
-  })
-    .populate('sourceBranchId', 'name code')
-    .populate('destinationBranchId', 'name code')
-    .sort({ transferDate: -1, createdAt: -1 })
-    .lean();
+  const [localBtDocs, legacyPlBtDocs] = await Promise.all([
+    BranchTransfer.find({
+      $or: [
+        { _id: { $in: transferEntityIds } },
+        {
+          $or: [{ sourceBranchId: branchId }, { destinationBranchId: branchId }],
+          transferDate: { $gte: startOfDay, $lte: endOfDay }
+        }
+      ]
+    })
+      .sort({ transferDate: -1, createdAt: -1 })
+      .lean(),
+    getMadathukulamConnection() && isMadathukulamBranch(String(branchId))
+      ? withTenant('PL', () =>
+          BranchTransfer.find({
+            $or: [
+              { _id: { $in: transferEntityIds } },
+              {
+                $or: [{ sourceBranchId: branchId }, { destinationBranchId: branchId }],
+                transferDate: { $gte: startOfDay, $lte: endOfDay },
+                direction: { $exists: false }
+              }
+            ]
+          })
+            .sort({ transferDate: -1, createdAt: -1 })
+            .lean()
+        )
+      : Promise.resolve([])
+  ]);
+
+  const allBranchesForLookup = await withTenant('PL', () => Branch.find({}).select('_id name code').lean());
+  const branchRefById = new Map<string, any>(allBranchesForLookup.map((b: any) => [String(b._id), b]));
 
   const btMap = new Map<string, any>();
-  btDocs.forEach(b => btMap.set(String(b._id), b));
+  for (const b of [...legacyPlBtDocs, ...localBtDocs]) {
+    btMap.set(String(b._id), {
+      ...b,
+      sourceBranchId: branchRefById.get(String((b.sourceBranchId as any)?._id || b.sourceBranchId)) || b.sourceBranchId,
+      destinationBranchId: branchRefById.get(String((b.destinationBranchId as any)?._id || b.destinationBranchId)) || b.destinationBranchId
+    });
+  }
+  const btDocs = Array.from(btMap.values());
 
   const items: any[] = [];
   const handledBtIds = new Set<string>();
@@ -632,6 +780,7 @@ export const getTransfersForDate = async (branchId: any, dateKey: string) => {
       items.push({
         id: String(bt._id),
         transferNumber: bt.transferNumber || `TRF-${dateKey.replace(/-/g, '').slice(2)}-${items.length + 1}`,
+        counterpartTransferNumber: bt.counterpartTransferNumber || '',
         transferDate: dateKey,
         direction: isOutgoing ? 'OUTGOING (OUT)' : 'INCOMING (IN)',
         isOutgoing,
@@ -663,13 +812,17 @@ export const getTransfersForDate = async (branchId: any, dateKey: string) => {
   });
 
   // Also include any btDocs for this date that may not have had a separate cashTx
+  // Wait: skip unaccepted INCOMING PENDING transfers so receiver's vault/ledger is only credited upon acceptance
   btDocs.forEach(bt => {
     if (!handledBtIds.has(String(bt._id))) {
-      handledBtIds.add(String(bt._id));
       const isOutgoing = String(bt.sourceBranchId?._id || bt.sourceBranchId) === String(branchId);
+      if (bt.status === 'CANCELLED') return;
+      if (bt.status === 'PENDING' && (!isOutgoing || bt.direction === 'INCOMING')) return;
+      handledBtIds.add(String(bt._id));
       items.push({
         id: String(bt._id),
         transferNumber: bt.transferNumber || `TRF-${dateKey.replace(/-/g, '').slice(2)}-${items.length + 1}`,
+        counterpartTransferNumber: bt.counterpartTransferNumber || '',
         transferDate: dateKey,
         direction: isOutgoing ? 'OUTGOING (OUT)' : 'INCOMING (IN)',
         isOutgoing,
@@ -688,14 +841,22 @@ export const getTransfersForDate = async (branchId: any, dateKey: string) => {
 };
 
 // Helper to build consolidated vs single-branch ledger & transfers
-const getScopedDailyLedgerAndTransfers = async (targetBranchId: string | undefined, dateKey: string) => {
-  const perBranch = await mapAcrossBranches(targetBranchId, async (branch) => {
-    const [ledger, transfers] = await Promise.all([
-      getFullDailyLedger(branch._id, dateKey, false, branch.code),
-      getTransfersForDate(branch._id, dateKey)
-    ]);
-    return { branch, ledger, transfers };
-  });
+const getScopedDailyLedgerAndTransfers = async (targetBranchId: string | undefined, dateKey: string, req?: Request) => {
+  const perBranch = req
+    ? await mapAcrossUserBranches(req, targetBranchId, 'cashbook', async (branch) => {
+        const [ledger, transfers] = await Promise.all([
+          getFullDailyLedger(branch._id, dateKey, false, branch.code),
+          getTransfersForDate(branch._id, dateKey)
+        ]);
+        return { branch, ledger, transfers };
+      })
+    : await mapAcrossBranches(targetBranchId, async (branch) => {
+        const [ledger, transfers] = await Promise.all([
+          getFullDailyLedger(branch._id, dateKey, false, branch.code),
+          getTransfersForDate(branch._id, dateKey)
+        ]);
+        return { branch, ledger, transfers };
+      });
 
   if (perBranch.length === 1) {
     const single = perBranch[0];
@@ -723,7 +884,8 @@ const getScopedDailyLedgerAndTransfers = async (targetBranchId: string | undefin
   const transfers = perBranch
     .flatMap(b => b.transfers || [])
     .filter((t: any) => {
-      const key = String(t.transferNumber || t.id || '');
+      const pairNums = [t.transferNumber, t.counterpartTransferNumber].filter(Boolean).sort().join('|');
+      const key = pairNums || String(t.id || '');
       if (!key || seenTrf.has(key)) return false;
       seenTrf.add(key);
       return true;
@@ -756,14 +918,14 @@ const getScopedDailyLedgerAndTransfers = async (targetBranchId: string | undefin
 };
 
 // Daily double-entry cashbook ledger view (Opening balance, Inflows, Outflows, Closing balance)
-router.get('/daily-ledger', async (req: Request, res: Response) => {
+router.get('/daily-ledger', requirePagePermission('cashbook', 'VIEW'), async (req: Request, res: Response) => {
   try {
-    const targetBranchId = resolveScopedBranchId(req, req.query.branchId);
+    const targetBranchId = resolveScopedBranchId(req, req.query.branchId, 'cashbook');
     const dateStr = req.query.date as string;
     const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
     const dateKey = dateStr || todayDateKey;
 
-    const { isConsolidated, branchName, ledger, transfers } = await getScopedDailyLedgerAndTransfers(targetBranchId, dateKey);
+    const { isConsolidated, branchName, ledger, transfers } = await getScopedDailyLedgerAndTransfers(targetBranchId, dateKey, req);
 
     const totalReceiptsSide = ledger.openingBalance + ledger.totalCredits;
     const totalPaymentsSide = ledger.totalDebits + ledger.closingBalance;
@@ -796,9 +958,9 @@ router.get('/daily-ledger', async (req: Request, res: Response) => {
 });
 
 // Daily Cashbook & Vault Tally Workbook (.xlsx) Export
-router.get('/export', authenticate, async (req: Request, res: Response) => {
+router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Request, res: Response) => {
   try {
-    const targetBranchId = resolveScopedBranchId(req, req.query.branchId);
+    const targetBranchId = resolveScopedBranchId(req, req.query.branchId, 'cashbook');
     const dateStr = req.query.date as string;
     const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
     const dateKey = dateStr || todayDateKey;
@@ -806,20 +968,20 @@ router.get('/export', authenticate, async (req: Request, res: Response) => {
     const startOfDay = new Date(`${dateKey}T00:00:00.000Z`);
     const endOfDay = new Date(`${dateKey}T23:59:59.999Z`);
 
-    const { branchName, branchCode, ledger, transfers } = await getScopedDailyLedgerAndTransfers(targetBranchId, dateKey);
+    const { branchName, branchCode, ledger, transfers } = await getScopedDailyLedgerAndTransfers(targetBranchId, dateKey, req);
     const totalReceiptsSide = ledger.openingBalance + ledger.totalCredits;
     const totalPaymentsSide = ledger.totalDebits + ledger.closingBalance;
     const isTallied = Math.round(totalReceiptsSide) === Math.round(totalPaymentsSide);
 
-    const perBranchDetails = await mapAcrossBranches(targetBranchId, async (branch) => {
+    const perBranchDetails = await mapAcrossUserBranches(req, targetBranchId, 'cashbook', async (branch) => {
       const bQuery = branch._id ? { branchId: branch._id } : {};
       const exportLoanQuery: any = {
         ...bQuery,
         excludeFromCashbook: { $ne: true },
         disbursedDate: { $gte: startOfDay, $lte: endOfDay },
-        status: { $in: ['ACTIVE', 'DISBURSED', 'CLOSED'] }
+        status: { $in: ['ACTIVE', 'DISBURSED', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'CLOSED', 'SETTLED', 'BAD_DEBT'] }
       };
-      const [denomDoc, payments, disbursements, expenses] = await Promise.all([
+      const [denomDoc, payments, disbursements, rawExpenses] = await Promise.all([
         Denomination.findOne({ ...bQuery, date: { $gte: startOfDay, $lte: endOfDay } }).lean(),
         Payment.find({ ...bQuery, paymentDate: { $gte: startOfDay, $lte: endOfDay }, isReversed: false })
           .populate('customerId', 'name phone')
@@ -832,11 +994,12 @@ router.get('/export', authenticate, async (req: Request, res: Response) => {
           .populate('groupId', 'name dayOfWeek collectionDay meetingDay groupCode')
           .sort({ createdAt: -1 })
           .lean(),
-        Expense.find({ ...bQuery, expenseDate: { $gte: startOfDay, $lte: endOfDay }, status: { $ne: 'REJECTED' } })
+        Expense.find({ ...bQuery, expenseDate: { $gte: startOfDay, $lte: endOfDay }, status: 'APPROVED' })
           .populate('staffId', 'name')
           .sort({ createdAt: -1 })
           .lean()
       ]);
+      const expenses = rawExpenses.filter((e: any) => !isTakeToCoverEntry(e));
       return { denomDoc, payments, disbursements, expenses };
     });
 
@@ -928,10 +1091,19 @@ router.get('/export', authenticate, async (req: Request, res: Response) => {
   }
 });
 
-// Denominations endpoints
+// Denominations endpoints (Accessible via either 'cashbook' or 'collections')
 router.get('/denominations', async (req: Request, res: Response) => {
   try {
     const targetBranchId = resolveScopedBranchId(req, req.query.branchId);
+    const branchKey = targetBranchId || getRequestTargetBranchId(req) || req.user?.branchId || 'ALL';
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      const canCashbook = hasMinPermission(getUserPagePermission(req.user, 'cashbook', branchKey), 'VIEW');
+      const canCollections = hasMinPermission(getUserPagePermission(req.user, 'collections', branchKey), 'VIEW');
+      if (!canCashbook && !canCollections) {
+        res.status(403).json({ success: false, message: 'Forbidden: Denomination view requires Cashbook or Collections VIEW permission' });
+        return;
+      }
+    }
     const dateStr = req.query.date as string;
     const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
     const dateKey = dateStr || todayDateKey;
@@ -1012,13 +1184,18 @@ router.post('/denominations', async (req: Request, res: Response) => {
       return;
     }
 
-    // Cross-branch mutation guard: non-MAIN_ADMIN cannot modify denominations outside assigned branch
-    if (req.user?.role !== 'MAIN_ADMIN' && !isSameBranch(branchId, req.user?.branchId)) {
-      res.status(403).json({
-        success: false,
-        message: 'Forbidden: You cannot modify denominations outside your assigned branch'
-      });
-      return;
+    const staffOnlyReq = Boolean(req.body?.staffOnly);
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      const cashEdit = hasMinPermission(getUserPagePermission(req.user, 'cashbook', branchId), 'EDIT');
+      const colEdit = hasMinPermission(getUserPagePermission(req.user, 'collections', branchId), 'EDIT');
+      const allowed = staffOnlyReq ? (colEdit || cashEdit) : (cashEdit || colEdit);
+      if (!allowed) {
+        res.status(403).json({
+          success: false,
+          message: `Forbidden: Saving denominations in this branch requires EDIT permission on ${staffOnlyReq ? 'Collections' : 'Cashbook'}`
+        });
+        return;
+      }
     }
     const {
       date,
@@ -1042,92 +1219,85 @@ router.post('/denominations', async (req: Request, res: Response) => {
     const startOfDay = new Date(`${dateKey}T00:00:00.000Z`);
     const endOfDay = new Date(`${dateKey}T23:59:59.999Z`);
 
-    const ledger = await getFullDailyLedger(branchId, dateKey);
-    const systemBalance = ledger.closingBalance;
+    const updated = await withTenant(branchId, async () => {
+      const ledger = await getFullDailyLedger(branchId, dateKey);
+      const systemBalance = ledger.closingBalance;
 
-    const existingDoc = await Denomination.findOne({ branchId, date: { $gte: startOfDay, $lte: endOfDay } });
-    const n500 = staffOnly && existingDoc ? (existingDoc.notes500 || 0) : Number(notes500);
-    const n200 = staffOnly && existingDoc ? (existingDoc.notes200 || 0) : Number(notes200);
-    const n100 = staffOnly && existingDoc ? (existingDoc.notes100 || 0) : Number(notes100);
-    const n50 = staffOnly && existingDoc ? (existingDoc.notes50 || 0) : Number(notes50);
-    const n20 = staffOnly && existingDoc ? (existingDoc.notes20 || 0) : Number(notes20);
-    const n10 = staffOnly && existingDoc ? (existingDoc.notes10 || 0) : Number(notes10);
-    const nCoins = staffOnly && existingDoc ? (existingDoc.coins || 0) : Number(coins);
-    const nSb = staffOnly && existingDoc ? (existingDoc.sbAcc || 0) : Number(sbAcc);
-    const nCa = staffOnly && existingDoc ? (existingDoc.caAcc || 0) : Number(caAcc);
+      const existingDoc = await Denomination.findOne({ branchId, date: { $gte: startOfDay, $lte: endOfDay } });
+      const n500 = staffOnly && existingDoc ? (existingDoc.notes500 || 0) : Number(notes500);
+      const n200 = staffOnly && existingDoc ? (existingDoc.notes200 || 0) : Number(notes200);
+      const n100 = staffOnly && existingDoc ? (existingDoc.notes100 || 0) : Number(notes100);
+      const n50 = staffOnly && existingDoc ? (existingDoc.notes50 || 0) : Number(notes50);
+      const n20 = staffOnly && existingDoc ? (existingDoc.notes20 || 0) : Number(notes20);
+      const n10 = staffOnly && existingDoc ? (existingDoc.notes10 || 0) : Number(notes10);
+      const nCoins = staffOnly && existingDoc ? (existingDoc.coins || 0) : Number(coins);
+      const nSb = staffOnly && existingDoc ? (existingDoc.sbAcc || 0) : Number(sbAcc);
+      const nCa = staffOnly && existingDoc ? (existingDoc.caAcc || 0) : Number(caAcc);
 
-    const physicalCash =
-      (n500 * 500) +
-      (n200 * 200) +
-      (n100 * 100) +
-      (n50 * 50) +
-      (n20 * 20) +
-      (n10 * 10) +
-      nCoins;
+      const physicalCash =
+        (n500 * 500) +
+        (n200 * 200) +
+        (n100 * 100) +
+        (n50 * 50) +
+        (n20 * 20) +
+        (n10 * 10) +
+        nCoins;
 
-    const totalCounted = physicalCash + nSb + nCa;
-    const variance = totalCounted - systemBalance;
-    const isTallied = Math.abs(variance) < 1;
+      const totalCounted = physicalCash + nSb + nCa;
+      const variance = totalCounted - systemBalance;
+      const isTallied = Math.abs(variance) < 1;
 
-    let finalStaffDenominations = staffDenominations;
+      let finalStaffDenominations = staffDenominations;
 
-    if (existingDoc?.staffDenominations && existingDoc.staffDenominations.length > 0 && Array.isArray(staffDenominations)) {
-      const normalizeName = (name: string) => (name || '').toUpperCase().trim().replace(/\s+/g, ' ');
-      const significantTokens = (norm: string) => norm.split(' ').filter((t) => t.length >= 2);
-      const findMatchingKey = (map: Map<string, any>, incomingName: string) => {
-        const norm = normalizeName(incomingName);
-        if (!norm) return norm;
-        if (map.has(norm)) return norm;
-        const incomingTokens = significantTokens(norm);
-        for (const existingKey of map.keys()) {
-          if (existingKey === norm) return existingKey;
-          const existingTokens = significantTokens(existingKey);
-          if (incomingTokens.some((t) => existingTokens.includes(t))) {
-            return existingKey;
+      if (existingDoc?.staffDenominations && existingDoc.staffDenominations.length > 0 && Array.isArray(staffDenominations)) {
+        const normalizeName = (name: string) => (name || '').toUpperCase().replace(/\./g, ' ').trim().replace(/\s+/g, ' ');
+        const findMatchingKey = (map: Map<string, any>, incomingName: string) => {
+          const norm = normalizeName(incomingName);
+          if (!norm) return norm;
+          if (map.has(norm)) return norm;
+          return norm;
+        };
+
+        const staffMap = new Map<string, any>();
+        existingDoc.staffDenominations.forEach((s: any) => {
+          const key = findMatchingKey(staffMap, s.staffName);
+          staffMap.set(key, s);
+        });
+        staffDenominations.forEach((incoming: any) => {
+          const key = findMatchingKey(staffMap, incoming.staffName);
+          staffMap.set(key, incoming);
+        });
+        finalStaffDenominations = Array.from(staffMap.values());
+      }
+
+      return Denomination.findOneAndUpdate(
+        { branchId, date: { $gte: startOfDay, $lte: endOfDay } },
+        {
+          $set: {
+            branchId,
+            date: startOfDay,
+            notes500: n500,
+            notes200: n200,
+            notes100: n100,
+            notes50: n50,
+            notes20: n20,
+            notes10: n10,
+            coins: nCoins,
+            sbAcc: nSb,
+            caAcc: nCa,
+            staffDenominations: finalStaffDenominations,
+            totalPhysicalCash: physicalCash,
+            totalCounted,
+            systemBalance,
+            variance,
+            isTallied,
+            notes: staffOnly && existingDoc ? existingDoc.notes : notes,
+            createdById: req.user?.id
           }
-        }
-        return norm;
-      };
-
-      const staffMap = new Map<string, any>();
-      existingDoc.staffDenominations.forEach((s: any) => {
-        const key = findMatchingKey(staffMap, s.staffName);
-        staffMap.set(key, s);
-      });
-      staffDenominations.forEach((incoming: any) => {
-        const key = findMatchingKey(staffMap, incoming.staffName);
-        staffMap.set(key, incoming);
-      });
-      finalStaffDenominations = Array.from(staffMap.values());
-    }
-
-    const updated = await Denomination.findOneAndUpdate(
-      { branchId, date: { $gte: startOfDay, $lte: endOfDay } },
-      {
-        $set: {
-          branchId,
-          date: startOfDay,
-          notes500: n500,
-          notes200: n200,
-          notes100: n100,
-          notes50: n50,
-          notes20: n20,
-          notes10: n10,
-          coins: nCoins,
-          sbAcc: nSb,
-          caAcc: nCa,
-          staffDenominations: finalStaffDenominations,
-          totalPhysicalCash: physicalCash,
-          totalCounted,
-          systemBalance,
-          variance,
-          isTallied,
-          notes: staffOnly && existingDoc ? existingDoc.notes : notes,
-          createdById: req.user?.id
-        }
-      },
-      { upsert: true, new: true }
-    );
+        },
+        { upsert: true, new: true }
+      );
+    });
 
     res.json({ success: true, denomination: updated });
   } catch (error: any) {
@@ -1135,10 +1305,10 @@ router.post('/denominations', async (req: Request, res: Response) => {
   }
 });
 
-router.get('/', async (req: Request, res: Response) => {
+router.get('/', requirePagePermission('cashbook', 'VIEW'), async (req: Request, res: Response) => {
   try {
     const { branchId, accountType, startDate, endDate, category, page = 1, limit = 100 } = req.query;
-    const targetBranchId = resolveScopedBranchId(req, branchId);
+    const targetBranchId = resolveScopedBranchId(req, branchId, 'cashbook');
     const baseQuery: any = {};
 
     if (accountType) baseQuery.accountType = accountType;
@@ -1158,7 +1328,7 @@ router.get('/', async (req: Request, res: Response) => {
     const skip = (p - 1) * l;
     const isConsolidated = !targetBranchId;
 
-    const perBranch = await mapAcrossBranches(targetBranchId, async (branch) => {
+    const perBranch = await mapAcrossUserBranches(req, targetBranchId, 'cashbook', async (branch) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
       const total = await CashTransaction.countDocuments(query);
@@ -1210,16 +1380,18 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
-// Manual adjustment / journal entry (Admin & Manager)
-router.post('/entry', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+// Manual adjustment / journal entry (Requires DELETE permission - creating entries comes under DELETE)
+router.post('/entry', requirePagePermission('cashbook', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const { type, accountType = 'CASH', category, amount, vNo, description, transactionDate } = req.body;
-    const branchId = req.user?.role === 'MAIN_ADMIN' ? (req.body.branchId || req.user?.branchId) : req.user?.branchId;
+    const reqTarget = getRequestTargetBranchId(req);
+    const branchId = (reqTarget && reqTarget !== 'ALL' ? reqTarget : '') || req.user?.branchId;
 
     if (!branchId || String(branchId) === 'ALL') {
       res.status(400).json({ success: false, message: 'Please select a specific branch before recording a cashbook entry' });
       return;
     }
+    if (!assertBranchActionPermission(req, res, 'cashbook', 'DELETE', branchId)) return;
     if (!type || !category || !amount) {
       res.status(400).json({ success: false, message: 'Missing required cashbook fields' });
       return;

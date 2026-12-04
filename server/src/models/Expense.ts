@@ -3,6 +3,7 @@ import { createTenantModel } from '../config/tenantContext';
 
 export interface IExpense extends Document {
   voucherNumber: string;
+  voucherType?: 'DR' | 'CR';
   branchId: mongoose.Types.ObjectId;
   expenseDate: Date;
   category: string;
@@ -23,6 +24,7 @@ export interface IExpense extends Document {
 const ExpenseSchema: Schema = new Schema(
   {
     voucherNumber: { type: String, default: '', trim: true },
+    voucherType: { type: String, enum: ['DR', 'CR'], default: 'DR' },
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     expenseDate: { type: Date, default: Date.now },
     category: { type: String, required: true, trim: true },

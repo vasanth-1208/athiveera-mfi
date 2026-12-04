@@ -5,19 +5,24 @@ import { FolderTree, Plus, Search, Calendar, MapPin, UserCheck, ArrowUpRight, Ph
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
+import { ShowFilterBar } from '../components/ShowFilterBar';
 
 const WEEKDAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
 
 export const Groups: React.FC = () => {
-  const { user, isStaff, isManager, isAdmin, isBranchAdmin } = useAuth();
+  const { user, isStaff } = useAuth();
   const { selectedBranchId, selectedBranch, isReadOnlyBranch } = useBranch();
-  const isManagerOrAdmin = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
-  const canDelete = !isReadOnlyBranch && isAdmin;
+  const isConsolidated = selectedBranchId === 'ALL' || isReadOnlyBranch;
+  const { canCreate } = usePagePermission('groups');
   const queryClient = useQueryClient();
   const [selectedDay, setSelectedDay] = useState('ALL');
   const [search, setSearch] = useState('');
+  const [staffFilter, setStaffFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState<'LIVE' | 'CLOSED' | 'ALL'>('LIVE');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState({
     name: '',
@@ -46,11 +51,19 @@ export const Groups: React.FC = () => {
 
   const todayWeekday = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'][new Date(Date.now() + 5.5 * 3600 * 1000).getUTCDay()];
 
+  const { data: staffUsersData } = useQuery({
+    queryKey: ['staffUsersList', selectedBranchId],
+    queryFn: () => api.getUsers({ role: 'COLLECTION_STAFF', branchId: selectedBranchId }),
+    enabled: !isStaff,
+    staleTime: 5 * 60 * 1000
+  });
+
   const { data, isLoading } = useQuery({
-    queryKey: ['groups', selectedBranchId, selectedDay, search, user?.role, user?.username],
+    queryKey: ['groups', selectedBranchId, selectedDay, search, staffFilter, user?.role, user?.username],
     queryFn: () => api.getGroups({
       branchId: selectedBranchId,
       collectionDay: selectedDay !== 'ALL' ? selectedDay : undefined,
+      staffId: staffFilter !== 'ALL' ? staffFilter : undefined,
       search
     })
   });
@@ -122,6 +135,10 @@ export const Groups: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isConsolidated) {
+      alert('Select a specific branch (not Consolidated) before creating a group.');
+      return;
+    }
     createGroupMutation.mutate({
       ...formData,
       branchId: selectedBranchId
@@ -132,39 +149,28 @@ export const Groups: React.FC = () => {
 
   const [showClosed, setShowClosed] = useState(false);
 
-  // Filter groups: For collection staff, only show LIVE groups where staff name or ID matches
+  // Filter groups: backend already scopes staff & assigned loan groups; client hides CLOSED in staff view
   const filteredGroups = rawGroups.filter((g: any) => {
-    if (isStaff) {
-      if (g.status === 'CLOSED') return false;
-      const staffName = (g.staffName || '').toLowerCase().trim();
-      const uName = (user?.name || '').toLowerCase().trim();
-      const uUsername = (user?.username || '').toLowerCase().trim();
-      const gStaffId = g.staffId?._id || g.staffId;
-      const uId = user?.id || user?._id;
-
-      const idMatch = gStaffId && uId && String(gStaffId) === String(uId);
-      const nameMatch = staffName && (
-        staffName === uName || 
-        staffName === uUsername || 
-        uName.includes(staffName) || 
-        staffName.includes(uUsername)
-      );
-      return idMatch || nameMatch;
-    }
+    if (isStaff && g.status === 'CLOSED') return false;
     return true;
   });
 
   const { totalClosedCount, groups } = useMemo(() => {
     const closedCount = filteredGroups.filter((g: any) => g.status === 'CLOSED').length;
-    const list = showClosed
-      ? [...filteredGroups].sort((a: any, b: any) => {
-          const aClosed = a.status === 'CLOSED' ? 1 : 0;
-          const bClosed = b.status === 'CLOSED' ? 1 : 0;
-          return bClosed - aClosed;
-        })
-      : filteredGroups.filter((g: any) => g.status !== 'CLOSED');
+    let list = [...filteredGroups];
+    if (statusFilter === 'CLOSED') {
+      list = list.filter((g: any) => g.status === 'CLOSED');
+    } else if (statusFilter === 'LIVE') {
+      list = list.filter((g: any) => g.status !== 'CLOSED');
+    } else if (showClosed) {
+      list.sort((a: any, b: any) => {
+        const aClosed = a.status === 'CLOSED' ? 1 : 0;
+        const bClosed = b.status === 'CLOSED' ? 1 : 0;
+        return bClosed - aClosed;
+      });
+    }
     return { totalClosedCount: closedCount, groups: list };
-  }, [filteredGroups, showClosed]);
+  }, [filteredGroups, showClosed, statusFilter]);
 
   const visibleGroupCount = useProgressiveRender(groups.length, 12, 18, Boolean(search.trim()));
   const renderedGroups = useMemo(() => groups.slice(0, visibleGroupCount), [groups, visibleGroupCount]);
@@ -189,9 +195,15 @@ export const Groups: React.FC = () => {
           {!isStaff && (
             <button
               type="button"
-              onClick={() => setShowClosed(prev => !prev)}
+              onClick={() => {
+                setShowClosed((prev) => {
+                  const next = !prev;
+                  setStatusFilter(next ? 'ALL' : 'LIVE');
+                  return next;
+                });
+              }}
               className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shadow-xs border shrink-0 ${
-                showClosed
+                showClosed || statusFilter === 'CLOSED' || statusFilter === 'ALL'
                   ? 'bg-[#251b14] text-amber-300 border-amber-800/60'
                   : 'bg-white text-stone-700 border-[#ded3be] hover:bg-[#faf6ee]'
               }`}
@@ -207,8 +219,8 @@ export const Groups: React.FC = () => {
             </button>
           )}
 
-          {/* Create Group Button - Only for Manager and Admin */}
-          {!isReadOnlyBranch && !isStaff && (
+          {/* Create Group Button (Requires DELETE permission - creating comes under DELETE) */}
+          {canCreate && !isConsolidated && (
             <button
               onClick={() => setIsModalOpen(true)}
               className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
@@ -220,37 +232,38 @@ export const Groups: React.FC = () => {
         </div>
       </div>
 
-      {/* Weekday Route Tabs & Search */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          {WEEKDAYS.map((day) => {
-            const isToday = day === todayWeekday;
-            const isSelected = selectedDay === day;
+      {/* Div 1: Weekday Route Tabs */}
+      <div className="flex items-center gap-1.5 flex-wrap bg-[#fdfbf7] p-2 rounded-2xl border border-[#ded3be] shadow-2xs">
+        {WEEKDAYS.map((day) => {
+          const isToday = day === todayWeekday;
+          const isSelected = selectedDay === day;
 
-            return (
-              <button
-                key={day}
-                onClick={() => setSelectedDay(day)}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${
-                  isSelected
-                    ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
-                    : 'bg-white border border-[#ded3be] text-stone-600 hover:bg-[#faf6ee]'
-                }`}
-              >
-                <span>{day === 'ALL' ? 'All Routes' : `${day} Route`}</span>
-                {isToday && (
-                  <span className={`text-[9px] px-1.5 py-0.2 rounded-md font-black tracking-wide uppercase ${
-                    isSelected ? 'bg-amber-400 text-stone-950' : 'bg-amber-100 text-amber-900 border border-amber-300'
-                  }`}>
-                    Today Working
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+          return (
+            <button
+              key={day}
+              onClick={() => setSelectedDay(day)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${
+                isSelected
+                  ? 'bg-[#251b14] text-amber-300 border border-amber-800/60 shadow-xs'
+                  : 'bg-white border border-[#ded3be] text-stone-600 hover:bg-[#faf6ee]'
+              }`}
+            >
+              <span>{day === 'ALL' ? 'All Routes' : day}</span>
+              {isToday && (
+                <span className={`text-[9px] px-1.5 py-0.2 rounded-md font-black tracking-wide uppercase ${
+                  isSelected ? 'bg-amber-400 text-stone-950' : 'bg-amber-100 text-amber-900 border border-amber-300'
+                }`}>
+                  Today Working
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
 
-        <div className="relative min-w-[240px]">
+      {/* Div 2: Search & Show Filters */}
+      <div className="glass-card p-3 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="relative flex-1 max-w-md">
           <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
           <input
             type="text"
@@ -260,6 +273,23 @@ export const Groups: React.FC = () => {
             className="w-full pl-9 pr-4 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-amber-600 shadow-xs"
           />
         </div>
+
+        <ShowFilterBar
+          staffList={!isStaff ? (staffUsersData?.users || []) : undefined}
+          staffValue={staffFilter}
+          onStaffChange={!isStaff ? setStaffFilter : undefined}
+          statusValue={statusFilter}
+          onStatusChange={(val) => {
+            const v = val as 'LIVE' | 'CLOSED' | 'ALL';
+            setStatusFilter(v);
+            setShowClosed(v !== 'LIVE');
+          }}
+          statusOptions={[
+            { value: 'LIVE', label: 'LIVE Groups' },
+            { value: 'CLOSED', label: 'CLOSED Groups' },
+            { value: 'ALL', label: 'All Statuses' }
+          ]}
+        />
       </div>
 
       {/* Grid of Groups */}
@@ -356,7 +386,7 @@ export const Groups: React.FC = () => {
                     <ArrowUpRight className="w-3.5 h-3.5 text-amber-700" />
                   </Link>
 
-                  {isManagerOrAdmin && (
+                  {getPageCapabilities(user, 'groups', extractBranchId(g.branchId) || selectedBranchId).canEdit && (
                     <button
                       onClick={() => handleOpenEdit(g)}
                       className="inline-flex items-center gap-1 px-2 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
@@ -367,7 +397,7 @@ export const Groups: React.FC = () => {
                     </button>
                   )}
 
-                  {canDelete && (
+                  {getPageCapabilities(user, 'groups', extractBranchId(g.branchId) || selectedBranchId).canDelete && (
                     <button
                       onClick={() => handleDeleteGroup(g)}
                       className="inline-flex items-center gap-1 px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-xs border border-rose-300 transition cursor-pointer"
@@ -390,8 +420,8 @@ export const Groups: React.FC = () => {
         )}
       </div>
 
-      {/* New Group Modal - Only available for Managers / Admins */}
-      {isModalOpen && !isStaff && (
+      {/* New Group Modal - Requires DELETE permission (create) */}
+      {isModalOpen && canCreate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
           <div className="bg-[#fffdfa] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-amber-900/30">
             <div className="border-b border-[#ded3be] pb-3">

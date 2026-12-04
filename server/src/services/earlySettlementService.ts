@@ -3,6 +3,8 @@ import { ILoan } from '../models/Loan';
 export interface EarlySettlementQuote {
   loanId: string;
   loanNumber: string;
+  repaymentFrequency?: string;
+  collectionDay?: string;
   elapsedWeeks: number;
   tenureWeeks: number;
   outstandingTotal: number;
@@ -23,14 +25,24 @@ export function calculateEarlySettlement(
   settlementDate: Date = new Date()
 ): EarlySettlementQuote {
   const start = new Date(loan.disbursedDate || loan.loanDate || loan.createdAt || new Date());
+  const isMonthly =
+    String(loan.repaymentFrequency || '').toUpperCase() === 'MONTHLY' ||
+    String(loan.collectionDay || '').toUpperCase() === 'MONTHLY';
   const diffTime = Math.max(0, settlementDate.getTime() - start.getTime());
-  const elapsedWeeks = Math.floor(diffTime / (1000 * 60 * 60 * 24 * 7));
+  const elapsedWeeks = isMonthly
+    ? Math.max(
+        0,
+        (settlementDate.getUTCFullYear() - start.getUTCFullYear()) * 12 +
+          (settlementDate.getUTCMonth() - start.getUTCMonth()) -
+          (settlementDate.getUTCDate() < start.getUTCDate() ? 1 : 0)
+      )
+    : Math.floor(diffTime / (1000 * 60 * 60 * 24 * 7));
 
   const tenureWeeks = Number(loan.tenureWeeks) || 0;
   const discountPercent = 0;
   const discountTier = 'Manual / Negotiated Discount';
 
-  const totalPayable = Number(loan.totalPayable) || (Number(loan.principal) + Number(loan.interestAmount || 0));
+  const totalPayable = Number(loan.totalPayable) || (Number(loan.principal) + Number(loan.interestAmount || 0) + Number(loan.savingsAmount || 0));
   const totalPaid = Number(loan.totalPaid) || 0;
   
   // Total contractual remaining balance
@@ -51,14 +63,14 @@ export function calculateEarlySettlement(
   const discountAmount = Math.round((outInterest * discountPercent) / 100);
   const netInterestToPay = outInterest - discountAmount;
   
-  // Total settlement amount: if outPrincipal > 0 then principal + net interest, else outstandingTotal
-  const totalSettlementAmount = (outPrincipal > 0 || outInterest > 0)
-    ? (outPrincipal + netInterestToPay)
-    : outstandingTotal;
+  // Total settlement amount aligns with outstandingTotal less any discount
+  const totalSettlementAmount = Math.max(0, outstandingTotal - discountAmount);
 
   return {
     loanId: loan._id?.toString() || '',
     loanNumber: loan.loanNumber || '',
+    repaymentFrequency: loan.repaymentFrequency || (isMonthly ? 'MONTHLY' : 'WEEKLY'),
+    collectionDay: loan.collectionDay,
     elapsedWeeks,
     tenureWeeks,
     outstandingTotal,

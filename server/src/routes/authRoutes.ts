@@ -6,6 +6,7 @@ import { Branch } from '../models/Branch';
 import { Settings } from '../models/Settings';
 import { ENV } from '../config/env';
 import { authenticate } from '../middleware/auth';
+import { withTenant } from '../config/tenantContext';
 
 const router = Router();
 
@@ -133,7 +134,9 @@ router.post('/login', async (req: Request, res: Response) => {
     }
 
     const cleanUsername = String(username || '').trim().toLowerCase();
-    const user = await User.findOne({ username: cleanUsername, active: true }).populate('branchId');
+    const user = await withTenant('PL', () =>
+      User.findOne({ username: cleanUsername, active: true }).populate('branchId')
+    );
     if (!user) {
       res.status(401).json({ success: false, message: 'Invalid username or password' });
       return;
@@ -180,7 +183,8 @@ router.post('/login', async (req: Request, res: Response) => {
         branchId: branchIdStr,
         branch: branchObj && typeof branchObj === 'object' ? branchObj : null,
         phone: user.phone,
-        allowedPages: user.allowedPages || []
+        allowedPages: user.allowedPages || [],
+        branchPermissions: user.branchPermissions || {}
       }
     });
   } catch (error: any) {
@@ -190,7 +194,9 @@ router.post('/login', async (req: Request, res: Response) => {
 
 router.get('/me', authenticate, async (req: Request, res: Response) => {
   try {
-    const user = await User.findById(req.user?.id).select('-passwordHash').populate('branchId');
+    const user = await withTenant('PL', () =>
+      User.findById(req.user?.id).select('-passwordHash').populate('branchId')
+    );
     if (!user || !user.active) {
       res.status(401).json({ success: false, message: 'User account not found or deactivated' });
       return;
@@ -208,7 +214,8 @@ router.get('/me', authenticate, async (req: Request, res: Response) => {
         branchId: branchIdStr,
         branch: branchObj && typeof branchObj === 'object' ? branchObj : null,
         phone: user.phone,
-        allowedPages: user.allowedPages || []
+        allowedPages: user.allowedPages || [],
+        branchPermissions: user.branchPermissions || {}
       }
     });
   } catch (error: any) {

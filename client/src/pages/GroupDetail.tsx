@@ -5,6 +5,8 @@ import { ArrowLeft, Users, Calendar, MapPin, UserCheck, Phone, ArrowUpRight, Edi
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
@@ -13,10 +15,9 @@ export const GroupDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { isReadOnlyBranch } = useBranch();
-  const { isAdmin, isBranchAdmin, isManager } = useAuth();
-  const isManagerOrAdmin = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
-  const canDelete = !isReadOnlyBranch && isAdmin;
+  const { selectedBranchId } = useBranch();
+  const { user } = useAuth();
+  const { canEdit: pageCanEdit, canDelete: pageCanDelete } = usePagePermission('groups');
 
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editGroupForm, setEditGroupForm] = useState({
@@ -97,28 +98,51 @@ export const GroupDetail: React.FC = () => {
   };
 
   const group = data?.group;
+  const grpCaps = group
+    ? getPageCapabilities(user, 'groups', extractBranchId(group.branchId) || selectedBranchId)
+    : { canEdit: pageCanEdit, canDelete: pageCanDelete };
+  const canEditGroup = grpCaps.canEdit;
+  const canDelete = grpCaps.canDelete;
   const loans = data?.loans || [];
   const summary = data?.summary || {};
 
-  // Build unified member list paired with memberLoan before early returns so table hooks stay unconditional
+  // Build row entries covering ALL loans per member (plus members without loans)
   const memberEntries = useMemo(() => {
     const rawMembers = data?.members || [];
     const memberMap = new Map<string, any>();
     rawMembers.forEach((m: any) => {
       if (m && m._id) memberMap.set(String(m._id), m);
     });
-    (data?.loans || []).forEach((l: any) => {
-      if (l.customerId && typeof l.customerId === 'object' && l.customerId._id) {
-        const custIdStr = String(l.customerId._id);
-        if (!memberMap.has(custIdStr)) {
-          memberMap.set(custIdStr, l.customerId);
-        }
+    const allLoans: any[] = data?.loans || [];
+    const entries: Array<{ rowKey: string; member: any; memberLoan: any | null }> = [];
+    const membersWithLoans = new Set<string>();
+
+    allLoans.forEach((l: any) => {
+      const custObj = l.customerId && typeof l.customerId === 'object' ? l.customerId : null;
+      const custIdStr = custObj?._id ? String(custObj._id) : String(l.customerId || '');
+      if (custObj?._id && !memberMap.has(custIdStr)) {
+        memberMap.set(custIdStr, custObj);
+      }
+      const member = memberMap.get(custIdStr) || custObj || { _id: custIdStr, name: l.customerName || 'Borrower', phone: l.customerPhone || '' };
+      if (custIdStr) membersWithLoans.add(custIdStr);
+      entries.push({
+        rowKey: `${custIdStr || 'cust'}-${l._id}`,
+        member,
+        memberLoan: l
+      });
+    });
+
+    memberMap.forEach((m, cid) => {
+      if (!membersWithLoans.has(cid)) {
+        entries.push({
+          rowKey: `${cid}-noloan`,
+          member: m,
+          memberLoan: null
+        });
       }
     });
-    return Array.from(memberMap.values()).map((m: any) => ({
-      member: m,
-      memberLoan: (data?.loans || []).find((l: any) => String(l.customerId?._id) === String(m._id) || String(l.customerId) === String(m._id))
-    }));
+
+    return entries;
   }, [data]);
 
   const { sortState: memberSortState, toggleSort: toggleMemberSort, sortedRows: sortedMemberEntries } = useTableSort(memberEntries, {
@@ -165,7 +189,7 @@ export const GroupDetail: React.FC = () => {
         </Link>
 
         <div className="flex items-center gap-2">
-          {isManagerOrAdmin && (
+          {canEditGroup && (
             <button
               onClick={handleOpenEdit}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-xl text-xs border border-amber-300 transition cursor-pointer shadow-xs"
@@ -281,10 +305,18 @@ export const GroupDetail: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
               {sortedMemberEntries.length > 0 ? (
-                sortedMemberEntries.map(({ member: m, memberLoan }) => {
+                sortedMemberEntries.map(({ rowKey, member: m, memberLoan }) => {
                   return (
-                    <tr key={m._id} className="hover:bg-[#fbf7f0] transition">
-                      <td className="px-4 py-3.5 font-bold text-stone-900">{m.name}</td>
+                    <tr key={rowKey} className="hover:bg-[#fbf7f0] transition">
+                      <td className="px-4 py-3.5 font-bold text-stone-900">
+                        <span>{m.name}</span>
+                        {((group.headCustomerId && String((group.headCustomerId as any)?._id || group.headCustomerId) === String(m._id)) ||
+                          (group.headName && m.name && group.headName.trim().toUpperCase() === m.name.trim().toUpperCase())) && (
+                          <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                            Head
+                          </span>
+                        )}
+                      </td>
                       <td className="px-4 py-3.5 font-mono text-stone-700 font-bold">{m.customerId}</td>
                       <td className="px-4 py-3.5">
                         {m.phone && m.phone !== '-' && m.phone !== 'No phone' ? (

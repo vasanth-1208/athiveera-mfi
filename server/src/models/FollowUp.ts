@@ -1,7 +1,7 @@
 import mongoose, { Schema, Document } from 'mongoose';
 import { createTenantModel } from '../config/tenantContext';
 
-export type FollowUpStatus = 'PENDING' | 'IN_PROGRESS' | 'RESOLVED' | 'ESCALATED' | 'PARTIAL' | 'OVERDUE' | 'BAD_DEBT';
+export type FollowUpStatus = 'PENDING' | 'IN_PROGRESS' | 'RESOLVED' | 'ESCALATED' | 'PARTIAL' | 'LIVE_OD' | 'CLOSED_OD' | 'BAD_DEBT';
 
 export interface IFollowUp extends Document {
   customerId: mongoose.Types.ObjectId;
@@ -55,8 +55,8 @@ const FollowUpSchema: Schema = new Schema(
     nextFollowUpDate: { type: Date, default: null },
     status: { 
       type: String, 
-      enum: ['PENDING', 'IN_PROGRESS', 'RESOLVED', 'ESCALATED', 'PARTIAL', 'OVERDUE', 'BAD_DEBT'], 
-      default: 'PENDING' 
+      enum: ['PENDING', 'IN_PROGRESS', 'RESOLVED', 'ESCALATED', 'PARTIAL', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'], 
+      default: 'LIVE_OD' 
     },
     history: [
       {

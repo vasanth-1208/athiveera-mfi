@@ -13,75 +13,72 @@ import { invalidateLedgerCache } from './cashbookRoutes';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { withTenant } from '../config/tenantContext';
 import { authenticate } from '../middleware/auth';
-import { assertOwnBranch, enforceBranchScope, requirePageAccess, requireRole } from '../middleware/roles';
+import { assertBranchActionPermission, enforceBranchScope, requirePagePermission } from '../middleware/roles';
+import { findTenantForId, mapAcrossUserBranches } from '../utils/branchScope';
+import { resolveOverdueLoanStatus } from '../utils/loanStatus';
+import { getIstTodayNoonUtc, getIstTodayStartUtc } from '../utils/dateUtils';
 
 const router = Router();
 
 router.use(authenticate);
 router.use(enforceBranchScope);
-router.use(requirePageAccess('pending'));
+router.use(requirePagePermission('pending', 'VIEW'));
 
 // Get pending overdue register
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { weekday, branchId, status = 'PENDING', search } = req.query;
+    const { weekday, branchId, status = 'PENDING', search, staffId } = req.query;
 
-    const targetBranchId = (req.user?.role !== 'MAIN_ADMIN' && req.user?.role !== 'BRANCH_ADMIN')
-      ? req.user?.branchId
-      : (branchId && branchId !== 'undefined' && branchId !== 'null' && branchId !== '' && branchId !== 'ALL' ? branchId : undefined);
-
-    let followUps: any[];
-    let summary: PendingOverdueSummary;
-
-    if (targetBranchId) {
-      const result = await withTenant(String(targetBranchId), () => getPendingOverdueRegister({
-        branchId: targetBranchId,
+    const results = await mapAcrossUserBranches(req, branchId, 'pending', async (b) =>
+      getPendingOverdueRegister({
+        branchId: b._id,
         weekday: weekday as string,
         status: status as string,
-        search: search as string
-      }));
-      followUps = result.followUps;
-      summary = result.summary;
-    } else {
-      // Consolidated across all operating clusters
-      const [plResult, mdResult] = await Promise.all([
-        withTenant('PL', () => getPendingOverdueRegister({
-          branchId: undefined,
-          weekday: weekday as string,
-          status: status as string,
-          search: search as string
-        })),
-        withTenant('MD', () => getPendingOverdueRegister({
-          branchId: undefined,
-          weekday: weekday as string,
-          status: status as string,
-          search: search as string
-        }))
-      ]);
+        search: search as string,
+        staffId: staffId as string
+      })
+    );
 
-      followUps = [...plResult.followUps, ...mdResult.followUps];
-      summary = {
-        totalActualPending: (plResult.summary?.totalActualPending || 0) + (mdResult.summary?.totalActualPending || 0),
-        totalSavings: (plResult.summary?.totalSavings || 0) + (mdResult.summary?.totalSavings || 0),
-        totalBalancePending: (plResult.summary?.totalBalancePending || 0) + (mdResult.summary?.totalBalancePending || 0),
-        totalCustomerKnown: (plResult.summary?.totalCustomerKnown || 0) + (mdResult.summary?.totalCustomerKnown || 0),
-        totalRecords: (plResult.summary?.totalRecords || 0) + (mdResult.summary?.totalRecords || 0),
-        totalOverdueCount: (plResult.summary?.totalOverdueCount || 0) + (mdResult.summary?.totalOverdueCount || 0),
-        totalBadDebtsCount: (plResult.summary?.totalBadDebtsCount || 0) + (mdResult.summary?.totalBadDebtsCount || 0),
-        totalBadDebtsAmount: (plResult.summary?.totalBadDebtsAmount || 0) + (mdResult.summary?.totalBadDebtsAmount || 0),
-        summaryByDay: {}
-      };
+    const followUps = results.flatMap((r) => r.followUps || []);
+    const days = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
+    const summary: PendingOverdueSummary = {
+      totalActualPending: 0,
+      totalSavings: 0,
+      totalBalancePending: 0,
+      totalCustomerKnown: 0,
+      totalRecords: 0,
+      totalOverdueCount: 0,
+      totalLiveOdCount: 0,
+      totalClosedOdCount: 0,
+      totalBadDebtsCount: 0,
+      totalBadDebtsAmount: 0,
+      summaryByDay: {}
+    };
 
-      const days = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
+    for (const d of days) {
+      summary.summaryByDay[d] = { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 };
+    }
+
+    for (const resItem of results) {
+      const s = resItem.summary;
+      if (!s) continue;
+      summary.totalActualPending += s.totalActualPending || 0;
+      summary.totalSavings += s.totalSavings || 0;
+      summary.totalBalancePending += s.totalBalancePending || 0;
+      summary.totalCustomerKnown += s.totalCustomerKnown || 0;
+      summary.totalRecords += s.totalRecords || 0;
+      summary.totalOverdueCount += s.totalOverdueCount || 0;
+      summary.totalLiveOdCount = (summary.totalLiveOdCount || 0) + (s.totalLiveOdCount || 0);
+      summary.totalClosedOdCount = (summary.totalClosedOdCount || 0) + (s.totalClosedOdCount || 0);
+      summary.totalBadDebtsCount += s.totalBadDebtsCount || 0;
+      summary.totalBadDebtsAmount += s.totalBadDebtsAmount || 0;
       for (const d of days) {
-        const plDay = plResult.summary?.summaryByDay?.[d] || { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 };
-        const mdDay = mdResult.summary?.summaryByDay?.[d] || { actualTotal: 0, savingsTotal: 0, balanceTotal: 0, count: 0 };
-        summary.summaryByDay[d] = {
-          actualTotal: (plDay.actualTotal || 0) + (mdDay.actualTotal || 0),
-          savingsTotal: (plDay.savingsTotal || 0) + (mdDay.savingsTotal || 0),
-          balanceTotal: (plDay.balanceTotal || 0) + (mdDay.balanceTotal || 0),
-          count: (plDay.count || 0) + (mdDay.count || 0)
-        };
+        const daySum = s.summaryByDay?.[d];
+        if (!daySum) continue;
+        summary.summaryByDay[d].actualTotal += daySum.actualTotal || 0;
+        summary.summaryByDay[d].savingsTotal += daySum.savingsTotal || 0;
+        summary.summaryByDay[d].balanceTotal += daySum.balanceTotal || 0;
+        summary.summaryByDay[d].count += daySum.count || 0;
       }
     }
 
@@ -95,58 +92,112 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
-// Record follow-up remark, promise date, payment recovery, and status update
-router.post('/follow-up', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF'), async (req: Request, res: Response) => {
+// Record follow-up remark, promise date, payment recovery, and status update (Requires EDIT permission)
+router.post('/follow-up', requirePagePermission('pending', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { id, remarks, nextFollowUpDate, status = 'OVERDUE', actionTaken, amountPaidNow = 0, paymentMethod = 'CASH' } = req.body;
-    if (!id || !remarks) {
+    const {
+      id,
+      loanId,
+      branchId: bodyBranchId,
+      remarks,
+      nextFollowUpDate,
+      status = 'LIVE_OD',
+      actionTaken,
+      amountPaidNow = 0,
+      paymentMethod = 'CASH'
+    } = req.body;
+    const cleanRemarks = String(remarks || '').trim();
+    const lookupId = id || loanId;
+    if (!lookupId || !cleanRemarks) {
       res.status(400).json({ success: false, message: 'ID and remarks are required' });
       return;
     }
 
-    let followUp = await FollowUp.findById(id);
-    if (!followUp) {
-      followUp = await FollowUp.findOne({ $or: [{ loanId: id }, { customerId: id }] });
-    }
+    const executeFollowUp = async (): Promise<{
+      handledByAssert?: boolean;
+      errorStatus?: number;
+      errorMessage?: string;
+      followUp?: any;
+      payment?: any;
+      payAmt?: number;
+    }> => {
+      let followUp = await FollowUp.findById(lookupId);
+      if (!followUp) {
+        const orClauses: any[] = [{ loanId: lookupId }, { customerId: lookupId }];
+        if (loanId && loanId !== lookupId) {
+          orClauses.unshift({ loanId });
+        }
+        followUp = await FollowUp.findOne({ $or: orClauses });
+      }
 
-    let loan: any = null;
-    if (followUp?.loanId) {
-      loan = await Loan.findById(followUp.loanId).populate('customerId').populate('groupId');
-    } else {
-      loan = await Loan.findById(id).populate('customerId').populate('groupId');
-    }
+      let loan: any = null;
+      if (followUp?.loanId) {
+        loan = await Loan.findById(followUp.loanId).populate('customerId').populate('groupId');
+      } else {
+        loan = await Loan.findById(loanId || lookupId).populate('customerId').populate('groupId');
+      }
 
-    if (loan && !assertOwnBranch(req, res, loan.branchId)) return;
-    if (!loan && (followUp as any)?.branchId && !assertOwnBranch(req, res, (followUp as any).branchId)) return;
+      if (loan && !assertBranchActionPermission(req, res, 'pending', 'EDIT', loan.branchId)) {
+        return { handledByAssert: true };
+      }
+      if (!loan && (followUp as any)?.branchId && !assertBranchActionPermission(req, res, 'pending', 'EDIT', (followUp as any).branchId)) {
+        return { handledByAssert: true };
+      }
 
-    if (!followUp && loan) {
-      const c: any = loan.customerId;
-      const g: any = loan.groupId;
-      followUp = new FollowUp({
-        branchId: loan.branchId,
-        loanId: loan._id,
-        customerId: c?._id,
-        customerName: c?.name || 'Borrower',
-        customerPhone: c?.phone || c?.mobileNumber || '',
-        groupId: g?._id || loan.groupId,
-        groupName: g?.name || 'Group',
-        collectionDay: g?.collectionDay || 'TUESDAY',
-        actualPending: 0,
-        status: 'PENDING',
-        history: []
-      });
-    }
+      if (!followUp && loan) {
+        const c: any = loan.customerId;
+        const g: any = loan.groupId;
+        const todayStart = new Date(`${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0]}T00:00:00.000Z`);
+        const overdueInsts = await Installment.find({
+          loanId: loan._id,
+          balanceAmount: { $gt: 0 },
+          $or: [
+            { status: { $in: ['OVERDUE', 'BAD_DEBT'] } },
+            { dueDate: { $lt: todayStart } }
+          ]
+        }).select('balanceAmount').lean();
+        const computedActualPending = overdueInsts.reduce((sum, inst: any) => sum + (Number(inst.balanceAmount) || 0), 0);
+        const computedOverdueWeeks = overdueInsts.length || 1;
+        const knownAmt = req.body.customerKnown !== undefined
+          ? Number(req.body.customerKnown) || 0
+          : computedActualPending;
 
-    if (!followUp) {
-      res.status(404).json({ success: false, message: 'Follow-up or loan record not found' });
-      return;
-    }
+        followUp = new FollowUp({
+          branchId: loan.branchId,
+          loanId: loan._id,
+          customerId: c?._id || loan.customerId,
+          customerName: c?.name || 'Borrower',
+          customerPhone: c?.phone || c?.mobileNumber || '',
+          nomineePhone: c?.nomineePhone || '',
+          groupId: g?._id || loan.groupId,
+          groupName: g?.name || 'Group',
+          collectionDay: g?.collectionDay || 'TUESDAY',
+          actualPending: computedActualPending,
+          customerKnown: knownAmt,
+          overdueWeeks: computedOverdueWeeks,
+          staffName: loan.assignedStaffName || g?.staffName || req.user?.name || '',
+          status: await resolveOverdueLoanStatus(loan._id),
+          history: []
+        });
+      }
+
+      if (!followUp) {
+        return { errorStatus: 404, errorMessage: 'Follow-up or loan record not found' };
+      }
+
+      // Guard against legacy FollowUp records missing required numeric fields
+      if (followUp.actualPending === undefined || followUp.actualPending === null) {
+        followUp.actualPending = 0;
+      }
+      if (followUp.customerKnown === undefined || followUp.customerKnown === null) {
+        followUp.customerKnown = followUp.actualPending || 0;
+      }
 
     const payAmt = Number(amountPaidNow);
     let paymentRecord: any = null;
 
     if (loan && !isNaN(payAmt) && payAmt > 0) {
-      const paymentDate = new Date(); // Physical cash received today
+      const paymentDate = getIstTodayNoonUtc(); // Physical cash received today in IST
 
       // Find overdue / pending installments in sequence
       const targetInsts = await Installment.find({
@@ -171,7 +222,7 @@ router.post('/follow-up', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANA
         if (inst.balanceAmount <= 0) {
           inst.status = 'PAID';
           inst.paidDate = paymentDate;
-        } else {
+        } else if (inst.status !== 'BAD_DEBT') {
           inst.status = 'PARTIAL';
         }
         await inst.save();
@@ -209,7 +260,7 @@ router.post('/follow-up', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANA
       let attempts = 0;
       while (attempts < 5) {
         try {
-          const loanBranch = await Branch.findById(loan.branchId);
+          const loanBranch = await withTenant('PL', () => Branch.findById(loan.branchId));
           const receiptNumber = await getNextReceiptNumber(loanBranch?.code || 'PL');
           paymentRecord = await Payment.create({
             receiptNumber,
@@ -221,7 +272,7 @@ router.post('/follow-up', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANA
             paymentDate,
             amount: payAmt,
             paymentMethod,
-            remarks: `Delinquency Recovery: ${remarks}`,
+            remarks: `Delinquency Recovery: ${cleanRemarks}`,
             allocations
           });
           break;
@@ -240,19 +291,29 @@ router.post('/follow-up', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANA
       loan.outstandingInterest = Math.max(0, loan.outstandingInterest - totalAllocatedI);
       loan.outstandingPrincipal = Math.max(0, loan.outstandingPrincipal - totalAllocatedP);
 
-      const remainingOverdueCount = await Installment.countDocuments({
+      const todayMidnight = getIstTodayStartUtc();
+      const remainingPastDueCount = await Installment.countDocuments({
         loanId: loan._id,
-        status: 'OVERDUE',
-        balanceAmount: { $gt: 0 }
+        balanceAmount: { $gt: 0 },
+        $or: [
+          { status: { $in: ['OVERDUE', 'BAD_DEBT'] } },
+          { dueDate: { $lt: todayMidnight } }
+        ]
       });
 
       if (loan.outstandingTotal <= 0) {
         loan.status = 'CLOSED';
         loan.closedDate = paymentDate;
-      } else if (remainingOverdueCount === 0) {
+      } else if (loan.status === 'BAD_DEBT') {
+        loan.status = 'BAD_DEBT';
+      } else if (remainingPastDueCount === 0) {
         loan.status = 'ACTIVE';
       }
       await loan.save();
+
+      if (!paymentRecord) {
+        throw new Error('Failed to generate unique recovery receipt number');
+      }
 
       // Record cashbook inflow for TODAY
       await recordCashbookEntry({
@@ -265,18 +326,18 @@ router.post('/follow-up', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANA
         vNo: paymentRecord.receiptNumber,
         relatedEntityType: 'COLLECTION',
         relatedEntityId: paymentRecord._id,
-        description: `Delinquency recovery receipt ${paymentRecord.receiptNumber} (${paymentMethod}). Remarks: ${remarks}`,
+        description: `Delinquency recovery receipt ${paymentRecord.receiptNumber} (${paymentMethod}). Remarks: ${cleanRemarks}`,
         createdById: req.user?.id
       });
-      invalidateLedgerCache(loan.branchId, paymentDate);
+      await invalidateLedgerCache(loan.branchId, paymentDate);
 
       // Reduce follow-up actualPending
-      if (followUp.actualPending) {
+      if (followUp.actualPending !== undefined && followUp.actualPending !== null) {
         followUp.actualPending = Math.max(0, followUp.actualPending - payAmt);
       }
     }
 
-    followUp.remarks = remarks;
+    followUp.remarks = cleanRemarks;
     if (nextFollowUpDate) {
       followUp.nextFollowUpDate = new Date(nextFollowUpDate);
     }
@@ -296,10 +357,13 @@ router.post('/follow-up', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANA
       followUp.status = 'RESOLVED';
     } else if (status === 'PARTIAL' || (payAmt > 0 && followUp.actualPending > 0)) {
       followUp.status = 'PARTIAL';
-    } else if (status === 'OVERDUE') {
-      followUp.status = 'OVERDUE';
+    } else if (status === 'OVERDUE' || status === 'LIVE_OD' || status === 'CLOSED_OD') {
+      const resolvedOdStatus = loan
+        ? await resolveOverdueLoanStatus(loan._id)
+        : (status === 'CLOSED_OD' ? 'CLOSED_OD' : 'LIVE_OD');
+      followUp.status = resolvedOdStatus;
       if (loan && loan.status === 'BAD_DEBT') {
-        loan.status = 'OVERDUE';
+        loan.status = resolvedOdStatus;
         await loan.save();
         await Installment.updateMany(
           { loanId: loan._id, status: 'BAD_DEBT' },
@@ -312,7 +376,7 @@ router.post('/follow-up', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANA
 
     followUp.history.push({
       date: new Date(),
-      remarks: remarks + (payAmt > 0 ? ` (Collected ₹${payAmt})` : ''),
+      remarks: cleanRemarks + (payAmt > 0 ? ` (Collected ₹${payAmt})` : ''),
       staffName: req.user?.name || 'Staff',
       actionTaken: payAmt > 0 
         ? `Collected ₹${payAmt} on field recovery` 
@@ -322,11 +386,44 @@ router.post('/follow-up', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANA
     await followUp.save();
     invalidateDashboardCache(loan?.branchId || (followUp as any)?.branchId);
 
+    return { followUp, payment: paymentRecord, payAmt };
+    };
+
+    const explicitBranch = bodyBranchId && String(bodyBranchId).trim() !== '' && String(bodyBranchId).trim() !== 'ALL'
+      ? String(bodyBranchId).trim()
+      : undefined;
+
+    let result: Awaited<ReturnType<typeof executeFollowUp>>;
+    if (explicitBranch) {
+      result = await withTenant(explicitBranch, executeFollowUp);
+    } else if (req.user?.role === 'MAIN_ADMIN') {
+      const located = await findTenantForId(async () => {
+        const f = await FollowUp.findById(lookupId).select('_id').lean();
+        if (f) return f;
+        return Loan.findById(loanId || lookupId).select('_id').lean();
+      });
+      if (!located) {
+        res.status(404).json({ success: false, message: 'Follow-up or loan record not found' });
+        return;
+      }
+      result = await withTenant(located.tenant, executeFollowUp);
+    } else {
+      result = await executeFollowUp();
+    }
+
+    if (result.handledByAssert) return;
+    if (result.errorStatus) {
+      res.status(result.errorStatus).json({ success: false, message: result.errorMessage });
+      return;
+    }
+
     res.json({
       success: true,
-      followUp,
-      payment: paymentRecord,
-      message: payAmt > 0 ? `Collected ₹${payAmt} and updated follow-up record` : 'Follow-up remarks saved'
+      followUp: result.followUp,
+      payment: result.payment,
+      message: (result.payAmt || 0) > 0
+        ? `Collected ₹${result.payAmt} and updated follow-up record`
+        : 'Follow-up remarks saved'
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

@@ -88,9 +88,14 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
   titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF251B14' } };
   titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
 
+  const totalReceipts = Number(ledger.totalReceiptsSide ?? (ledger.openingBalance + ledger.totalCredits));
+  const totalPayments = Number(ledger.totalPaymentsSide ?? (ledger.totalDebits + ledger.closingBalance));
+  const ledgerDiff = Math.round(totalReceipts - totalPayments);
+  const ledgerBalanced = ledgerDiff === 0;
+
   ws1.mergeCells('A3:F3');
   const subTitleCell = ws1.getCell('A3');
-  subTitleCell.value = `Branch: ${branchName} (${branchCode})   |   Route Date: ${dateKey}   |   Status: Double-Entry Balanced`;
+  subTitleCell.value = `Branch: ${branchName} (${branchCode})   |   Route Date: ${dateKey}   |   Status: ${ledgerBalanced ? 'Double-Entry Balanced' : `Unbalanced Variance (₹${ledgerDiff.toLocaleString('en-IN')})`}`;
   subTitleCell.font = { ...fontSans, size: 10, bold: true, color: { argb: 'FFF5E6D3' } };
   subTitleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF38251B' } };
   subTitleCell.alignment = { vertical: 'middle', horizontal: 'center' };
@@ -178,7 +183,7 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
   // 3. Double Entry Statement Banner (Row 9)
   ws1.mergeCells('A9:F9');
   const stmtHeader = ws1.getCell('A9');
-  stmtHeader.value = `DAILY CASHBOOK STATEMENT — ${dateKey} (${branchName})   •   DOUBLE-ENTRY BALANCED (₹${ledger.totalReceiptsSide.toLocaleString('en-IN')})`;
+  stmtHeader.value = `DAILY CASHBOOK STATEMENT — ${dateKey} (${branchName})   •   ${ledgerBalanced ? 'DOUBLE-ENTRY BALANCED' : `VARIANCE ₹${ledgerDiff.toLocaleString('en-IN')}`} (₹${totalReceipts.toLocaleString('en-IN')})`;
   stmtHeader.font = { ...fontSans, size: 10, bold: true, color: { argb: 'FFF5E6D3' } };
   stmtHeader.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF251B14' } };
   stmtHeader.alignment = { vertical: 'middle', horizontal: 'center' };
@@ -698,7 +703,7 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
       ];
       r.getCell(1).alignment = { horizontal: 'center' };
       r.getCell(7).numFmt = '₹#,##0';
-      r.getCell(7).font = { ...fontSans, bold: true, color: { argb: 'FFBE123C' } };
+      r.getCell(7).font = { ...fontSans, bold: true, color: { argb: (e.amount || 0) < 0 ? 'FF047857' : 'FFBE123C' } };
       for (let c = 1; c <= 7; c++) r.getCell(c).border = borderThin;
       totExp += e.amount || 0;
       rIdx++;

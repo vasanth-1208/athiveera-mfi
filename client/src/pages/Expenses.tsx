@@ -5,6 +5,8 @@ import { TrendingDown, Plus, CheckCircle, Clock, Edit3, Trash2, X, ArrowUp, Arro
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { getLocalDateString } from '../utils/dateUtils';
 
 const GlassExpenseTableSkeleton: React.FC<{ columnsCount: number }> = ({ columnsCount }) => (
@@ -22,10 +24,10 @@ const GlassExpenseTableSkeleton: React.FC<{ columnsCount: number }> = ({ columns
 );
 
 export const Expenses: React.FC = () => {
-  const { selectedBranchId, isReadOnlyBranch } = useBranch();
-  const { isAdmin, isBranchAdmin, isManager } = useAuth();
-  const canAct = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
-  const canDelete = !isReadOnlyBranch && isAdmin;
+  const { selectedBranchId } = useBranch();
+  const { user } = useAuth();
+  const { canCreate, canEdit, canDelete } = usePagePermission('expenses');
+  const canAct = canEdit;
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlDate = searchParams.get('date');
@@ -94,6 +96,7 @@ export const Expenses: React.FC = () => {
   };
 
   const [formData, setFormData] = useState({
+    voucherType: 'DR' as 'DR' | 'CR',
     category: '',
     amount: '',
     billRef: '',
@@ -107,6 +110,7 @@ export const Expenses: React.FC = () => {
   // Edit Expense State (Manager & Admin - All Fields)
   const [editingExpense, setEditingExpense] = useState<any | null>(null);
   const [editExpenseForm, setEditExpenseForm] = useState({
+    voucherType: 'DR' as 'DR' | 'CR',
     category: '',
     amount: '',
     billRef: '',
@@ -131,11 +135,15 @@ export const Expenses: React.FC = () => {
 
   const invalidateExpenseCaches = () => {
     queryClient.invalidateQueries({ queryKey: ['expenses'] });
+    queryClient.invalidateQueries({ queryKey: ['cashbook'] });
     queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+    queryClient.invalidateQueries({ queryKey: ['denominations'] });
     queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+    queryClient.invalidateQueries({ queryKey: ['branches'] });
     queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
     queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
     queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+    queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
     queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
   };
 
@@ -145,6 +153,7 @@ export const Expenses: React.FC = () => {
       invalidateExpenseCaches();
       setIsModalOpen(false);
       setFormData({
+        voucherType: 'DR',
         category: allCategories[0] || '',
         amount: '',
         billRef: '',
@@ -191,9 +200,11 @@ export const Expenses: React.FC = () => {
 
   const handleOpenEditExpense = (e: any) => {
     setEditingExpense(e);
+    const isCredit = Number(e.amount || 0) < 0 || e.voucherType === 'CR';
     setEditExpenseForm({
+      voucherType: isCredit ? 'CR' : 'DR',
       category: e.category || allCategories[0] || '',
-      amount: String(e.amount || 0),
+      amount: String(Math.abs(Number(e.amount || 0))),
       billRef: e.billRef || '',
       description: e.description || '',
       staffId: e.staffId?._id || e.staffId || '',
@@ -206,16 +217,19 @@ export const Expenses: React.FC = () => {
 
   const handleEditExpenseSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const amt = parseFloat(editExpenseForm.amount);
-    if (!amt || amt === 0) {
+    const rawAmt = parseFloat(editExpenseForm.amount);
+    if (!rawAmt || rawAmt === 0) {
       setEditExpenseError('Expense amount cannot be zero');
       return;
     }
+    const effectiveType: 'DR' | 'CR' = rawAmt < 0 ? 'CR' : editExpenseForm.voucherType;
+    const signedAmt = effectiveType === 'CR' ? -Math.abs(rawAmt) : Math.abs(rawAmt);
     updateExpenseMutation.mutate({
       id: editingExpense._id,
       data: {
+        voucherType: effectiveType,
         category: editExpenseForm.category,
-        amount: amt,
+        amount: signedAmt,
         billRef: editExpenseForm.billRef,
         description: editExpenseForm.description,
         staffId: editExpenseForm.staffId || null,
@@ -232,11 +246,21 @@ export const Expenses: React.FC = () => {
     }
   };
 
+  const isConsolidated = !selectedBranchId || selectedBranchId === 'ALL';
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isConsolidated) {
+      alert('Select a specific branch (not Consolidated) before recording an expense.');
+      return;
+    }
+    const rawAmt = parseFloat(formData.amount) || 0;
+    const effectiveType: 'DR' | 'CR' = rawAmt < 0 ? 'CR' : formData.voucherType;
+    const signedAmt = effectiveType === 'CR' ? -Math.abs(rawAmt) : Math.abs(rawAmt);
     createExpenseMutation.mutate({
       ...formData,
-      amount: parseFloat(formData.amount) || 0,
+      voucherType: effectiveType,
+      amount: signedAmt,
       branchId: selectedBranchId
     });
   };
@@ -303,7 +327,7 @@ export const Expenses: React.FC = () => {
     let list = sortedExpenses;
     if (dateFilter) {
       list = list.filter((e: any) => {
-        const d = (e.expenseDate || '').split('T')[0];
+        const d = getLocalDateString(e.expenseDate);
         return d === dateFilter;
       });
     }
@@ -334,6 +358,8 @@ export const Expenses: React.FC = () => {
     return filteredExpenses.slice(startIndex, endIndex);
   }, [filteredExpenses, pageSize, startIndex, endIndex]);
 
+  const hasActiveFilter = Boolean(dateFilter || selectedCategory !== 'ALL' || search.trim());
+
   const filteredTotal = useMemo(() => {
     return filteredExpenses.reduce((sum: number, e: any) => sum + (Number(e.amount) || 0), 0);
   }, [filteredExpenses]);
@@ -348,18 +374,16 @@ export const Expenses: React.FC = () => {
             Track branch utility bills, office maintenance, salaries, vendor bills, and operational expenses
           </p>
         </div>
-        {!isReadOnlyBranch && (
+        {canCreate && !isConsolidated && (
           <div className="flex items-center gap-2.5 flex-wrap">
-            {canAct && (
-              <button
-                type="button"
-                onClick={() => setIsRemoveCatModalOpen(true)}
-                className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-white dark:bg-[#1f1610] hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800/60 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>Remove Category</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setIsRemoveCatModalOpen(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-white dark:bg-[#1f1610] hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800/60 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Remove Category</span>
+            </button>
             <button
               onClick={() => setIsModalOpen(true)}
               className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
@@ -384,10 +408,14 @@ export const Expenses: React.FC = () => {
         <div className="glass-card p-5 rounded-2xl flex items-center justify-between">
           <div>
             <span className="text-xs font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">
-              {dateFilter ? `Expenses for ${dateFilter}` : 'Total Recorded Expenses'}
+              {dateFilter
+                ? `Expenses for ${dateFilter}`
+                : hasActiveFilter
+                  ? 'Filtered Expenses Total'
+                  : 'Total Recorded Expenses'}
             </span>
             <p className="text-3xl font-black text-stone-900 dark:text-white mt-1">
-              ₹{(dateFilter ? filteredTotal : totalAmount).toLocaleString('en-IN')}
+              ₹{(hasActiveFilter ? filteredTotal : totalAmount).toLocaleString('en-IN')}
             </p>
           </div>
           <div className="p-3 bg-rose-500/15 dark:bg-rose-950/40 rounded-2xl border border-rose-300/40 dark:border-rose-800/60 text-rose-700 dark:text-rose-400 shadow-xs">
@@ -584,8 +612,8 @@ export const Expenses: React.FC = () => {
               ) : pagedExpenses.length > 0 ? (
                 pagedExpenses.map((e: any) => (
                   <tr key={e._id} className="group hover:bg-[#fbf7f0] transition">
-                    <td className="px-4 py-3 font-mono font-bold text-amber-950 dark:text-amber-200">
-                      {e.voucherNumber || '-'}
+                    <td className="px-4 py-3 font-mono font-bold text-amber-950 dark:text-amber-200 whitespace-nowrap">
+                      <span>{e.voucherNumber || '-'}</span>
                     </td>
                     <td className="px-4 py-3 font-mono text-stone-700 dark:text-stone-300">
                       {e.billRef || '-'}
@@ -609,41 +637,46 @@ export const Expenses: React.FC = () => {
                         {e.description || '-'}
                       </span>
                     </td>
-                    {canAct && (
-                      <td className="px-4 py-3 text-right whitespace-nowrap sticky right-0 bg-[#fffdfa] dark:bg-[#23160e] group-hover:bg-[#fbf7f0] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.1)] transition-colors">
-                        <div className="flex items-center justify-end gap-1.5">
-                          {e.status === 'PENDING' && (
-                            <button
-                              onClick={() => approveMutation.mutate(e._id)}
-                              disabled={approveMutation.isPending}
-                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-semibold transition cursor-pointer"
-                            >
-                              Approve
-                            </button>
-                          )}
+                    {canAct && (() => {
+                      const rowCaps = getPageCapabilities(user, 'expenses', extractBranchId(e.branchId) || selectedBranchId);
+                      return (
+                        <td className="px-4 py-3 text-right whitespace-nowrap sticky right-0 bg-[#fffdfa] dark:bg-[#23160e] group-hover:bg-[#fbf7f0] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.1)] transition-colors">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {rowCaps.canDelete && e.status === 'PENDING' && (
+                              <button
+                                onClick={() => approveMutation.mutate(e._id)}
+                                disabled={approveMutation.isPending}
+                                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-semibold transition cursor-pointer"
+                              >
+                                Approve
+                              </button>
+                            )}
 
-                          <button
-                            onClick={() => handleOpenEditExpense(e)}
-                            className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded text-[11px] border border-amber-300 transition cursor-pointer"
-                            title="Edit Expense Details (All Fields)"
-                          >
-                            <Edit3 className="w-3 h-3 text-amber-700" />
-                            <span>Edit</span>
-                          </button>
+                            {rowCaps.canEdit && (
+                              <button
+                                onClick={() => handleOpenEditExpense(e)}
+                                className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded text-[11px] border border-amber-300 transition cursor-pointer"
+                                title="Edit Expense Details (All Fields)"
+                              >
+                                <Edit3 className="w-3 h-3 text-amber-700" />
+                                <span>Edit</span>
+                              </button>
+                            )}
 
-                          {canDelete && (
-                            <button
-                              onClick={() => handleDeleteExpense(e)}
-                              className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded text-[11px] border border-rose-300 transition cursor-pointer"
-                              title="Delete Expense (Admin Only)"
-                            >
-                              <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                              <span>Delete</span>
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    )}
+                            {rowCaps.canDelete && (
+                              <button
+                                onClick={() => handleDeleteExpense(e)}
+                                className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded text-[11px] border border-rose-300 transition cursor-pointer"
+                                title="Delete Expense"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                                <span>Delete</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      );
+                    })()}
                   </tr>
                 ))
               ) : (
@@ -780,18 +813,50 @@ export const Expenses: React.FC = () => {
               </div>
 
               <div>
+                <label className="block font-semibold text-slate-700 mb-1">Voucher Type *</label>
+                <div className="grid grid-cols-2 gap-2 mb-3">
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, voucherType: 'DR' })}
+                    className={`py-2 px-3 rounded-lg font-bold border text-xs transition cursor-pointer ${
+                      formData.voucherType === 'DR'
+                        ? 'bg-rose-700 text-white border-rose-700 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    DR — Debit (Expense Paid)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, voucherType: 'CR' })}
+                    className={`py-2 px-3 rounded-lg font-bold border text-xs transition cursor-pointer ${
+                      formData.voucherType === 'CR'
+                        ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    CR — Credit (Income / Recovery)
+                  </button>
+                </div>
                 <label className="block font-semibold text-slate-700 mb-1">Amount (₹) *</label>
                 <input
                   type="number"
                   step="any"
                   required
                   value={formData.amount}
-                  onChange={(e) => setFormData({ ...formData, amount: e.target.value })}
-                  placeholder="Total expense amount (e.g. 500 or -500)"
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setFormData({
+                      ...formData,
+                      amount: v,
+                      voucherType: parseFloat(v) < 0 ? 'CR' : formData.voucherType
+                    });
+                  }}
+                  placeholder="Enter amount (e.g. 500)"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-900 focus:outline-none focus:border-brand-500 font-mono"
                 />
                 <p className="text-[10px] text-stone-500 mt-1">
-                  Enter positive (e.g. 500) for outgoing expense (deducted from vault). Enter negative (e.g. -500) for incoming credit / recovery (added to vault).
+                  Voucher ID automatically resets to 1 every April 1st separately for DR and CR (`ATH-BR-VCH-DR/CR-0001`).
                 </p>
               </div>
 
@@ -1051,17 +1116,49 @@ export const Expenses: React.FC = () => {
               </div>
 
               <div>
+                <label className="block font-bold text-slate-700 mb-1">Voucher Type *</label>
+                <div className="grid grid-cols-2 gap-2 mb-3">
+                  <button
+                    type="button"
+                    onClick={() => setEditExpenseForm({ ...editExpenseForm, voucherType: 'DR' })}
+                    className={`py-2 px-3 rounded-xl font-bold border text-xs transition cursor-pointer ${
+                      editExpenseForm.voucherType === 'DR'
+                        ? 'bg-rose-700 text-white border-rose-700 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    DR — Debit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditExpenseForm({ ...editExpenseForm, voucherType: 'CR' })}
+                    className={`py-2 px-3 rounded-xl font-bold border text-xs transition cursor-pointer ${
+                      editExpenseForm.voucherType === 'CR'
+                        ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    CR — Credit
+                  </button>
+                </div>
                 <label className="block font-bold text-slate-700 mb-1">Amount (₹) *</label>
                 <input
                   type="number"
                   step="any"
                   required
                   value={editExpenseForm.amount}
-                  onChange={(e) => setEditExpenseForm({ ...editExpenseForm, amount: e.target.value })}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setEditExpenseForm({
+                      ...editExpenseForm,
+                      amount: v,
+                      voucherType: parseFloat(v) < 0 ? 'CR' : editExpenseForm.voucherType
+                    });
+                  }}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold text-slate-900 focus:outline-none focus:border-amber-600"
                 />
                 <p className="text-[10px] text-stone-500 mt-1">
-                  Positive: outgoing expense (deducted from vault). Negative: incoming credit / recovery (added to vault).
+                  DR: outgoing expense (deducted from vault). CR: incoming credit / recovery (added to vault).
                 </p>
               </div>
 

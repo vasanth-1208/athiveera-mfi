@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from '../hooks/useDebounce';
 import { 
@@ -30,6 +31,8 @@ import {
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { Enquiry, EnquiryMemberKYC } from '../types';
 
 const GlassEnquiryCardSkeleton: React.FC = () => (
@@ -55,12 +58,13 @@ const GlassEnquiryCardSkeleton: React.FC = () => (
 
 export const LoanEnquiries: React.FC = () => {
   const { user, isAdmin, isBranchAdmin, isManager } = useAuth();
-  const { selectedBranchId, isReadOnlyBranch } = useBranch();
+  const { selectedBranchId } = useBranch();
+  const { canCreate, canEdit, canDelete } = usePagePermission('enquiries');
   const queryClient = useQueryClient();
 
   const [searchTerm, setSearchTerm] = useState('');
   const debouncedSearchTerm = useDebounce(searchTerm, 300);
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('PENDING');
   const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -127,12 +131,12 @@ export const LoanEnquiries: React.FC = () => {
     managerRemarks: ''
   });
 
-  const isManagerOrAdmin = !isReadOnlyBranch && (isAdmin || isBranchAdmin || isManager);
+  const isManagerOrAdmin = canEdit && (isAdmin || isBranchAdmin || isManager);
 
   // Fetch enquiries
   const { data, isLoading } = useQuery({
     queryKey: ['enquiries', selectedBranchId, statusFilter, debouncedSearchTerm],
-    queryFn: () => api.getEnquiries({ branchId: selectedBranchId, status: statusFilter, search: debouncedSearchTerm, limit: 1000 })
+    queryFn: () => api.getEnquiries({ branchId: selectedBranchId, status: statusFilter, search: debouncedSearchTerm, limit: 10000 })
   });
 
   const enquiries: Enquiry[] = data?.enquiries || [];
@@ -327,8 +331,8 @@ export const LoanEnquiries: React.FC = () => {
     }
     setKycMembers(initial);
 
-    // Pick first unverified member tab, or 0
-    const firstUnsaved = initial.findIndex(m => !(m.memberName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber));
+    // Pick first unverified member tab (all 7 mandatory fields), or 0
+    const firstUnsaved = initial.findIndex(m => !(m.memberName && m.spouseName && m.nomineeName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber));
     setActiveMemberTab(firstUnsaved >= 0 ? firstUnsaved : 0);
   };
 
@@ -501,7 +505,7 @@ export const LoanEnquiries: React.FC = () => {
           </p>
         </div>
 
-        {!isReadOnlyBranch && (
+        {canCreate && (
           <button
             onClick={() => setIsCreateModalOpen(true)}
             className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer shrink-0"
@@ -516,11 +520,11 @@ export const LoanEnquiries: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           {[
-            { id: 'ALL', label: 'All Enquiries' },
             { id: 'PENDING', label: 'Pending Visit' },
             { id: 'APPROVED', label: 'Visit Approved' },
             { id: 'KYC_SUBMITTED', label: 'KYC Submitted' },
-            { id: 'REJECTED', label: 'Rejected' }
+            { id: 'REJECTED', label: 'Rejected' },
+            { id: 'ALL', label: 'All Enquiries' }
           ].map((st) => (
             <button
               key={st.id}
@@ -585,7 +589,7 @@ export const LoanEnquiries: React.FC = () => {
               ? `No enquiries matching status "${statusFilter}".` 
               : 'Collection staff can record a new loan enquiry using the button above.'}
           </p>
-          {!isReadOnlyBranch && (
+          {canCreate && (
             <button
               onClick={() => setIsCreateModalOpen(true)}
               className="mt-4 px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 text-stone-950 hover:from-amber-500 hover:to-yellow-500 transition cursor-pointer shadow-xs"
@@ -834,11 +838,14 @@ export const LoanEnquiries: React.FC = () => {
                   const currentUserId = user?._id || user?.id;
                   const creatorId = (enquiry.staffId as any)?._id || (enquiry.staffId as any)?.id || enquiry.staffId;
                   const isLogger = String(creatorId) === String(currentUserId);
+                  const cardCaps = getPageCapabilities(user, 'enquiries', extractBranchId(enquiry.branchId) || selectedBranchId);
+                  const canReviewVisit = cardCaps.canEdit && (isAdmin || isBranchAdmin || isManager);
+                  const canEditKyc = cardCaps.canEdit && (isLogger || isAdmin || isBranchAdmin || isManager);
 
                   return (
                     <>
                       {/* 1. Manager records site visit decision when PENDING */}
-                      {isManagerOrAdmin && enquiry.status === 'PENDING' && (
+                      {canReviewVisit && enquiry.status === 'PENDING' && (
                         <button
                           onClick={() => {
                             setReviewModalEnquiry(enquiry);
@@ -852,7 +859,7 @@ export const LoanEnquiries: React.FC = () => {
                       )}
 
                       {/* Staff waiting for visit */}
-                      {!isManagerOrAdmin && enquiry.status === 'PENDING' && (
+                      {!canReviewVisit && enquiry.status === 'PENDING' && (
                         <div className="p-2 rounded-xl bg-amber-50 border border-amber-200 text-center">
                           <span className="text-[11px] text-amber-800 italic flex items-center justify-center gap-1.5 font-medium">
                             <Clock className="w-3.5 h-3.5 text-amber-700" />
@@ -862,8 +869,8 @@ export const LoanEnquiries: React.FC = () => {
                       )}
 
                       {/* 2. After visit is APPROVED, logger creator enters KYC details (individual field visits) */}
-                      {enquiry.status === 'APPROVED' && (isLogger || isManagerOrAdmin) && (() => {
-                        const verifiedCount = enquiry.kyc?.members?.filter(m => m.memberName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber).length || 0;
+                      {enquiry.status === 'APPROVED' && canEditKyc && (() => {
+                        const verifiedCount = enquiry.kyc?.members?.filter(m => m.memberName && m.spouseName && m.nomineeName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber).length || 0;
                         const totalTarget = enquiry.membersCount || 1;
                         const remaining = Math.max(0, totalTarget - verifiedCount);
 
@@ -882,8 +889,8 @@ export const LoanEnquiries: React.FC = () => {
                         );
                       })()}
 
-                      {/* If approved, but current staff is not the logger */}
-                      {enquiry.status === 'APPROVED' && !isLogger && !isManagerOrAdmin && (
+                      {/* If approved, but current staff is not permitted to edit KYC */}
+                      {enquiry.status === 'APPROVED' && !canEditKyc && (
                         <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
                           <span className="text-[11px] text-emerald-800 font-bold flex items-center justify-center gap-1.5">
                             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
@@ -903,7 +910,7 @@ export const LoanEnquiries: React.FC = () => {
                       )}
 
                       {/* Edit/update KYC option if logger or manager needs to make edits */}
-                      {enquiry.status === 'KYC_SUBMITTED' && (isLogger || isManagerOrAdmin) && (
+                      {enquiry.status === 'KYC_SUBMITTED' && canEditKyc && !enquiry.convertedToLoanId && (
                         <button
                           onClick={() => handleOpenKycModal(enquiry)}
                           className="w-full py-1.5 rounded-lg text-[11px] font-bold text-stone-700 hover:text-stone-900 bg-[#f6f0e4] hover:bg-[#ede3d0] border border-[#ded3be] transition flex items-center justify-center gap-1 cursor-pointer"
@@ -911,6 +918,44 @@ export const LoanEnquiries: React.FC = () => {
                           <CreditCard className="w-3 h-3 text-stone-600" />
                           <span>Update / Edit Verified KYC Details ({enquiry.kyc?.members?.length || enquiry.membersCount} Members)</span>
                         </button>
+                      )}
+
+                      {/* Convert KYC_SUBMITTED enquiry to Formal Loan */}
+                      {enquiry.status === 'KYC_SUBMITTED' && !enquiry.convertedToLoanId && cardCaps.canDelete && (() => {
+                        const m0 = enquiry.kyc?.members?.[0];
+                        const params = new URLSearchParams({
+                          action: 'new',
+                          enquiryId: enquiry._id,
+                          name: m0?.memberName || enquiry.name || '',
+                          place: enquiry.place || '',
+                          phone: m0?.phone || enquiry.phone || '',
+                          amount: String(enquiry.amount || ''),
+                          smartCard: m0?.smartCardNumber || enquiry.kyc?.smartCardNumber || '',
+                          aadhar: m0?.aadharNumber || enquiry.kyc?.aadharNumber || '',
+                          voterId: m0?.voterIdNumber || enquiry.kyc?.voterIdNumber || '',
+                          pan: m0?.panNumber || enquiry.kyc?.panNumber || '',
+                          spouse: m0?.spouseName || '',
+                          nominee: m0?.nomineeName || '',
+                          nomineeRel: m0?.nomineeRelationship || 'Spouse'
+                        });
+                        return (
+                          <Link
+                            to={`/loans?${params.toString()}`}
+                            className="w-full py-2 rounded-xl text-xs font-black bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-sm transition flex items-center justify-center gap-1.5"
+                          >
+                            <ArrowRight className="w-3.5 h-3.5" />
+                            <span>Convert to Formal Loan</span>
+                          </Link>
+                        );
+                      })()}
+
+                      {enquiry.convertedToLoanId && (
+                        <div className="p-2 rounded-xl bg-sky-50 border border-sky-200 text-center">
+                          <span className="text-[11px] text-sky-800 font-bold flex items-center justify-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-sky-600" />
+                            <span>Converted to Formal Loan ✓</span>
+                          </span>
+                        </div>
                       )}
                     </>
                   );
@@ -1308,7 +1353,7 @@ export const LoanEnquiries: React.FC = () => {
                         </span>
                       </div>
 
-                      {kycMembers.length > 1 && (
+                      {canDelete && kycMembers.length > 1 && (
                         <button
                           type="button"
                           onClick={() => handleRemoveMember(activeMemberTab)}

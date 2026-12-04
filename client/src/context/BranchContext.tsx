@@ -3,37 +3,33 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Branch } from '../types';
 import { api } from '../services/api';
 import { useAuth } from './AuthContext';
+import { ALL_PAGE_KEYS } from '../utils/permissionKeys';
+import {
+  extractBranchId,
+  getAccessibleBranches,
+  getPagePermissionLevel,
+  hasMinPermission
+} from '../utils/permissions';
 
 interface BranchContextType {
   branches: Branch[];
+  accessibleBranches: Branch[];
   selectedBranchId: string;
   setSelectedBranchId: (id: string) => void;
   selectedBranch: Branch | null;
   refreshBranches: () => void;
   canSwitchBranch: boolean;
+  canViewConsolidated: boolean;
   isReadOnlyBranch: boolean;
 }
 
 const BranchContext = createContext<BranchContextType | undefined>(undefined);
 
-function extractBranchId(val: any): string {
-  if (!val) return '';
-  if (typeof val === 'object') {
-    const id = val._id || val.id;
-    return id ? String(id).trim() : '';
-  }
-  const str = String(val).trim();
-  if (str === '[object Object]' || str === 'undefined' || str === 'null') {
-    return '';
-  }
-  return str;
-}
-
 const CACHED_BRANCHES_KEY = 'athiveera_cached_branches';
 
 export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const queryClient = useQueryClient();
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, isBranchAdmin, isManager } = useAuth();
   const [branches, setBranches] = useState<Branch[]>(() => {
     try {
       const raw = localStorage.getItem(CACHED_BRANCHES_KEY);
@@ -43,10 +39,14 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   });
 
-  const isBranchAdmin = user?.role === 'BRANCH_ADMIN';
-  const isManager = user?.role === 'BRANCH_MANAGER';
-  const canSwitchBranch = isAdmin || isBranchAdmin;
   const staffBranchId = extractBranchId(user?.branchId) || extractBranchId(user?.branch);
+  const accessibleBranches = getAccessibleBranches(user, branches);
+  const canViewConsolidated = Boolean(isAdmin || accessibleBranches.length >= 2);
+  const canSwitchBranch = Boolean(
+    isAdmin ||
+      accessibleBranches.length > 1 ||
+      (accessibleBranches.length === 1 && accessibleBranches[0]._id !== staffBranchId)
+  );
 
   const [selectedBranchId, setSelectedBranchId] = useState<string>(() => {
     const raw = localStorage.getItem('athiveera_selected_branch');
@@ -59,34 +59,47 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const applyBranchesList = (branchList: Branch[]) => {
     setBranches(branchList);
-
-    // Find primary operating branch (Pollachi) where active records reside
+    const permittedBranches = getAccessibleBranches(user, branchList);
     const pollachi = branchList.find((b: Branch) => b.code === 'PL' || b.code === 'POLLACHI');
-    const defaultBranch = pollachi || branchList[0];
+    const defaultBranch =
+      (staffBranchId && permittedBranches.find((b) => b._id === staffBranchId)) ||
+      permittedBranches[0] ||
+      pollachi ||
+      branchList[0];
 
-    // If non-admin and not branch admin, lock to assigned branch
-    if (!canSwitchBranch && staffBranchId) {
-      setSelectedBranchId(staffBranchId);
-      localStorage.setItem('athiveera_selected_branch', staffBranchId);
-    } else if (!canSwitchBranch) {
-      setSelectedBranchId('');
-    } else {
-      // Admin or Branch Admin logic:
-      const rawStored = localStorage.getItem('athiveera_selected_branch');
-      const storedId = extractBranchId(rawStored);
-      const isExplicit = localStorage.getItem('athiveera_branch_explicit') === 'true';
-      const existsInDb = branchList.some((b: Branch) => b._id === storedId);
+    const canSwitchNow = Boolean(
+      isAdmin ||
+        permittedBranches.length > 1 ||
+        (permittedBranches.length === 1 && permittedBranches[0]._id !== staffBranchId)
+    );
+    const canConsolidatedNow = Boolean(isAdmin || permittedBranches.length >= 2);
 
-      if (isAdmin && isExplicit && rawStored === '') {
-        // ONLY MAIN_ADMIN may explicitly view Consolidated (All Branches) across sessions
-        setSelectedBranchId('');
-      } else if (isExplicit && existsInDb && storedId) {
-        // User explicitly chose an existing branch
-        setSelectedBranchId(storedId);
+    if (!canSwitchNow) {
+      const onlyId = permittedBranches[0]?._id || staffBranchId || '';
+      setSelectedBranchId(onlyId);
+      if (onlyId) {
+        localStorage.setItem('athiveera_selected_branch', onlyId);
       } else {
-        // Default to user's assigned branch if Branch Admin or Manager, else Pollachi/default
-        const chosenId = ((isBranchAdmin || isManager) && staffBranchId) ? staffBranchId : (defaultBranch ? defaultBranch._id : '');
-        setSelectedBranchId(chosenId);
+        localStorage.removeItem('athiveera_selected_branch');
+      }
+      return;
+    }
+
+    const rawStored = localStorage.getItem('athiveera_selected_branch');
+    const storedId = extractBranchId(rawStored);
+    const isExplicit = localStorage.getItem('athiveera_branch_explicit') === 'true';
+    const existsInAccessible = isAdmin
+      ? branchList.some((b: Branch) => b._id === storedId)
+      : permittedBranches.some((b: Branch) => b._id === storedId);
+
+    if (canConsolidatedNow && isExplicit && rawStored === '') {
+      setSelectedBranchId('');
+    } else if (isExplicit && existsInAccessible && storedId) {
+      setSelectedBranchId(storedId);
+    } else {
+      const chosenId = defaultBranch ? defaultBranch._id : '';
+      setSelectedBranchId(chosenId);
+      if (chosenId) {
         localStorage.setItem('athiveera_selected_branch', chosenId);
       }
     }
@@ -99,6 +112,7 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         applyBranchesList(branches);
       } else if (!canSwitchBranch && staffBranchId) {
         setSelectedBranchId(staffBranchId);
+        localStorage.setItem('athiveera_selected_branch', staffBranchId);
       }
       return;
     }
@@ -119,6 +133,7 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           applyBranchesList(branches);
         } else if (!canSwitchBranch && staffBranchId) {
           setSelectedBranchId(staffBranchId);
+          localStorage.setItem('athiveera_selected_branch', staffBranchId);
         }
       });
   };
@@ -130,6 +145,9 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const handleSetSelectedBranch = (id: string) => {
     if (!canSwitchBranch) return;
     const cleanId = extractBranchId(id);
+    if (!cleanId && !canViewConsolidated) return;
+    if (cleanId && !isAdmin && !accessibleBranches.some((b) => b._id === cleanId)) return;
+
     setSelectedBranchId(cleanId);
     if (cleanId) {
       localStorage.setItem('athiveera_selected_branch', cleanId);
@@ -143,23 +161,35 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const selectedBranch = selectedBranchId
-    ? (branches.find(b => b._id === selectedBranchId) ||
-      (!isAdmin && user?.branch && typeof user.branch === 'object' && extractBranchId(user.branch) === selectedBranchId ? (user.branch as any) : null))
+    ? (branches.find((b) => b._id === selectedBranchId) ||
+      (!isAdmin && user?.branch && typeof user.branch === 'object' && extractBranchId(user.branch) === selectedBranchId
+        ? (user.branch as any)
+        : null))
     : null;
 
-  // Branch Admin viewing another branch or all branches is strictly READ-ONLY (Branch Manager is locked to assigned branch)
-  const isReadOnlyBranch = isBranchAdmin && Boolean(!selectedBranchId || selectedBranchId !== staffBranchId);
+  // Read-only globally if non-MAIN_ADMIN in Consolidated mode OR if every accessible page in effectiveSelectedId is VIEW-only
+  const effectiveSelectedId = selectedBranchId || (!canSwitchBranch ? staffBranchId : '');
+  const hasAnyEditablePageInBranch = Boolean(
+    user &&
+      effectiveSelectedId &&
+      ALL_PAGE_KEYS.some((k) => hasMinPermission(getPagePermissionLevel(user, k, effectiveSelectedId), 'EDIT'))
+  );
+  const isReadOnlyBranch = !isAdmin && (!effectiveSelectedId || !hasAnyEditablePageInBranch);
 
   return (
-    <BranchContext.Provider value={{
-      branches,
-      selectedBranchId,
-      setSelectedBranchId: handleSetSelectedBranch,
-      selectedBranch,
-      refreshBranches: loadBranches,
-      canSwitchBranch,
-      isReadOnlyBranch
-    }}>
+    <BranchContext.Provider
+      value={{
+        branches,
+        accessibleBranches,
+        selectedBranchId,
+        setSelectedBranchId: handleSetSelectedBranch,
+        selectedBranch,
+        refreshBranches: loadBranches,
+        canSwitchBranch,
+        canViewConsolidated,
+        isReadOnlyBranch
+      }}
+    >
       {children}
     </BranchContext.Provider>
   );

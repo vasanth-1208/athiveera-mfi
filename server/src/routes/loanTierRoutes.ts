@@ -1,48 +1,67 @@
 import { Router, Request, Response } from 'express';
 import { LoanTier, expandSlabsToSchedule, IAmortizationSlab } from '../models/LoanTier';
 import { LOAN_PRODUCT_PRESETS } from '../constants/loanProducts';
+import { ensureDefaultTiers } from '../services/loanCalculator';
 import { authenticate } from '../middleware/auth';
-import { requirePageAccess, requireRole } from '../middleware/roles';
+import { getRequestTargetBranchId, requirePagePermission } from '../middleware/roles';
+import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 
 const router = Router();
 router.use(authenticate);
 
-let defaultTiersSeeded = false;
-
-// Auto-seed helper: ensure all default weekly and monthly tiers exist in common collection
-async function ensureDefaultTiers() {
-  if (defaultTiersSeeded) return;
-  const oldCodes = ['MONTHLY_10K_5M', 'MONTHLY_20K_10M', 'MONTHLY_25K_10M', 'MONTHLY_30K_10M', 'MONTHLY_50K_10M'];
-  await LoanTier.deleteMany({ code: { $in: oldCodes } });
-
-  for (let idx = 0; idx < LOAN_PRODUCT_PRESETS.length; idx++) {
-    const p = LOAN_PRODUCT_PRESETS[idx];
-    const exists = await LoanTier.findOne({ code: p.code });
-    if (!exists) {
-      await LoanTier.create({
-        code: p.code,
-        name: p.name,
-        category: p.category,
-        frequency: p.frequency,
-        principal: p.principal,
-        interestAmount: p.interestAmount,
-        docCharges: p.docCharges,
-        savingsAmount: p.savingsAmount,
-        totalPayable: p.totalPayable,
-        tenureWeeks: p.tenureWeeks,
-        slabs: p.slabs,
-        schedule: p.schedule,
-        isActive: true,
-        sortOrder: idx + 1
-      });
+function validateAmortizationSlabs(slabs: IAmortizationSlab[], expectedPrincipal: number): string | null {
+  if (!Array.isArray(slabs) || slabs.length === 0) {
+    return 'Amortization slabs are required.';
+  }
+  for (const s of slabs) {
+    const fw = Number(s.fromWeek);
+    const tw = Number(s.toWeek);
+    const p = Number(s.principal);
+    const intr = Number(s.interest);
+    const sav = Number(s.savings || 0);
+    if (!Number.isFinite(fw) || !Number.isFinite(tw) || fw < 1 || fw > tw || p < 0 || intr < 0 || sav < 0) {
+      return 'Invalid amortization slab range or negative values.';
+    }
+    if (s.total !== undefined && Math.abs(Number(s.total) - (p + intr + sav)) > 0.01) {
+      return `Slab ${fw}-${tw} total (₹${s.total}) does not match Principal + Interest + Savings (₹${p + intr + sav}).`;
     }
   }
-  defaultTiersSeeded = true;
+
+  const sorted = [...slabs].sort((a, b) => Number(a.fromWeek) - Number(b.fromWeek));
+  if (Number(sorted[0].fromWeek) !== 1) {
+    return `Amortization schedule must start at installment 1 (found start at ${sorted[0].fromWeek}).`;
+  }
+  for (let i = 1; i < sorted.length; i++) {
+    const prevTo = Number(sorted[i - 1].toWeek);
+    const curFrom = Number(sorted[i].fromWeek);
+    if (curFrom <= prevTo) {
+      return `Overlapping slab ranges detected (${sorted[i - 1].fromWeek}-${prevTo} and ${curFrom}-${sorted[i].toWeek}).`;
+    }
+    if (curFrom !== prevTo + 1) {
+      return `Gap in slab ranges detected between ${prevTo} and ${curFrom}.`;
+    }
+  }
+
+  const schedule = expandSlabsToSchedule(sorted);
+  const totalPrincipal = schedule.reduce((sum, item) => sum + (Number(item.principal) || 0), 0);
+  if (totalPrincipal !== Number(expectedPrincipal)) {
+    return `Slab principal sum (₹${totalPrincipal}) must match Loan Principal (₹${Number(expectedPrincipal)}).`;
+  }
+  return null;
 }
 
-// GET /api/loan-tiers - Fetch all configured loan product tiers (both Active & Inactive)
+// GET /api/loan-tiers - Fetch all configured loan product tiers (requires loan-tiers VIEW or loans VIEW)
 router.get('/', async (req: Request, res: Response) => {
   try {
+    const targetBranch = getRequestTargetBranchId(req) || 'ALL';
+    const canViewTiers =
+      req.user?.role === 'MAIN_ADMIN' ||
+      hasMinPermission(getUserPagePermission(req.user, 'loan-tiers', targetBranch), 'VIEW') ||
+      hasMinPermission(getUserPagePermission(req.user, 'loans', targetBranch), 'VIEW');
+    if (!canViewTiers) {
+      res.status(403).json({ success: false, message: 'Permission denied: loan-tiers or loans VIEW access required.' });
+      return;
+    }
     await ensureDefaultTiers();
     const tiers = await LoanTier.find().sort({ isActive: -1, sortOrder: 1, principal: 1 });
     res.json({
@@ -55,8 +74,8 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/loan-tiers - Create a new loan product tier
-router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), requirePageAccess('loan-tiers'), async (req: Request, res: Response) => {
+// POST /api/loan-tiers - Create a new loan product tier (Requires DELETE permission)
+router.post('/', requirePagePermission('loan-tiers', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const {
       code,
@@ -78,13 +97,13 @@ router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), re
       return;
     }
 
-    for (const s of slabs) {
-      if (Number(s.fromWeek) > Number(s.toWeek) || Number(s.fromWeek) < 1 || Number(s.principal) < 0 || Number(s.interest) < 0 || Number(s.savings || 0) < 0) {
-        res.status(400).json({ success: false, message: 'Invalid amortization slab range or negative values.' });
-        return;
-      }
+    const validationErr = validateAmortizationSlabs(slabs, Number(principal));
+    if (validationErr) {
+      res.status(400).json({ success: false, message: validationErr });
+      return;
     }
 
+    const sortedSlabs = [...slabs].sort((a: any, b: any) => Number(a.fromWeek) - Number(b.fromWeek));
     const cleanCode = String(code).trim().toUpperCase();
     const existing = await LoanTier.findOne({ code: cleanCode });
     if (existing) {
@@ -93,16 +112,8 @@ router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), re
     }
 
     // Expand slabs to weekly schedule and calculate financial totals
-    const schedule = expandSlabsToSchedule(slabs);
+    const schedule = expandSlabsToSchedule(sortedSlabs);
     const tenureWeeks = schedule.length;
-    const totalPrincipal = schedule.reduce((sum, item) => sum + (Number(item.principal) || 0), 0);
-    if (totalPrincipal !== Number(principal)) {
-      res.status(400).json({
-        success: false,
-        message: `Slab principal sum (₹${totalPrincipal}) must match Loan Principal (₹${Number(principal)}).`
-      });
-      return;
-    }
     const totalInterest = schedule.reduce((sum, item) => sum + (Number(item.interest) || 0), 0);
     const totalSavings = schedule.reduce((sum, item) => sum + (Number(item.savings) || 0), 0);
     const totalPayable = schedule.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
@@ -118,7 +129,7 @@ router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), re
       savingsAmount: totalSavings,
       totalPayable,
       tenureWeeks,
-      slabs,
+      slabs: sortedSlabs,
       schedule,
       isActive: Boolean(isActive),
       sortOrder: Number(sortOrder) || 99
@@ -134,8 +145,8 @@ router.post('/', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), re
   }
 });
 
-// PUT /api/loan-tiers/:id - Modify an existing loan product tier
-router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), requirePageAccess('loan-tiers'), async (req: Request, res: Response) => {
+// PUT /api/loan-tiers/:id - Modify an existing loan product tier (Requires EDIT permission)
+router.put('/:id', requirePagePermission('loan-tiers', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const {
@@ -177,23 +188,15 @@ router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), 
     if (sortOrder !== undefined) tier.sortOrder = Number(sortOrder);
 
     if (slabs && Array.isArray(slabs) && slabs.length > 0) {
-      for (const s of slabs) {
-        if (Number(s.fromWeek) > Number(s.toWeek) || Number(s.fromWeek) < 1 || Number(s.principal) < 0 || Number(s.interest) < 0 || Number(s.savings || 0) < 0) {
-          res.status(400).json({ success: false, message: 'Invalid amortization slab range or negative values.' });
-          return;
-        }
-      }
-      const schedule = expandSlabsToSchedule(slabs);
-      const totalPrincipal = schedule.reduce((sum, item) => sum + (Number(item.principal) || 0), 0);
       const targetPrincipal = principal !== undefined ? Number(principal) : tier.principal;
-      if (totalPrincipal !== targetPrincipal) {
-        res.status(400).json({
-          success: false,
-          message: `Slab principal sum (₹${totalPrincipal}) must match Loan Principal (₹${targetPrincipal}).`
-        });
+      const validationErr = validateAmortizationSlabs(slabs, targetPrincipal);
+      if (validationErr) {
+        res.status(400).json({ success: false, message: validationErr });
         return;
       }
-      tier.slabs = slabs;
+      const sortedSlabs = [...slabs].sort((a: any, b: any) => Number(a.fromWeek) - Number(b.fromWeek));
+      const schedule = expandSlabsToSchedule(sortedSlabs);
+      tier.slabs = sortedSlabs;
       tier.schedule = schedule;
       tier.tenureWeeks = schedule.length;
       tier.interestAmount = schedule.reduce((sum, item) => sum + (Number(item.interest) || 0), 0);
@@ -213,8 +216,8 @@ router.put('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), 
   }
 });
 
-// DELETE /api/loan-tiers/:id - Delete a loan tier
-router.delete('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) => {
+// DELETE /api/loan-tiers/:id - Delete a loan tier (Requires DELETE permission)
+router.delete('/:id', requirePagePermission('loan-tiers', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tier = await LoanTier.findByIdAndDelete(id);
@@ -229,8 +232,8 @@ router.delete('/:id', requireRole('MAIN_ADMIN'), async (req: Request, res: Respo
   }
 });
 
-// POST /api/loan-tiers/reset-canonical - Reset all tiers to master NEW LOAN INT.xlsx specs
-router.post('/reset-canonical', requireRole('MAIN_ADMIN'), async (req: Request, res: Response) => {
+// POST /api/loan-tiers/reset-canonical - Reset all tiers to master NEW LOAN INT.xlsx specs (Requires DELETE permission)
+router.post('/reset-canonical', requirePagePermission('loan-tiers', 'DELETE'), async (req: Request, res: Response) => {
   try {
     await LoanTier.deleteMany({});
     const docs = LOAN_PRODUCT_PRESETS.map((p, idx) => ({

@@ -6,38 +6,24 @@ import { useEffect, useState } from 'react';
  */
 export function useProgressiveRender(
   totalCount: number,
-  initialBatch = 8,
-  chunkSize = 10,
+  initialBatch = 25,
+  chunkSize = 50,
   immediate = false
 ): number {
   const [visibleCount, setVisibleCount] = useState<number>(initialBatch);
 
   useEffect(() => {
-    if (immediate || totalCount <= initialBatch) return;
+    setVisibleCount(initialBatch);
+  }, [totalCount, initialBatch]);
 
-    let cancelled = false;
-    let rafId = 0;
+  useEffect(() => {
+    if (immediate || totalCount <= initialBatch || visibleCount >= totalCount) return;
 
-    const step = () => {
-      if (cancelled) return;
-      let shouldContinue = false;
-      setVisibleCount((prev) => {
-        const base = prev < initialBatch ? initialBatch : prev;
-        const next = Math.min(totalCount, base + chunkSize);
-        shouldContinue = next < totalCount;
-        return next;
-      });
-      if (shouldContinue && !cancelled) {
-        rafId = window.requestAnimationFrame(step);
-      }
-    };
-
-    rafId = window.requestAnimationFrame(step);
-    return () => {
-      cancelled = true;
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
-  }, [totalCount, initialBatch, chunkSize, immediate]);
+    const rafId = window.requestAnimationFrame(() => {
+      setVisibleCount((prev) => Math.min(totalCount, Math.max(initialBatch, prev) + chunkSize));
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [visibleCount, totalCount, initialBatch, chunkSize, immediate]);
 
   if (immediate || totalCount <= initialBatch) return totalCount;
   return Math.min(totalCount, Math.max(initialBatch, visibleCount));

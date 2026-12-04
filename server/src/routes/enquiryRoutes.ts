@@ -2,19 +2,26 @@ import { Router, Request, Response } from 'express';
 import { Enquiry, IEnquiryMemberKYC } from '../models/Enquiry';
 import { Counter } from '../models/Counter';
 import { authenticate } from '../middleware/auth';
-import { assertOwnBranch, enforceBranchScope, requireRole } from '../middleware/roles';
-import { attachBranchRef, mapAcrossBranches, resolveScopedBranchId } from '../utils/branchScope';
+import {
+  assertBranchActionPermission,
+  enforceBranchScope,
+  getRequestTargetBranchId,
+  requirePagePermission
+} from '../middleware/roles';
+import { attachBranchRef, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
+import { withTenant } from '../config/tenantContext';
 
 const router = Router();
 
 router.use(authenticate);
 router.use(enforceBranchScope);
+router.use(requirePagePermission('enquiries', 'VIEW'));
 
 // List enquiries
 router.get('/', async (req: Request, res: Response) => {
   try {
     const { status, search, page = 1, limit = 50, branchId } = req.query;
-    const targetBranchId = resolveScopedBranchId(req, branchId);
+    const targetBranchId = resolveScopedBranchId(req, branchId, 'enquiries');
     const baseQuery: any = {};
 
     if (req.user?.role === 'COLLECTION_STAFF') {
@@ -41,7 +48,7 @@ router.get('/', async (req: Request, res: Response) => {
     const skip = (p - 1) * l;
     const isConsolidated = !targetBranchId;
 
-    const perBranch = await mapAcrossBranches(targetBranchId, async (branch) => {
+    const perBranch = await mapAcrossUserBranches(req, branchId, 'enquiries', async (branch) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
       const total = await Enquiry.countDocuments(query);
@@ -78,8 +85,8 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
-// Create new enquiry (Collection Staff, Manager, Admin)
-router.post('/', async (req: Request, res: Response) => {
+// Create new enquiry (Requires DELETE permission - creating comes under DELETE)
+router.post('/', requirePagePermission('enquiries', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const { place, membersCount, name, phone, amount, remarks } = req.body;
 
@@ -91,28 +98,39 @@ router.post('/', async (req: Request, res: Response) => {
       return;
     }
 
-    const branchId = req.user?.role === 'MAIN_ADMIN'
-      ? (req.body.branchId || req.headers['x-branch-id'] || req.user?.branchId)
-      : req.user?.branchId;
+    const reqTarget = getRequestTargetBranchId(req);
+    const branchId = (reqTarget && reqTarget !== 'ALL' ? reqTarget : '') || req.user?.branchId;
     if (!branchId || String(branchId) === 'ALL') {
       res.status(400).json({ success: false, message: 'A specific branch is required to create enquiries' });
       return;
     }
+    if (!assertBranchActionPermission(req, res, 'enquiries', 'DELETE', branchId)) return;
 
     const staffId = req.user?.id || req.user?._id;
     const staffName = req.user?.name || req.user?.username || 'Field Staff';
 
     const { Branch } = await import('../models/Branch');
-    const branch = await Branch.findById(branchId).lean();
+    const branch = await withTenant('PL', () => Branch.findById(branchId).lean());
     const branchCode = branch?.code || 'PL';
 
     const counterId = `enquiry_${branchCode}`;
     const existingCounter = await Counter.findById(counterId);
     if (!existingCounter) {
-      const existingMax = await Enquiry.countDocuments();
+      const [existingCount, existingEnqs] = await Promise.all([
+        Enquiry.countDocuments(),
+        Enquiry.find({ enquiryNo: new RegExp(`^ATH-${branchCode}-ENQ-`, 'i') }).select('enquiryNo').lean()
+      ]);
+      let maxSeq = existingCount;
+      for (const eq of existingEnqs) {
+        const m = String(eq.enquiryNo || '').match(/(\d+)$/);
+        if (m) {
+          const n = parseInt(m[1], 10);
+          if (!isNaN(n) && n > maxSeq) maxSeq = n;
+        }
+      }
       await Counter.updateOne(
         { _id: counterId },
-        { $setOnInsert: { seq: existingMax } },
+        { $setOnInsert: { seq: maxSeq } },
         { upsert: true }
       );
     }
@@ -148,8 +166,8 @@ router.post('/', async (req: Request, res: Response) => {
   }
 });
 
-// Manager Review / Record Visit (Approved or Rejected with Remarks)
-router.put('/:id/review', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+// Manager Review / Record Visit (Requires EDIT permission)
+router.put('/:id/review', requirePagePermission('enquiries', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { status, managerRemarks } = req.body;
 
@@ -175,7 +193,7 @@ router.put('/:id/review', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANA
       return;
     }
 
-    if (!assertOwnBranch(req, res, enquiry.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'enquiries', 'EDIT', enquiry.branchId)) return;
 
     if ((enquiry as any).convertedToLoanId) {
       res.status(400).json({ success: false, message: 'Cannot modify an enquiry that has already been converted to a loan' });
@@ -203,8 +221,8 @@ router.put('/:id/review', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANA
   }
 });
 
-// POST /api/enquiries/:id/member-kyc - Save field verification for an individual member (supports house-by-house visits)
-router.post('/:id/member-kyc', async (req: Request, res: Response) => {
+// POST /api/enquiries/:id/member-kyc - Save field verification for an individual member (Requires EDIT permission)
+router.post('/:id/member-kyc', requirePagePermission('enquiries', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const {
       memberIndex,
@@ -227,7 +245,7 @@ router.post('/:id/member-kyc', async (req: Request, res: Response) => {
       return;
     }
 
-    if (!assertOwnBranch(req, res, enquiry.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'enquiries', 'EDIT', enquiry.branchId)) return;
 
     if ((enquiry as any).convertedToLoanId) {
       res.status(400).json({ success: false, message: 'Cannot modify an enquiry that has already been converted to a loan' });
@@ -344,10 +362,10 @@ router.post('/:id/member-kyc', async (req: Request, res: Response) => {
     enquiry.kyc.submittedById = currentUserId as any;
     enquiry.kyc.submittedByName = req.user?.name || req.user?.username || 'Field Staff';
 
-    // Verification check: Only after updating all members does it show verified!
+    // Verification check: require all 7 mandatory KYC/nominee fields to match client checklist
     const targetCount = enquiry.membersCount || 1;
     const verifiedMembers = existingMembers.filter(m =>
-      m.memberName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber
+      m.memberName && m.spouseName && m.nomineeName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber
     );
 
     const isAllCompleted = verifiedMembers.length >= targetCount;
@@ -377,8 +395,8 @@ router.post('/:id/member-kyc', async (req: Request, res: Response) => {
   }
 });
 
-// DELETE /api/enquiries/:id/member/:memberIndex - Remove a member from the group KYC
-router.delete('/:id/member/:memberIndex', async (req: Request, res: Response) => {
+// DELETE /api/enquiries/:id/member/:memberIndex - Remove a member from the group KYC (Requires DELETE permission)
+router.delete('/:id/member/:memberIndex', requirePagePermission('enquiries', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const enquiry = await Enquiry.findById(req.params.id);
     if (!enquiry) {
@@ -386,7 +404,7 @@ router.delete('/:id/member/:memberIndex', async (req: Request, res: Response) =>
       return;
     }
 
-    if (!assertOwnBranch(req, res, enquiry.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'enquiries', 'DELETE', enquiry.branchId)) return;
 
     if ((enquiry as any).convertedToLoanId) {
       res.status(400).json({ success: false, message: 'Cannot modify an enquiry that has already been converted to a loan' });
@@ -407,14 +425,13 @@ router.delete('/:id/member/:memberIndex', async (req: Request, res: Response) =>
     let remainingMembers: any[] = [];
     if (enquiry.kyc && Array.isArray(enquiry.kyc.members)) {
       const plainMembers = enquiry.kyc.members.map((m: any) => (m.toObject ? m.toObject() : m));
-      remainingMembers = plainMembers.filter((m: any) => m.memberIndex !== memberIdx);
-      if (remainingMembers.length === plainMembers.length && memberIdx >= 1 && memberIdx <= plainMembers.length) {
-        remainingMembers = plainMembers.filter((_: any, i: number) => i + 1 !== memberIdx);
-      }
-      remainingMembers = remainingMembers.map((m, i) => ({
-        ...m,
-        memberIndex: i + 1
-      }));
+      remainingMembers = plainMembers
+        .filter((m: any) => m.memberIndex !== memberIdx)
+        .map((m: any) => ({
+          ...m,
+          memberIndex: m.memberIndex > memberIdx ? m.memberIndex - 1 : m.memberIndex
+        }))
+        .sort((a: any, b: any) => a.memberIndex - b.memberIndex);
       enquiry.kyc.members = remainingMembers;
     }
 
@@ -426,9 +443,9 @@ router.delete('/:id/member/:memberIndex', async (req: Request, res: Response) =>
       enquiry.kyc!.panNumber = remainingMembers[0].panNumber || '';
     }
 
-    // Check if all remaining members are verified
+    // Check if all remaining members have all 7 mandatory fields verified
     const verifiedMembers = remainingMembers.filter(m =>
-      m.memberName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber
+      m.memberName && m.spouseName && m.nomineeName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber
     );
     const isAllCompleted = verifiedMembers.length >= enquiry.membersCount && remainingMembers.length > 0;
 
@@ -455,8 +472,8 @@ router.delete('/:id/member/:memberIndex', async (req: Request, res: Response) =>
   }
 });
 
-// POST /api/enquiries/:id/kyc - Collection Staff / Creator submits borrower KYC (bulk update)
-router.post('/:id/kyc', async (req: Request, res: Response) => {
+// POST /api/enquiries/:id/kyc - Collection Staff / Creator submits borrower KYC (Requires EDIT permission)
+router.post('/:id/kyc', requirePagePermission('enquiries', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { members, smartCardNumber, aadharNumber, voterIdNumber, panNumber, remarks } = req.body;
 
@@ -466,7 +483,7 @@ router.post('/:id/kyc', async (req: Request, res: Response) => {
       return;
     }
 
-    if (!assertOwnBranch(req, res, enquiry.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'enquiries', 'EDIT', enquiry.branchId)) return;
 
     if ((enquiry as any).convertedToLoanId) {
       res.status(400).json({ success: false, message: 'Cannot modify an enquiry that has already been converted to a loan' });
@@ -586,15 +603,15 @@ router.post('/:id/kyc', async (req: Request, res: Response) => {
   }
 });
 
-// Delete enquiry (Admin / Manager)
-router.delete('/:id', requireRole('MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'), async (req: Request, res: Response) => {
+// Delete enquiry (Requires DELETE permission)
+router.delete('/:id', requirePagePermission('enquiries', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const enquiry = await Enquiry.findById(req.params.id);
     if (!enquiry) {
       res.status(404).json({ success: false, message: 'Enquiry not found' });
       return;
     }
-    if (!assertOwnBranch(req, res, enquiry.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'enquiries', 'DELETE', enquiry.branchId)) return;
 
     if ((enquiry as any).convertedToLoanId) {
       res.status(400).json({ success: false, message: 'Cannot modify an enquiry that has already been converted to a loan' });

@@ -80,19 +80,32 @@ export async function recordCashbookEntry(input: RecordCashbookEntryInput): Prom
   }
 }
 
-export async function recordBranchTransferTransactions(
-  sourceBranchId: string | mongoose.Types.ObjectId,
-  destinationBranchId: string | mongoose.Types.ObjectId,
-  amount: number,
-  accountType: AccountType,
-  transferId: string | mongoose.Types.ObjectId,
-  createdById: string | mongoose.Types.ObjectId | null,
-  purpose: string,
-  transactionDate?: Date,
-  transferNumber?: string
-): Promise<void> {
-  const sourceBranch = await Branch.findById(sourceBranchId);
-  const destBranch = await Branch.findById(destinationBranchId);
+export async function recordBranchTransferSideEntry(opts: {
+  side: 'DEBIT' | 'CREDIT';
+  sourceBranchId: string | mongoose.Types.ObjectId;
+  destinationBranchId: string | mongoose.Types.ObjectId;
+  amount: number;
+  accountType: AccountType;
+  transferId: string | mongoose.Types.ObjectId;
+  createdById: string | mongoose.Types.ObjectId | null;
+  purpose: string;
+  transactionDate?: Date;
+  transferNumber?: string;
+}): Promise<any> {
+  const {
+    side,
+    sourceBranchId,
+    destinationBranchId,
+    amount,
+    accountType,
+    transferId,
+    createdById,
+    purpose,
+    transactionDate,
+    transferNumber
+  } = opts;
+  const sourceBranch = await withTenant('PL', () => Branch.findById(sourceBranchId));
+  const destBranch = await withTenant('PL', () => Branch.findById(destinationBranchId));
 
   if (!sourceBranch || !destBranch) {
     throw new Error('Invalid source or destination branch');
@@ -100,23 +113,23 @@ export async function recordBranchTransferTransactions(
 
   const txDate = transactionDate || new Date();
 
-  // 1. Debit outflow from source branch
-  await recordCashbookEntry({
-    branchId: sourceBranchId,
-    transactionDate: txDate,
-    type: 'DEBIT',
-    accountType,
-    category: `BRANCH TRANSFER TO ${destBranch.name.toUpperCase()}`,
-    amount,
-    vNo: transferNumber || '',
-    relatedEntityType: 'BRANCH_TRANSFER',
-    relatedEntityId: transferId,
-    description: `Transfer to ${destBranch.name}. Purpose: ${purpose || 'Inter-branch funding'}`,
-    createdById
-  });
+  if (side === 'DEBIT') {
+    return recordCashbookEntry({
+      branchId: sourceBranchId,
+      transactionDate: txDate,
+      type: 'DEBIT',
+      accountType,
+      category: `BRANCH TRANSFER TO ${destBranch.name.toUpperCase()}`,
+      amount,
+      vNo: transferNumber || '',
+      relatedEntityType: 'BRANCH_TRANSFER',
+      relatedEntityId: transferId,
+      description: `Transfer to ${destBranch.name}. Purpose: ${purpose || 'Inter-branch funding'}`,
+      createdById
+    });
+  }
 
-  // 2. Credit inflow into destination branch
-  await recordCashbookEntry({
+  return recordCashbookEntry({
     branchId: destinationBranchId,
     transactionDate: txDate,
     type: 'CREDIT',
@@ -128,5 +141,43 @@ export async function recordBranchTransferTransactions(
     relatedEntityId: transferId,
     description: `Transfer from ${sourceBranch.name}. Purpose: ${purpose || 'Inter-branch funding'}`,
     createdById
+  });
+}
+
+export async function recordBranchTransferTransactions(
+  sourceBranchId: string | mongoose.Types.ObjectId,
+  destinationBranchId: string | mongoose.Types.ObjectId,
+  amount: number,
+  accountType: AccountType,
+  transferId: string | mongoose.Types.ObjectId,
+  createdById: string | mongoose.Types.ObjectId | null,
+  purpose: string,
+  transactionDate?: Date,
+  transferNumber?: string
+): Promise<void> {
+  await recordBranchTransferSideEntry({
+    side: 'DEBIT',
+    sourceBranchId,
+    destinationBranchId,
+    amount,
+    accountType,
+    transferId,
+    createdById,
+    purpose,
+    transactionDate,
+    transferNumber
+  });
+
+  await recordBranchTransferSideEntry({
+    side: 'CREDIT',
+    sourceBranchId,
+    destinationBranchId,
+    amount,
+    accountType,
+    transferId,
+    createdById,
+    purpose,
+    transactionDate,
+    transferNumber
   });
 }

@@ -1,5 +1,9 @@
 export type UserRole = 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF';
 
+export type PermissionLevel = 'NONE' | 'VIEW' | 'EDIT' | 'DELETE';
+
+export type BranchPermissionsMap = Record<string, Record<string, PermissionLevel>>;
+
 export interface User {
   id: string;
   _id?: string;
@@ -14,6 +18,7 @@ export interface User {
   } | null;
   phone?: string;
   allowedPages?: string[];
+  branchPermissions?: BranchPermissionsMap;
 }
 
 export interface Branch {
@@ -80,7 +85,8 @@ export type LoanStatus =
   | 'REJECTED' 
   | 'DISBURSED' 
   | 'ACTIVE' 
-  | 'OVERDUE' 
+  | 'LIVE_OD'
+  | 'CLOSED_OD'
   | 'CLOSED' 
   | 'SETTLED'
   | 'BAD_DEBT';
@@ -329,9 +335,14 @@ export interface Expense {
 export interface BranchTransfer {
   _id: string;
   transferNumber: string;
+  counterpartTransferNumber?: string;
+  pairedTransferId?: string | null;
+  direction?: 'OUTGOING' | 'INCOMING';
   sourceBranchId: Branch | any;
   destinationBranchId: Branch | any;
   transferDate: string;
+  sentDate?: string | null;
+  receivedDate?: string | null;
   amount: number;
   accountType: 'CASH' | 'BANK';
   purpose: string;

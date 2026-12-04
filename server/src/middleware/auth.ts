@@ -1,8 +1,10 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { ENV } from '../config/env';
-import { User, UserRole } from '../models/User';
+import { BranchPermissionsMap, User, UserRole } from '../models/User';
 import { updateTenantContext, withTenant } from '../config/tenantContext';
+import { canUserAccessBranch, extractBranchIdString } from '../utils/permissions';
+import { getCachedActiveBranches } from '../utils/branchScope';
 
 export interface AuthUser {
   id: string;
@@ -12,6 +14,7 @@ export interface AuthUser {
   role: UserRole;
   branchId: string | null;
   allowedPages?: string[];
+  branchPermissions?: BranchPermissionsMap;
 }
 
 declare global {
@@ -27,6 +30,7 @@ interface CachedUserAuth {
   role: UserRole;
   branchId: string | null;
   allowedPages: string[];
+  branchPermissions: BranchPermissionsMap;
   expiresAt: number;
 }
 
@@ -64,18 +68,25 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     const now = Date.now();
     if (!cached || cached.expiresAt <= now) {
       const dbUser = await withTenant('PL', () =>
-        User.findById(userId).select('active role branchId allowedPages').lean()
+        User.findById(userId).select('active role branchId allowedPages branchPermissions').lean()
       );
-      if (dbUser) {
-        cached = {
-          active: dbUser.active !== false,
-          role: dbUser.role,
-          branchId: dbUser.branchId ? String(dbUser.branchId) : null,
-          allowedPages: Array.isArray(dbUser.allowedPages) ? dbUser.allowedPages : [],
-          expiresAt: now + AUTH_CACHE_TTL_MS
-        };
-        USER_AUTH_CACHE.set(userId, cached);
+      if (!dbUser) {
+        USER_AUTH_CACHE.delete(userId);
+        res.status(401).json({ success: false, message: 'Account no longer exists or has been deactivated' });
+        return;
       }
+      cached = {
+        active: dbUser.active !== false,
+        role: dbUser.role,
+        branchId: dbUser.branchId ? String(dbUser.branchId) : null,
+        allowedPages: Array.isArray(dbUser.allowedPages) ? dbUser.allowedPages : [],
+        branchPermissions:
+          dbUser.branchPermissions && typeof dbUser.branchPermissions === 'object'
+            ? dbUser.branchPermissions
+            : {},
+        expiresAt: now + AUTH_CACHE_TTL_MS
+      };
+      USER_AUTH_CACHE.set(userId, cached);
     }
 
     if (cached) {
@@ -86,23 +97,32 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       decoded.role = cached.role;
       decoded.branchId = cached.branchId;
       decoded.allowedPages = cached.allowedPages;
+      decoded.branchPermissions = cached.branchPermissions;
     }
 
     req.user = decoded;
 
-    // Bind tenant context securely after authenticating token
-    if (decoded.branchId) {
-      if (decoded.role === 'COLLECTION_STAFF' || decoded.role === 'BRANCH_MANAGER') {
-        // Collection staff and Branch Manager can never switch tenant via headers or query params
-        updateTenantContext(decoded.branchId);
-      } else if (decoded.role !== 'MAIN_ADMIN') {
-        const hasExplicitReadBranch =
-          req.method === 'GET' &&
-          (Boolean(req.headers['x-branch-id']) ||
-            (req.query?.branchId && req.query.branchId !== 'ALL' && req.query.branchId !== 'undefined' && req.query.branchId !== 'null'));
-        if (!hasExplicitReadBranch || req.method !== 'GET') {
+    // Warm active branches cache on non-test authenticated requests so resolveScopedBranchId is deterministic
+    if (process.env.NODE_ENV !== 'test') {
+      await getCachedActiveBranches().catch(() => {});
+    }
+
+    // Bind tenant context securely after authenticating token and checking branchPermissions
+    if (decoded.role !== 'MAIN_ADMIN') {
+      const reqBranchRaw =
+        (req.headers['x-branch-id'] as string) ||
+        (typeof req.query?.branchId === 'string' ? req.query.branchId : '') ||
+        (req.body && typeof req.body === 'object' ? req.body.branchId : '');
+      const cleanReqBranch = extractBranchIdString(reqBranchRaw);
+
+      if (cleanReqBranch && cleanReqBranch !== 'ALL') {
+        if (canUserAccessBranch(decoded, cleanReqBranch)) {
+          updateTenantContext(cleanReqBranch);
+        } else if (decoded.branchId) {
           updateTenantContext(decoded.branchId);
         }
+      } else if (decoded.branchId && cleanReqBranch !== 'ALL') {
+        updateTenantContext(decoded.branchId);
       }
     }
 

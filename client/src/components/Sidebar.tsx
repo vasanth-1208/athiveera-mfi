@@ -22,13 +22,16 @@ import {
   X
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useBranch } from '../context/BranchContext';
 import { useSidebar } from '../context/SidebarContext';
 import { hasPageAccess } from '../utils/permissions';
 
 export const Sidebar: React.FC = () => {
   const { user, logout } = useAuth();
+  const { selectedBranchId } = useBranch();
   const { isCollapsed, toggleSidebar, isMobileOpen, closeMobile } = useSidebar();
   const location = useLocation();
+  const canSeePage = (key: string) => hasPageAccess(user, key, selectedBranchId);
 
   // Accordion state: expanded by default so finance, ledger, and master db are readily visible
 
@@ -110,49 +113,49 @@ export const Sidebar: React.FC = () => {
               <div className="h-px bg-amber-950/70 my-2 mx-1" />
             )}
             <nav className="space-y-1">
-              {hasPageAccess(user, 'dashboard') && (
+              {canSeePage('dashboard') && (
                 <NavLink to="/" onClick={handleNavClick} className={navItemClass} title="Dashboard">
                   <LayoutDashboard className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>Dashboard</span>}
                 </NavLink>
               )}
-              {hasPageAccess(user, 'customers') && (
+              {canSeePage('customers') && (
                 <NavLink to="/customers" onClick={handleNavClick} className={navItemClass} title="Customers">
                   <Users className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>Customers</span>}
                 </NavLink>
               )}
-              {hasPageAccess(user, 'groups') && (
+              {canSeePage('groups') && (
                 <NavLink to="/groups" onClick={handleNavClick} className={navItemClass} title="Groups & Routes">
                   <FolderTree className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>Groups & Routes</span>}
                 </NavLink>
               )}
-              {hasPageAccess(user, 'enquiries') && (
+              {canSeePage('enquiries') && (
                 <NavLink to="/enquiries" onClick={handleNavClick} className={navItemClass} title="Loan Enquiry">
                   <ClipboardList className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>Loan Enquiry</span>}
                 </NavLink>
               )}
-              {hasPageAccess(user, 'loans') && (
+              {canSeePage('loans') && (
                 <NavLink to="/loans" onClick={handleNavClick} className={navItemClass} title="Loans & Applications">
                   <HandCoins className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>Loans & Applications</span>}
                 </NavLink>
               )}
-              {hasPageAccess(user, 'loan-tiers') && (
+              {canSeePage('loan-tiers') && (
                 <NavLink to="/loan-tiers" onClick={handleNavClick} className={navItemClass} title="Loan Tiers & Slabs">
                   <Sliders className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>Loan Tiers & Slabs</span>}
                 </NavLink>
               )}
-              {hasPageAccess(user, 'collections') && (
+              {canSeePage('collections') && (
                 <NavLink to="/collections" onClick={handleNavClick} className={navItemClass} title="Collections">
                   <Coins className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>Collections</span>}
                 </NavLink>
               )}
-              {hasPageAccess(user, 'pending') && (
+              {canSeePage('pending') && (
                 <NavLink to="/pending" onClick={handleNavClick} className={navItemClass} title="Overdue & Bad Debts">
                   <AlertCircle className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>Overdue & Bad Debts</span>}
@@ -162,7 +165,7 @@ export const Sidebar: React.FC = () => {
           </div>
 
           {/* Finance Section */}
-          {(hasPageAccess(user, 'cashbook') || hasPageAccess(user, 'expenses') || hasPageAccess(user, 'transfers') || hasPageAccess(user, 'reports')) && (
+          {(canSeePage('cashbook') || canSeePage('expenses') || canSeePage('transfers') || canSeePage('reports')) && (
             <div>
               {!isCollapsed ? (
                 <button
@@ -182,25 +185,25 @@ export const Sidebar: React.FC = () => {
               )}
               {(!isCollapsed ? isFinanceOpen : true) && (
                 <nav className="space-y-1">
-                  {hasPageAccess(user, 'cashbook') && (
+                  {canSeePage('cashbook') && (
                     <NavLink to="/cashbook" onClick={handleNavClick} className={navItemClass} title="Cashbook Ledger">
                       <BookOpen className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>Cashbook Ledger</span>}
                     </NavLink>
                   )}
-                  {hasPageAccess(user, 'expenses') && (
+                  {canSeePage('expenses') && (
                     <NavLink to="/expenses" onClick={handleNavClick} className={navItemClass} title="Expenses">
                       <TrendingDown className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>Expenses</span>}
                     </NavLink>
                   )}
-                  {hasPageAccess(user, 'transfers') && (
+                  {canSeePage('transfers') && (
                     <NavLink to="/transfers" onClick={handleNavClick} className={navItemClass} title="Branch Transfers">
                       <ArrowLeftRight className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>Branch Transfers</span>}
                     </NavLink>
                   )}
-                  {hasPageAccess(user, 'reports') && (
+                  {canSeePage('reports') && (
                     <NavLink to="/reports" onClick={handleNavClick} className={navItemClass} title="Reports & Exports">
                       <FileSpreadsheet className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>Reports & Exports</span>}
@@ -212,7 +215,7 @@ export const Sidebar: React.FC = () => {
           )}
 
           {/* Administration Section */}
-          {(hasPageAccess(user, 'master-data') || hasPageAccess(user, 'branches') || hasPageAccess(user, 'staff')) && (
+          {(canSeePage('master-data') || canSeePage('logs') || canSeePage('branches') || canSeePage('staff')) && (
             <div>
               {!isCollapsed ? (
                 <button
@@ -232,19 +235,25 @@ export const Sidebar: React.FC = () => {
               )}
               {(!isCollapsed ? isAdminOpen : true) && (
                 <nav className="space-y-1">
-                  {hasPageAccess(user, 'master-data') && (
+                  {canSeePage('master-data') && (
                     <NavLink to="/master-data" onClick={handleNavClick} className={navItemClass} title="Master DB & Ledger">
                       <Database className="w-4 h-4 shrink-0 text-amber-400" />
                       {!isCollapsed && <span>Master DB & Ledger</span>}
                     </NavLink>
                   )}
-                  {hasPageAccess(user, 'branches') && (
+                  {canSeePage('logs') && (
+                    <NavLink to="/logs" onClick={handleNavClick} className={navItemClass} title="Audit Logs">
+                      <ClipboardList className="w-4 h-4 shrink-0 text-amber-400" />
+                      {!isCollapsed && <span>Audit Logs</span>}
+                    </NavLink>
+                  )}
+                  {canSeePage('branches') && (
                     <NavLink to="/branches" onClick={handleNavClick} className={navItemClass} title="Branches">
                       <Building2 className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>Branches</span>}
                     </NavLink>
                   )}
-                  {hasPageAccess(user, 'staff') && (
+                  {canSeePage('staff') && (
                     <NavLink to="/users" onClick={handleNavClick} className={navItemClass} title="User Management">
                       <UserCheck className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>User Management</span>}

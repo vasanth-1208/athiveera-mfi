@@ -1,7 +1,7 @@
 import React, { useRef, useState, useCallback } from 'react';
 import { Outlet } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { RefreshCw, Eye } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { Sidebar } from './Sidebar';
 import { Navbar } from './Navbar';
 import { MobileBottomNav } from './MobileBottomNav';
@@ -13,7 +13,7 @@ import { syncOfflineOutbox } from '../utils/offlineSync';
 export const Layout: React.FC = () => {
   const queryClient = useQueryClient();
   const { user } = useAuth();
-  const { isReadOnlyBranch, selectedBranch, selectedBranchId, refreshBranches } = useBranch();
+  const { selectedBranchId, refreshBranches } = useBranch();
   const mainRef = useRef<HTMLElement | null>(null);
   const [pullDistance, setPullDistance] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -125,33 +125,6 @@ export const Layout: React.FC = () => {
           )}
 
           <div className="max-w-7xl mx-auto space-y-4 sm:space-y-6">
-            {isReadOnlyBranch && (
-              <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-500/15 via-amber-500/10 to-yellow-500/15 border border-amber-500/30 dark:border-amber-600/40 text-amber-950 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm backdrop-blur-xs">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-8 h-8 rounded-xl bg-amber-500/20 dark:bg-amber-400/15 border border-amber-500/30 flex items-center justify-center shrink-0">
-                    <Eye className="w-4 h-4 text-amber-700 dark:text-amber-400" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-200/90 text-amber-950 dark:bg-amber-900/80 dark:text-amber-200 border border-amber-300 dark:border-amber-700/60 shrink-0">
-                        Cross-Branch Inspection
-                      </span>
-                      <span className="text-xs font-bold truncate text-stone-900 dark:text-stone-100">
-                        Inspecting: <strong className="underline decoration-amber-500/50">{selectedBranch?.name || 'Another Branch'}</strong>
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-amber-900/80 dark:text-amber-300/80 mt-0.5 leading-snug">
-                      Read-only mode active. You can review all records, tables, and reports. Inline cell editing, record creations, and deletions are disabled outside your assigned branch.
-                    </p>
-                  </div>
-                </div>
-                <div className="shrink-0 flex items-center gap-2 self-end sm:self-center">
-                  <span className="px-2.5 py-1 rounded-xl text-[10px] font-black uppercase tracking-wider bg-amber-500/20 dark:bg-amber-500/30 text-amber-900 dark:text-amber-200 border border-amber-500/30">
-                    Read-Only
-                  </span>
-                </div>
-              </div>
-            )}
             <Outlet />
           </div>
         </main>

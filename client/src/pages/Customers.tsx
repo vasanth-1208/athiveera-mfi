@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { useDebounce } from '../hooks/useDebounce';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 import {
   Users,
@@ -28,12 +30,13 @@ import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
+import { ShowFilterBar } from '../components/ShowFilterBar';
 
 const GlassCustomerTableSkeleton: React.FC = () => (
   <>
     {[1, 2, 3, 4, 5, 6].map((rowIdx) => (
       <tr key={rowIdx} className="border-b border-[#ece3d4]/70 dark:border-amber-900/20 animate-pulse">
-        <td colSpan={8} className="px-4 py-3.5">
+        <td colSpan={7} className="px-4 py-3.5">
           <div className="flex items-center justify-between gap-4">
             <div className="h-3.5 w-16 bg-stone-300 dark:bg-stone-700 rounded-md" />
             <div className="space-y-1 flex-1 max-w-xs">
@@ -55,15 +58,17 @@ const GlassCustomerTableSkeleton: React.FC = () => (
 
 export const Customers: React.FC = () => {
   const { selectedBranchId, isReadOnlyBranch } = useBranch();
-  const { isAdmin: isMainAdmin, isBranchAdmin, isManager } = useAuth();
-  const isManagerOrAdmin = !isReadOnlyBranch && (isMainAdmin || isBranchAdmin || isManager);
-  const isAdmin = !isReadOnlyBranch && isMainAdmin;
+  const isConsolidated = selectedBranchId === 'ALL' || isReadOnlyBranch;
+  const { user } = useAuth();
+  const { canCreate } = usePagePermission('customers');
   const queryClient = useQueryClient();
 
   // Filters & Pagination State
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
   const [area, setArea] = useState('');
+  const [staffFilter, setStaffFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
   const [sortBy, setSortBy] = useState('id_asc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number | 'ALL'>(100);
@@ -157,13 +162,21 @@ export const Customers: React.FC = () => {
       .catch(() => {});
   };
 
+  const { data: staffUsersData } = useQuery({
+    queryKey: ['staffUsersList', selectedBranchId],
+    queryFn: () => api.getUsers({ role: 'COLLECTION_STAFF', branchId: selectedBranchId }),
+    staleTime: 5 * 60 * 1000
+  });
+
   const { data, isLoading } = useQuery({
-    queryKey: ['customers', selectedBranchId, debouncedSearch, area, page, pageSize, sortBy],
+    queryKey: ['customers', selectedBranchId, debouncedSearch, area, page, pageSize, sortBy, statusFilter, staffFilter],
     queryFn: () =>
       api.getCustomers({
         branchId: selectedBranchId,
         search: debouncedSearch,
         area,
+        status: statusFilter !== 'ALL' ? statusFilter : undefined,
+        staffId: staffFilter !== 'ALL' ? staffFilter : undefined,
         page,
         limit: pageSize === 'ALL' ? 'all' : pageSize,
         sortBy
@@ -180,18 +193,6 @@ export const Customers: React.FC = () => {
 
   const handlePageSizeChange = (size: number | 'ALL') => {
     setPageSize(size);
-    setPage(1);
-  };
-
-  const handleSortChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const val = e.target.value;
-    setSortBy(val);
-    if (val === 'status_asc' || val === 'status_desc') {
-      setCustSortCol('loan');
-      setCustSortDir(val === 'status_desc' ? 'desc' : 'asc');
-    } else {
-      setCustSortCol('');
-    }
     setPage(1);
   };
 
@@ -278,6 +279,10 @@ export const Customers: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isConsolidated) {
+      setFormError('Select a specific branch (not Consolidated) before registering a customer.');
+      return;
+    }
     if (!formData.name) {
       setFormError('Customer name is required');
       return;
@@ -316,7 +321,7 @@ export const Customers: React.FC = () => {
 
   const getLoanStatusRank = (c: any, dir: 'asc' | 'desc') => {
     const st = c.loan?.status;
-    const isActive = st === 'ACTIVE' || st === 'OVERDUE';
+    const isActive = st === 'ACTIVE' || st === 'OVERDUE' || st === 'LIVE_OD' || st === 'CLOSED_OD' || st === 'BAD_DEBT';
     const isClosed = Boolean(c.loan) && !isActive;
     if (dir === 'asc') {
       if (isActive) return 0;
@@ -364,7 +369,12 @@ export const Customers: React.FC = () => {
     });
   }, [customers, custSortCol, custSortDir]);
 
-  const visibleCustomerCount = useProgressiveRender(sortedCustomers.length, 15, 25, Boolean(debouncedSearch.trim()));
+  const visibleCustomerCount = useProgressiveRender(
+    sortedCustomers.length,
+    25,
+    100,
+    pageSize === 'ALL' || Boolean(debouncedSearch.trim())
+  );
   const renderedCustomers = useMemo(
     () => sortedCustomers.slice(0, visibleCustomerCount),
     [sortedCustomers, visibleCustomerCount]
@@ -380,7 +390,7 @@ export const Customers: React.FC = () => {
             Manage permanent borrower records, contact information, loan history, and group allocations
           </p>
         </div>
-        {!isReadOnlyBranch && isManagerOrAdmin && (
+        {canCreate && !isConsolidated && (
           <button
             onClick={() => setIsModalOpen(true)}
             className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
@@ -471,24 +481,23 @@ export const Customers: React.FC = () => {
 
 
 
-          {/* Sort Dropdown */}
-          <div className="relative sm:w-56">
-            <ArrowUpDown className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-2.5 pointer-events-none" />
-            <select
-              value={sortBy}
-              onChange={handleSortChange}
-              className="w-full pl-8 pr-3 py-2 bg-white border border-[#ded3be] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-amber-600 appearance-none cursor-pointer"
-            >
-              <option value="id_asc">ID: Low to High</option>
-              <option value="id_desc">ID: High to Low</option>
-              <option value="name_asc">Borrower: Name (A → Z)</option>
-              <option value="name_desc">Borrower: Name (Z → A)</option>
-              <option value="status_asc">Loan Status: Active First</option>
-              <option value="status_desc">Loan Status: Closed First</option>
-              <option value="newest">Newest First</option>
-              <option value="oldest">Oldest First</option>
-            </select>
-          </div>
+          <ShowFilterBar
+            staffList={staffUsersData?.users || []}
+            staffValue={staffFilter}
+            onStaffChange={(val) => { setStaffFilter(val); setPage(1); }}
+            statusValue={statusFilter}
+            onStatusChange={(val) => { setStatusFilter(val); setPage(1); }}
+            statusOptions={[
+              { value: 'ALL', label: 'All Statuses' },
+              { value: 'ACTIVE', label: 'ACTIVE' },
+              { value: 'LIVE_OD', label: 'LIVE_OD' },
+              { value: 'CLOSED_OD', label: 'CLOSED_OD' },
+              { value: 'BAD_DEBT', label: 'BAD_DEBT' },
+              { value: 'CLOSED', label: 'CLOSED' },
+              { value: 'SETTLED', label: 'SETTLED' },
+              { value: 'NO_LOAN', label: 'No Loan' }
+            ]}
+          />
         </div>
 
         {/* Page Size Selector */}
@@ -512,11 +521,11 @@ export const Customers: React.FC = () => {
 
       {/* Table */}
       <div className="glass-card rounded-2xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
+        <div className="w-full">
+          <table className="w-full table-fixed text-left text-[11px]">
+            <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wide border-b border-[#ded3be]">
               <tr>
-                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleCustSort('customerId')}>
+                <th className="w-[13%] pl-3 pr-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('customerId')}>
                   <div className="flex items-center gap-1">
                     <span>Customer ID</span>
                     {custSortCol === 'customerId' ? (
@@ -526,7 +535,7 @@ export const Customers: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleCustSort('name')}>
+                <th className="w-[16%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('name')}>
                   <div className="flex items-center gap-1">
                     <span>Borrower Name</span>
                     {custSortCol === 'name' ? (
@@ -536,9 +545,9 @@ export const Customers: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleCustSort('phone')}>
+                <th className="w-[14%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('phone')}>
                   <div className="flex items-center gap-1">
-                    <span>Primary Phone</span>
+                    <span>Phone Numbers</span>
                     {custSortCol === 'phone' ? (
                       custSortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
                     ) : (
@@ -546,17 +555,7 @@ export const Customers: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleCustSort('nomineePhone')}>
-                  <div className="flex items-center gap-1">
-                    <span>Nominee Phone</span>
-                    {custSortCol === 'nomineePhone' ? (
-                      custSortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
-                    ) : (
-                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
-                    )}
-                  </div>
-                </th>
-                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleCustSort('area')}>
+                <th className="w-[12%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('area')}>
                   <div className="flex items-center gap-1">
                     <span>Operational Area</span>
                     {custSortCol === 'area' ? (
@@ -566,7 +565,7 @@ export const Customers: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleCustSort('group')}>
+                <th className="w-[16%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('group')}>
                   <div className="flex items-center gap-1">
                     <span>Assigned Group</span>
                     {custSortCol === 'group' ? (
@@ -576,7 +575,7 @@ export const Customers: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleCustSort('loan')}>
+                <th className="w-[13%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('loan')}>
                   <div className="flex items-center gap-1">
                     <span>Loan Status & Balance</span>
                     {custSortCol === 'loan' ? (
@@ -586,7 +585,7 @@ export const Customers: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="px-4 py-3 text-right">Action</th>
+                <th className="w-[16%] pl-2 pr-3 py-2.5 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
@@ -595,59 +594,59 @@ export const Customers: React.FC = () => {
               ) : renderedCustomers.length > 0 ? (
                 renderedCustomers.map((c: any) => (
                   <tr key={c._id} className="hover:bg-[#fbf7f0] transition">
-                    <td className="px-4 py-3.5 font-mono font-bold text-stone-800">{c.customerId}</td>
-                    <td className="px-4 py-3.5 font-bold text-stone-900">{c.name}</td>
-                    <td className="px-4 py-3.5 text-stone-600 font-mono">
-                      {c.phone && c.phone !== '-' && c.phone.toLowerCase() !== 'no phone' ? (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {c.phone.split(/[/,]/).map((num: string, idx: number) => {
-                            const cleanNum = num.trim();
-                            if (!cleanNum) return null;
-                            return (
-                              <a
-                                key={idx}
-                                href={`tel:${cleanNum.replace(/[^0-9+]/g, '')}`}
-                                className="inline-flex items-center gap-1.5 px-2 py-1 bg-[#f6f0e4] hover:bg-emerald-50 text-stone-800 hover:text-emerald-700 font-bold rounded-lg border border-[#ded3be] hover:border-emerald-300 transition cursor-pointer"
-                                title={`Click to call ${c.name} (${cleanNum})`}
-                              >
-                                <Phone className="w-3 h-3 text-emerald-600" />
-                                <span>{cleanNum}</span>
-                              </a>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <span className="text-stone-400 italic">No phone</span>
-                      )}
+                    <td className="pl-3 pr-2 py-2.5 font-mono font-bold text-stone-800 whitespace-normal break-all">{c.customerId}</td>
+                    <td className="px-2 py-2.5 font-bold text-stone-900 whitespace-normal break-words leading-snug">{c.name}</td>
+                    <td className="px-2 py-2.5 text-stone-600 font-mono">
+                      <div className="flex flex-col gap-1">
+                        {c.phone && c.phone !== '-' && c.phone.toLowerCase() !== 'no phone' ? (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {c.phone.split(/[/,]/).map((num: string, idx: number) => {
+                              const cleanNum = num.trim();
+                              if (!cleanNum) return null;
+                              return (
+                                <a
+                                  key={idx}
+                                  href={`tel:${cleanNum.replace(/[^0-9+]/g, '')}`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#f6f0e4] hover:bg-emerald-50 text-stone-800 hover:text-emerald-700 font-bold rounded-md border border-[#ded3be] hover:border-emerald-300 text-[11px] transition cursor-pointer whitespace-nowrap"
+                                  title={`Click to call ${c.name} (${cleanNum})`}
+                                >
+                                  <Phone className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
+                                  <span>{cleanNum}</span>
+                                </a>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className="text-stone-400 italic text-[10px]">No phone</span>
+                        )}
+                        {c.nomineePhone && c.nomineePhone !== '-' && c.nomineePhone !== '-----' ? (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {c.nomineePhone.split(/[/,]/).map((num: string, idx: number) => {
+                              const cleanNum = num.trim();
+                              if (!cleanNum) return null;
+                              return (
+                                <a
+                                  key={idx}
+                                  href={`tel:${cleanNum.replace(/[^0-9+]/g, '')}`}
+                                  className="inline-flex items-center gap-1 px-1 py-0.5 hover:bg-emerald-50 text-stone-600 hover:text-emerald-700 font-medium rounded transition cursor-pointer text-[10px] whitespace-nowrap"
+                                  title={`Click to call nominee (${cleanNum})`}
+                                >
+                                  <span className="font-bold text-stone-500">N:</span>
+                                  <span>{cleanNum}</span>
+                                </a>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className="text-[10px] text-stone-400">N: -</span>
+                        )}
+                      </div>
                     </td>
-                    <td className="px-4 py-3.5 text-stone-500 font-mono">
-                      {c.nomineePhone && c.nomineePhone !== '-' && c.nomineePhone !== '-----' ? (
-                        <div className="flex flex-wrap items-center gap-1">
-                          {c.nomineePhone.split(/[/,]/).map((num: string, idx: number) => {
-                            const cleanNum = num.trim();
-                            if (!cleanNum) return null;
-                            return (
-                              <a
-                                key={idx}
-                                href={`tel:${cleanNum.replace(/[^0-9+]/g, '')}`}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 hover:bg-emerald-50 text-stone-700 hover:text-emerald-700 font-medium rounded-lg border border-transparent hover:border-emerald-200 transition cursor-pointer"
-                                title={`Click to call nominee (${cleanNum})`}
-                              >
-                                <Phone className="w-2.5 h-2.5 text-stone-400" />
-                                <span>{cleanNum}</span>
-                              </a>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <span>-</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3.5 text-stone-800 font-medium">{c.area || '-'}</td>
-                    <td className="px-4 py-3.5 text-stone-800">
+                    <td className="px-2 py-2.5 text-stone-800 font-medium whitespace-normal break-words">{c.area || '-'}</td>
+                    <td className="px-2 py-2.5 text-stone-800 whitespace-normal break-words">
                       {c.activeGroupId ? (
                         <div>
-                          <span className="font-bold text-stone-900 block">{c.activeGroupId.name}</span>
+                          <span className="font-bold text-stone-900 block leading-snug">{c.activeGroupId.name}</span>
                           <span className="text-[10px] text-amber-800 font-bold uppercase">
                             {c.activeGroupId.collectionDay}
                           </span>
@@ -656,63 +655,82 @@ export const Customers: React.FC = () => {
                         <span className="text-stone-400 italic text-[11px]">Unassigned</span>
                       )}
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td className="px-2 py-2.5">
                       {c.loan ? (
-                        c.loan.status === 'ACTIVE' || c.loan.status === 'OVERDUE' ? (
+                        c.loan.status === 'ACTIVE' || c.loan.status === 'LIVE_OD' || c.loan.status === 'CLOSED_OD' || c.loan.status === 'BAD_DEBT' ? (
                           <div className="space-y-0.5">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                              <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
-                              <span>ACTIVE LOAN</span>
+                            <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                              c.loan.status === 'CLOSED_OD'
+                                ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                : c.loan.status === 'LIVE_OD'
+                                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                : c.loan.status === 'BAD_DEBT'
+                                ? 'bg-purple-100 text-purple-900 border-purple-300'
+                                : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                            }`}>
+                              {c.loan.status === 'ACTIVE' ? (
+                                <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
+                              ) : (
+                                <AlertCircle className={`w-2.5 h-2.5 ${
+                                  c.loan.status === 'CLOSED_OD' ? 'text-rose-600' :
+                                  c.loan.status === 'BAD_DEBT' ? 'text-purple-700' : 'text-amber-700'
+                                }`} />
+                              )}
+                              <span>
+                                {c.loan.status === 'ACTIVE' ? 'ACTIVE LOAN' :
+                                 c.loan.status === 'LIVE_OD' ? 'LIVE_OD' :
+                                 c.loan.status === 'CLOSED_OD' ? 'CLOSED_OD' : 'BAD_DEBT'}
+                              </span>
                             </span>
-                            <div className="font-mono text-[11px] text-stone-700">
+                            <div className="font-mono text-[10px] text-stone-700">
                               <span className="font-bold text-stone-900">₹{(c.loan.outstandingTotal ?? 0).toLocaleString()}</span>
                               <span className="text-stone-400"> / ₹{((c.loan.totalPayable || c.loan.totalReceivable) ?? c.loan.principal ?? 0).toLocaleString()}</span>
                             </div>
                           </div>
                         ) : (
                           <div className="space-y-0.5">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                              <ShieldCheck className="w-2.5 h-2.5 text-amber-700" />
-                              <span>SETTLED (CLOSED)</span>
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-stone-200 text-stone-800 border border-stone-300">
+                              <ShieldCheck className="w-2.5 h-2.5 text-stone-600" />
+                              <span>{c.loan.status === 'CLOSED' ? 'CLOSED' : c.loan.status === 'SETTLED' ? 'SETTLED' : c.loan.status}</span>
                             </span>
                             <p className="text-[10px] text-stone-500 font-medium">Eligible for Reloan</p>
                           </div>
                         )
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-600 border border-stone-300">
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-600 border border-stone-300">
                           <span>NO ACTIVE LOAN</span>
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-3.5 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
+                    <td className="pl-2 pr-3 py-2.5 text-right">
+                      <div className="flex items-center justify-end gap-1 flex-wrap">
                         <Link
                           to={`/customers/${c._id}`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#f6f0e4] hover:bg-[#ede3d0] text-amber-950 font-bold rounded-lg text-xs border border-[#ded3be] transition cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-1 bg-[#f6f0e4] hover:bg-[#ede3d0] text-amber-950 font-bold rounded-lg text-[11px] border border-[#ded3be] transition cursor-pointer"
                           title="View Profile & Loan History"
                         >
                           <span>Profile</span>
-                          <ArrowUpRight className="w-3.5 h-3.5 text-amber-700" />
+                          <ArrowUpRight className="w-3 h-3 text-amber-700" />
                         </Link>
 
-                        {isManagerOrAdmin && (
+                        {getPageCapabilities(user, 'customers', extractBranchId(c.branchId) || selectedBranchId).canEdit && (
                           <button
                             onClick={() => handleOpenEdit(c)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-[11px] border border-amber-300 transition cursor-pointer"
                             title="Edit Customer Details (All Fields)"
                           >
-                            <Edit3 className="w-3.5 h-3.5 text-amber-700" />
+                            <Edit3 className="w-3 h-3 text-amber-700" />
                             <span>Edit</span>
                           </button>
                         )}
 
-                        {isAdmin && (
+                        {getPageCapabilities(user, 'customers', extractBranchId(c.branchId) || selectedBranchId).canDelete && (
                           <button
                             onClick={() => handleDeleteCustomer(c)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-xs border border-rose-300 transition cursor-pointer"
-                            title="Delete Customer (Admin Only)"
+                            className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[11px] border border-rose-300 transition cursor-pointer"
+                            title="Delete Customer"
                           >
-                            <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                            <Trash2 className="w-3 h-3 text-rose-600" />
                             <span>Delete</span>
                           </button>
                         )}
@@ -722,7 +740,7 @@ export const Customers: React.FC = () => {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={8} className="text-center py-12 text-stone-400 font-medium">
+                  <td colSpan={7} className="text-center py-12 text-stone-400 font-medium">
                     No customers found matching filter.
                   </td>
                 </tr>

@@ -19,6 +19,7 @@ import {
   UserCheck
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useBranch } from '../context/BranchContext';
 import { useSidebar } from '../context/SidebarContext';
 import { hasPageAccess } from '../utils/permissions';
 
@@ -68,6 +69,7 @@ const MANAGER_ADMIN_PRIORITY = [
 
 export const MobileBottomNav: React.FC = () => {
   const { user } = useAuth();
+  const { selectedBranchId } = useBranch();
   const { toggleMobile } = useSidebar();
   const location = useLocation();
 
@@ -75,12 +77,12 @@ export const MobileBottomNav: React.FC = () => {
   const priorityOrder = isStaff ? STAFF_PRIORITY : MANAGER_ADMIN_PRIORITY;
 
   const visibleItems = useMemo(() => {
-    // 1. Filter all items the user is permitted to view
-    const allowedKeys = priorityOrder.filter((key) => hasPageAccess(user, key));
+    // 1. Filter all items the user is permitted to view for the selected branch
+    const allowedKeys = priorityOrder.filter((key) => hasPageAccess(user, key, selectedBranchId));
 
     // Also include any other allowed item in ALL_NAV_ITEMS not explicitly in priorityOrder
     Object.keys(ALL_NAV_ITEMS).forEach((k) => {
-      if (!allowedKeys.includes(k) && hasPageAccess(user, k)) {
+      if (!allowedKeys.includes(k) && hasPageAccess(user, k, selectedBranchId)) {
         allowedKeys.push(k);
       }
     });
@@ -91,7 +93,7 @@ export const MobileBottomNav: React.FC = () => {
     const finalKeys = allowedKeys.length <= 4 ? allowedKeys : allowedKeys.slice(0, 4);
 
     return finalKeys.map((k) => ALL_NAV_ITEMS[k]).filter(Boolean);
-  }, [user, priorityOrder]);
+  }, [user, priorityOrder, selectedBranchId]);
 
   const baseTabClass =
     'flex flex-col items-center justify-center flex-1 py-1 px-1 rounded-xl text-[10px] font-bold transition select-none cursor-pointer';

@@ -20,7 +20,14 @@ import {
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
-import { ALL_PAGE_PERMISSIONS, getDefaultPagesForRole } from '../utils/permissions';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { BranchPermissionsMap, PermissionLevel } from '../types';
+import {
+  ALL_PAGE_PERMISSIONS,
+  buildEditableBranchPermissions,
+  getDefaultBranchMapForRole,
+  getPageCapabilities
+} from '../utils/permissions';
 
 const extractId = (val: any): string => {
   if (!val) return '';
@@ -34,8 +41,9 @@ const extractId = (val: any): string => {
 };
 
 export const Staff: React.FC = () => {
-  const { branches, isReadOnlyBranch } = useBranch();
-  const { user, isAdmin, isBranchAdmin, isManager, updateUserLocally, refreshUser } = useAuth();
+  const { branches } = useBranch();
+  const { user, isAdmin, updateUserLocally, refreshUser } = useAuth();
+  const { canCreate, canEdit, canDelete, isReadOnly } = usePagePermission('staff');
   const currentUserId = extractId(user?._id || (user as any)?.id);
   const myBranchId = extractId(user?.branchId) || extractId((user as any)?.branch);
   const queryClient = useQueryClient();
@@ -77,9 +85,10 @@ export const Staff: React.FC = () => {
     active: true
   });
 
-  // Dynamic Page Permissions Modal State
+  // Dynamic Per-Branch 4-Level Permissions Modal State
   const [permissionsUser, setPermissionsUser] = useState<any | null>(null);
-  const [selectedPages, setSelectedPages] = useState<string[]>([]);
+  const [branchPermsMap, setBranchPermsMap] = useState<BranchPermissionsMap>({});
+  const [activePermBranchId, setActivePermBranchId] = useState<string>('');
   const [applyToAllRole, setApplyToAllRole] = useState<boolean>(false);
 
   const { data, isLoading } = useQuery({
@@ -181,54 +190,93 @@ export const Staff: React.FC = () => {
   };
 
   const handleOpenPermissions = (u: any) => {
+    const matrix = buildEditableBranchPermissions(u, branches);
+    const targetOwnBranch = extractId(u.branchId) || extractId(u.branch);
+    const firstTab = (targetOwnBranch && matrix[targetOwnBranch]) ? targetOwnBranch : (branches[0]?._id || Object.keys(matrix)[0] || '');
     setPermissionsUser(u);
+    setBranchPermsMap(matrix);
+    setActivePermBranchId(firstTab);
     setApplyToAllRole(false);
-    const pages = Array.isArray(u.allowedPages) && u.allowedPages.length > 0
-      ? (u.allowedPages.includes('__NONE__') ? [] : [...u.allowedPages])
-      : getDefaultPagesForRole(u.role);
-    setSelectedPages(pages);
   };
 
-  const togglePagePermission = (pageKey: string) => {
-    setSelectedPages(prev =>
-      prev.includes(pageKey)
-        ? prev.filter(k => k !== pageKey)
-        : [...prev, pageKey]
-    );
+  const setPagePermissionLevel = (branchId: string, pageKey: string, level: PermissionLevel) => {
+    setBranchPermsMap((prev) => ({
+      ...prev,
+      [branchId]: {
+        ...(prev[branchId] || {}),
+        [pageKey]: level
+      }
+    }));
+  };
+
+  const setAllForBranchTab = (branchId: string, level: PermissionLevel) => {
+    if (!permissionsUser || !branchId) return;
+    setBranchPermsMap((prev) => {
+      const nextMap: Record<string, PermissionLevel> = {};
+      for (const p of ALL_PAGE_PERMISSIONS) {
+        if (!isAdmin && p.key === 'branches') {
+          nextMap[p.key] = 'NONE';
+        } else if (permissionsUser.role === 'MAIN_ADMIN' && (p.key === 'staff' || p.key === 'branches')) {
+          nextMap[p.key] = 'DELETE';
+        } else {
+          nextMap[p.key] = level;
+        }
+      }
+      return { ...prev, [branchId]: nextMap };
+    });
+  };
+
+  const copyFromOwnBranchTab = (targetBranchId: string) => {
+    if (!permissionsUser || !targetBranchId) return;
+    const targetOwn = extractId(permissionsUser.branchId) || extractId(permissionsUser.branch);
+    const sourceMap = (targetOwn && branchPermsMap[targetOwn]) || null;
+    if (!sourceMap) return;
+    const isTargetOwn = targetBranchId === targetOwn;
+    const mapped: Record<string, PermissionLevel> = {};
+    for (const p of ALL_PAGE_PERMISSIONS) {
+      let lvl = sourceMap[p.key] || 'NONE';
+      if (!isTargetOwn && permissionsUser.role !== 'MAIN_ADMIN' && (lvl === 'EDIT' || lvl === 'DELETE')) {
+        lvl = 'VIEW';
+      }
+      mapped[p.key] = lvl;
+    }
+    setBranchPermsMap((prev) => ({
+      ...prev,
+      [targetBranchId]: mapped
+    }));
   };
 
   const savePermissionsMutation = useMutation({
     mutationFn: async () => {
       if (!permissionsUser) return;
-      const payloadPages = selectedPages.length === 0 ? ['__NONE__'] : selectedPages;
       if (applyToAllRole) {
+        const targetUserBranch = extractId(permissionsUser.branchId) || extractId(permissionsUser.branch);
         return api.updateRolePermissions({
           role: permissionsUser.role,
-          allowedPages: payloadPages,
-          ...(isAdmin ? {} : { branchId: permissionsUser.branchId?._id || permissionsUser.branchId })
-        });
-      } else {
-        return api.updateUser(permissionsUser._id, {
-          allowedPages: payloadPages
+          branchPermissions: branchPermsMap,
+          ...(targetUserBranch ? { branchId: targetUserBranch } : {})
         });
       }
+      return api.updateUser(permissionsUser._id, {
+        branchPermissions: branchPermsMap
+      });
     },
     onSuccess: (res: any) => {
       if (permissionsUser) {
-        const currentUserId = user?._id || (user as any)?.id;
+        const curUserId = user?._id || (user as any)?.id;
         const targetUserId = permissionsUser._id || permissionsUser.id;
-        const isCurrent = currentUserId && targetUserId && String(currentUserId) === String(targetUserId);
+        const isCurrent = curUserId && targetUserId && String(curUserId) === String(targetUserId);
         const isSameRole = applyToAllRole && user?.role === permissionsUser.role;
 
         if (isCurrent || isSameRole) {
-          updateUserLocally({ allowedPages: selectedPages });
+          updateUserLocally({ branchPermissions: branchPermsMap });
         }
         refreshUser();
       }
       queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
       queryClient.invalidateQueries({ queryKey: ['users'] });
       setPermissionsUser(null);
-      alert(res?.message || 'Permissions updated successfully!');
+      alert(res?.message || 'Per-branch permissions updated successfully!');
     },
     onError: (err: any) => {
       alert(err.message || 'Failed to update permissions');
@@ -291,7 +339,7 @@ export const Staff: React.FC = () => {
             Create, manage, and configure role-based permissions and passwords for all administrators, managers, and field staff
           </p>
         </div>
-        {(isAdmin || isBranchAdmin || isManager) && !isReadOnlyBranch && (
+        {canCreate && (
           <button
             onClick={() => setIsCreateOpen(true)}
             className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 transition cursor-pointer"
@@ -459,21 +507,21 @@ export const Staff: React.FC = () => {
                   const targetUserId = extractId(u._id || u.id);
                   const isSelf = Boolean(currentUserId && targetUserId && currentUserId === targetUserId);
                   const targetBranchId = extractId(u.branchId) || extractId(u.branch);
-                  const isOwnBranchStaff = Boolean(myBranchId && targetBranchId && myBranchId === targetBranchId);
+                  const rowCaps = getPageCapabilities(user, 'staff', targetBranchId || myBranchId);
 
-                  const canConfigurePermissions = !isReadOnlyBranch && (
+                  const canConfigurePermissions = !isReadOnly && canEdit && rowCaps.canEdit && (
                     isAdmin
-                    || ((isBranchAdmin || isManager) && !isSelf && isOwnBranchStaff && u.role !== 'MAIN_ADMIN' && u.role !== 'BRANCH_ADMIN')
+                    || (!isSelf && u.role !== 'MAIN_ADMIN' && u.role !== 'BRANCH_ADMIN')
                   );
 
-                  const canEditUser = !isReadOnlyBranch && (
+                  const canEditUser = !isReadOnly && canEdit && rowCaps.canEdit && (
                     isAdmin
-                    || ((isBranchAdmin || isManager) && (isSelf || (isOwnBranchStaff && u.role !== 'MAIN_ADMIN' && u.role !== 'BRANCH_ADMIN')))
+                    || (isSelf || (u.role !== 'MAIN_ADMIN' && u.role !== 'BRANCH_ADMIN'))
                   );
 
-                  const canDeleteUser = !isReadOnlyBranch && !isSelf && u.role !== 'MAIN_ADMIN' && (
+                  const canDeleteUser = !isReadOnly && canDelete && rowCaps.canDelete && !isSelf && u.role !== 'MAIN_ADMIN' && (
                     isAdmin
-                    || ((isBranchAdmin || isManager) && isOwnBranchStaff && u.role !== 'BRANCH_ADMIN')
+                    || u.role !== 'BRANCH_ADMIN'
                   );
 
                   const hasAnyAction = canConfigurePermissions || canEditUser || canDeleteUser;
@@ -797,159 +845,309 @@ export const Staff: React.FC = () => {
         </div>
       )}
 
-      {/* DYNAMIC PAGE PERMISSIONS MODAL */}
-      {permissionsUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/60 dark:bg-black/75 p-4 backdrop-blur-xs overflow-y-auto">
-          <div className="bg-[#fffdfa] dark:bg-[#1f1610] rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl border border-[#ded3be] dark:border-[#442a1b] text-xs max-h-[92vh] flex flex-col">
-            {/* Header */}
-            <div className="flex items-start justify-between border-b border-[#ded3be] dark:border-[#442a1b] pb-3 shrink-0">
-              <div>
-                <h3 className="text-base font-black text-stone-900 dark:text-white flex items-center gap-2">
-                  <ShieldCheck className="w-5 h-5 text-amber-700 dark:text-amber-500" />
-                  <span>Configure Page Permissions: {permissionsUser.name}</span>
-                </h3>
-                <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1">
-                  Control which pages and modules this user can view in their sidebar navigation and access via URL routes.
-                </p>
-                <div className="flex items-center gap-2 mt-2">
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700/60">
-                    Role: {permissionsUser.role}
-                  </span>
-                  <span className="text-[11px] text-stone-600 dark:text-stone-400 font-medium">
-                    Username: <strong className="font-mono text-stone-900 dark:text-amber-200">{permissionsUser.username}</strong>
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPermissionsUser(null)}
-                className="text-stone-400 hover:text-stone-700 dark:text-stone-400 dark:hover:text-stone-200 text-xl font-bold p-1 cursor-pointer"
-              >
-                &times;
-              </button>
-            </div>
+      {/* DYNAMIC PER-BRANCH 4-LEVEL PERMISSIONS MODAL */}
+      {permissionsUser && (() => {
+        const targetOwnBranchId = extractId(permissionsUser.branchId) || extractId(permissionsUser.branch);
+        const currentTabMap = branchPermsMap[activePermBranchId] || {};
+        const isCurrentTabOwnBranch = Boolean(targetOwnBranchId && activePermBranchId === targetOwnBranchId);
+        const countLevel = (lvl: PermissionLevel) =>
+          ALL_PAGE_PERMISSIONS.filter((p) => (currentTabMap[p.key] || 'NONE') === lvl).length;
 
-            {/* Quick Actions Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#f6efe4] dark:bg-[#2c1c12] border border-amber-800/20 dark:border-amber-800/50 shrink-0">
-              <span className="text-[11px] font-bold text-amber-950 dark:text-amber-200">
-                {selectedPages.length} of {ALL_PAGE_PERMISSIONS.length} Pages Allowed
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedPages(ALL_PAGE_PERMISSIONS.map(p => p.key))}
-                  className="px-2.5 py-1 bg-white dark:bg-[#1e140d] hover:bg-stone-50 dark:hover:bg-[#2a1b12] text-stone-800 dark:text-stone-200 font-bold rounded-lg border border-[#ded3be] dark:border-[#523321] shadow-2xs cursor-pointer text-[11px]"
-                >
-                  Select All
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedPages([])}
-                  className="px-2.5 py-1 bg-white dark:bg-[#1e140d] hover:bg-stone-50 dark:hover:bg-[#2a1b12] text-stone-800 dark:text-stone-200 font-bold rounded-lg border border-[#ded3be] dark:border-[#523321] shadow-2xs cursor-pointer text-[11px]"
-                >
-                  Deselect All
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedPages(getDefaultPagesForRole(permissionsUser.role))}
-                  className="px-2.5 py-1 bg-amber-100 dark:bg-amber-900/40 hover:bg-amber-200 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-200 font-bold rounded-lg border border-amber-300 dark:border-amber-700/60 shadow-2xs cursor-pointer text-[11px]"
-                >
-                  Reset to Role Defaults
-                </button>
-              </div>
-            </div>
+        const LEVEL_OPTIONS: { value: PermissionLevel; label: string; hint: string; activeCls: string }[] = [
+          {
+            value: 'NONE',
+            label: 'None',
+            hint: 'Hidden & Blocked',
+            activeCls: 'bg-stone-700 text-white border-stone-800 dark:bg-stone-600'
+          },
+          {
+            value: 'VIEW',
+            label: 'View',
+            hint: 'Read Only',
+            activeCls: 'bg-amber-500 text-stone-950 border-amber-600'
+          },
+          {
+            value: 'EDIT',
+            label: 'Edit',
+            hint: 'Edit Only (No Create/Del)',
+            activeCls: 'bg-sky-600 text-white border-sky-700'
+          },
+          {
+            value: 'DELETE',
+            label: 'Full / Del',
+            hint: 'Create, Edit & Delete',
+            activeCls: 'bg-emerald-600 text-white border-emerald-700'
+          }
+        ];
 
-            {/* Scrollable Checkbox List Grouped by Category */}
-            <div className="flex-1 overflow-y-auto space-y-4 pr-1">
-              {(['OPERATIONS', 'FINANCE', 'ADMINISTRATION'] as const).map(cat => {
-                const catPages = ALL_PAGE_PERMISSIONS.filter(p => p.category === cat);
-                if (catPages.length === 0) return null;
-
-                const catLabels: Record<string, string> = {
-                  OPERATIONS: 'Operations & Field Collections',
-                  FINANCE: 'Finance & Cashbook Ledger',
-                  ADMINISTRATION: 'System Administration & Master DB'
-                };
-
-                return (
-                  <div key={cat} className="space-y-2">
-                    <h4 className="text-[10px] font-black uppercase tracking-wider text-amber-900 dark:text-amber-300 bg-amber-50 dark:bg-[#2d1b10] px-2 py-1 rounded-md border border-amber-200 dark:border-amber-800/60 inline-block">
-                      {catLabels[cat]}
-                    </h4>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {catPages.map(p => {
-                        const isChecked = selectedPages.includes(p.key);
-                        return (
-                          <label
-                            key={p.key}
-                            className={`flex items-start gap-2.5 p-2.5 rounded-xl border transition cursor-pointer ${
-                              isChecked
-                                ? 'bg-amber-50/70 dark:bg-[#2f1a0e] border-amber-400 dark:border-amber-500/80 text-stone-900 dark:text-white shadow-2xs'
-                                : 'bg-white dark:bg-[#19110a] border-[#ded3be] dark:border-[#3d2618] text-stone-600 dark:text-stone-400 hover:bg-[#faf5eb] dark:hover:bg-[#24170d]'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() => togglePagePermission(p.key)}
-                              className="mt-0.5 rounded text-amber-600 focus:ring-amber-500 accent-amber-600 w-4 h-4 cursor-pointer"
-                            />
-                            <div className="flex-1 min-w-0">
-                              <span className="font-bold block text-stone-900 dark:text-stone-100 text-xs">
-                                {p.label}
-                              </span>
-                              <span className="text-[10px] text-stone-500 dark:text-stone-400 block leading-tight mt-0.5">
-                                {p.description}
-                              </span>
-                            </div>
-                          </label>
-                        );
-                      })}
-                    </div>
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/65 dark:bg-black/80 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
+            <div className="bg-[#fffdfa] dark:bg-[#1f1610] rounded-2xl max-w-4xl w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-[#ded3be] dark:border-[#442a1b] text-xs max-h-[94vh] flex flex-col">
+              {/* Header */}
+              <div className="flex items-start justify-between border-b border-[#ded3be] dark:border-[#442a1b] pb-3 shrink-0">
+                <div>
+                  <h3 className="text-base font-black text-stone-900 dark:text-white flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-amber-700 dark:text-amber-500" />
+                    <span>Branch & Action Permissions: {permissionsUser.name}</span>
+                  </h3>
+                  <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1">
+                    Configure per-branch page access separately for each branch: <strong>View</strong> = Read-Only, <strong>Edit</strong> = Edit existing records only, <strong>Full / Del</strong> = Create, Edit & Delete (like Admin).
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 mt-2">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700/60">
+                      Role: {permissionsUser.role}
+                    </span>
+                    <span className="text-[11px] text-stone-600 dark:text-stone-400 font-medium">
+                      Username: <strong className="font-mono text-stone-900 dark:text-amber-200">{permissionsUser.username}</strong>
+                    </span>
+                    {permissionsUser.branchId?.name && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                        Home Branch: {permissionsUser.branchId.name} ({permissionsUser.branchId.code})
+                      </span>
+                    )}
                   </div>
-                );
-              })}
-            </div>
-
-            {/* Bulk Role Option & Footer Submit */}
-            <div className="pt-3 border-t border-[#ded3be] dark:border-[#442a1b] shrink-0 space-y-3">
-              <label className="flex items-center gap-2 p-2.5 rounded-xl bg-orange-50/70 dark:bg-[#2c180e] border border-orange-300 dark:border-amber-700/60 text-orange-950 dark:text-amber-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={applyToAllRole}
-                  onChange={(e) => setApplyToAllRole(e.target.checked)}
-                  className="rounded text-amber-600 focus:ring-amber-500 accent-amber-600 w-4 h-4 cursor-pointer"
-                />
-                <span className="font-bold text-[11px]">
-                  Apply this exact permission configuration to ALL users with role "{permissionsUser.role}"
-                </span>
-              </label>
-
-              <div className="flex items-center justify-end gap-2">
+                </div>
                 <button
                   type="button"
                   onClick={() => setPermissionsUser(null)}
-                  className="px-4 py-2 border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-bold text-stone-700 dark:text-stone-300 hover:bg-[#f6f0e4] dark:hover:bg-[#2c1c12] cursor-pointer"
+                  className="text-stone-400 hover:text-stone-700 dark:text-stone-400 dark:hover:text-stone-200 text-xl font-bold p-1 cursor-pointer"
                 >
-                  Cancel
+                  &times;
                 </button>
-                <button
-                  type="button"
-                  disabled={savePermissionsMutation.isPending}
-                  onClick={() => savePermissionsMutation.mutate()}
-                  className="px-5 py-2 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
-                >
-                  {savePermissionsMutation.isPending
-                    ? 'Saving Permissions...'
-                    : applyToAllRole
-                    ? `Save & Apply to All ${permissionsUser.role} Users`
-                    : 'Save Permissions for this User'}
-                </button>
+              </div>
+
+              {/* Per-Branch Tabs */}
+              <div className="flex flex-wrap items-center gap-2 border-b border-[#ded3be] dark:border-[#442a1b] pb-3 shrink-0">
+                {branches.map((b) => {
+                  const bid = String(b._id);
+                  const isOwn = Boolean(targetOwnBranchId && bid === targetOwnBranchId);
+                  const isActive = activePermBranchId === bid;
+                  const tabMap = branchPermsMap[bid] || {};
+                  const activeCount = ALL_PAGE_PERMISSIONS.filter((p) => (tabMap[p.key] || 'NONE') !== 'NONE').length;
+
+                  return (
+                    <button
+                      key={bid}
+                      type="button"
+                      onClick={() => setActivePermBranchId(bid)}
+                      className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                        isActive
+                          ? 'bg-[#251b14] text-amber-300 border-amber-700 shadow-sm'
+                          : 'bg-[#f6efe4] dark:bg-[#2c1c12] text-stone-700 dark:text-stone-300 border-[#ded3be] dark:border-[#442a1b] hover:bg-[#efe4d2]'
+                      }`}
+                    >
+                      <Building2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{b.name} ({b.code})</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
+                          isOwn
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : 'bg-amber-500/20 text-amber-600 dark:text-amber-300 border border-amber-500/40'
+                        }`}
+                      >
+                        {isOwn ? 'Own Branch' : 'Other Branch'}
+                      </span>
+                      <span className="text-[10px] opacity-75">({activeCount})</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Quick Actions Bar for Selected Branch */}
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#f6efe4] dark:bg-[#2c1c12] border border-amber-800/20 dark:border-amber-800/50 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                  {(isCurrentTabOwnBranch || permissionsUser.role === 'MAIN_ADMIN') && (
+                    <>
+                      <span className="text-emerald-800 dark:text-emerald-300">{countLevel('DELETE')} Full/Del</span>
+                      <span className="text-stone-400">•</span>
+                      <span className="text-sky-800 dark:text-sky-300">{countLevel('EDIT')} Edit</span>
+                      <span className="text-stone-400">•</span>
+                    </>
+                  )}
+                  <span className="text-amber-800 dark:text-amber-300">{countLevel('VIEW')} View</span>
+                  <span className="text-stone-400">•</span>
+                  <span className="text-stone-500 dark:text-stone-400">{countLevel('NONE')} None</span>
+                  {!isCurrentTabOwnBranch && permissionsUser.role !== 'MAIN_ADMIN' && (
+                    <span className="ml-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black">
+                      Other Branch: View-Only Permitted
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAllForBranchTab(activePermBranchId, 'VIEW')}
+                    className="px-2 py-1 bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold rounded-lg border border-amber-300 cursor-pointer text-[11px]"
+                  >
+                    All View
+                  </button>
+                  {(isCurrentTabOwnBranch || permissionsUser.role === 'MAIN_ADMIN') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setAllForBranchTab(activePermBranchId, 'EDIT')}
+                        className="px-2 py-1 bg-sky-100 hover:bg-sky-200 text-sky-950 font-bold rounded-lg border border-sky-300 cursor-pointer text-[11px]"
+                      >
+                        All Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAllForBranchTab(activePermBranchId, 'DELETE')}
+                        className="px-2 py-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-950 font-bold rounded-lg border border-emerald-300 cursor-pointer text-[11px]"
+                      >
+                        All Full/Del
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setAllForBranchTab(activePermBranchId, 'NONE')}
+                    className="px-2 py-1 bg-white dark:bg-[#1e140d] hover:bg-stone-100 text-stone-700 dark:text-stone-300 font-bold rounded-lg border border-[#ded3be] dark:border-[#523321] cursor-pointer text-[11px]"
+                  >
+                    Clear All
+                  </button>
+                  {!isCurrentTabOwnBranch && targetOwnBranchId && (
+                    <button
+                      type="button"
+                      onClick={() => copyFromOwnBranchTab(activePermBranchId)}
+                      className="px-2 py-1 bg-purple-100 hover:bg-purple-200 text-purple-900 font-bold rounded-lg border border-purple-300 cursor-pointer text-[11px]"
+                    >
+                      Mirror Allowed as View
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBranchPermsMap((prev) => ({
+                        ...prev,
+                        [activePermBranchId]: getDefaultBranchMapForRole(permissionsUser.role, isCurrentTabOwnBranch)
+                      }))
+                    }
+                    className="px-2 py-1 bg-white dark:bg-[#1e140d] hover:bg-stone-100 text-amber-900 dark:text-amber-200 font-bold rounded-lg border border-amber-300 dark:border-amber-700/60 cursor-pointer text-[11px]"
+                  >
+                    Role Defaults
+                  </button>
+                </div>
+              </div>
+
+              {/* Scrollable Page Rows Grouped by Category */}
+              <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+                {(['OPERATIONS', 'FINANCE', 'ADMINISTRATION'] as const).map((cat) => {
+                  const catPages = ALL_PAGE_PERMISSIONS.filter((p) => p.category === cat);
+                  if (catPages.length === 0) return null;
+
+                  const catLabels: Record<string, string> = {
+                    OPERATIONS: 'Operations & Field Collections',
+                    FINANCE: 'Finance & Cashbook Ledger',
+                    ADMINISTRATION: 'System Administration & Master DB'
+                  };
+
+                  return (
+                    <div key={cat} className="space-y-2">
+                      <h4 className="text-[10px] font-black uppercase tracking-wider text-amber-900 dark:text-amber-300 bg-amber-50 dark:bg-[#2d1b10] px-2 py-1 rounded-md border border-amber-200 dark:border-amber-800/60 inline-block">
+                        {catLabels[cat]}
+                      </h4>
+                      <div className="space-y-1.5">
+                        {catPages.map((p) => {
+                          const currentLvl: PermissionLevel = currentTabMap[p.key] || 'NONE';
+                          const isLockedForRole =
+                            (!isAdmin && p.key === 'branches') ||
+                            (permissionsUser.role === 'MAIN_ADMIN' && (p.key === 'staff' || p.key === 'branches'));
+
+                          return (
+                            <div
+                              key={p.key}
+                              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl border transition ${
+                                currentLvl !== 'NONE'
+                                  ? 'bg-[#fcf9f2] dark:bg-[#2a1a10] border-amber-300/80 dark:border-amber-700/50'
+                                  : 'bg-white dark:bg-[#19110a] border-[#ded3be] dark:border-[#3d2618]'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <span className="font-bold block text-stone-900 dark:text-stone-100 text-xs">
+                                  {p.label}
+                                </span>
+                                <span className="text-[10px] text-stone-500 dark:text-stone-400 block leading-tight mt-0.5">
+                                  {p.description}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0 bg-stone-100 dark:bg-[#140d08] p-1 rounded-xl border border-[#ded3be] dark:border-[#3d2618]">
+                                {LEVEL_OPTIONS.map((opt) => {
+                                  const isOtherBranchRestricted =
+                                    !isCurrentTabOwnBranch &&
+                                    permissionsUser.role !== 'MAIN_ADMIN' &&
+                                    (opt.value === 'EDIT' || opt.value === 'DELETE');
+                                  if (isOtherBranchRestricted) return null;
+
+                                  const isSelected = currentLvl === opt.value;
+                                  return (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      disabled={isLockedForRole}
+                                      title={isLockedForRole ? 'Locked for this role' : opt.hint}
+                                      onClick={() => setPagePermissionLevel(activePermBranchId, p.key, opt.value)}
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                        isSelected
+                                          ? `${opt.activeCls} shadow-xs`
+                                          : 'bg-transparent border-transparent text-stone-600 dark:text-stone-400 hover:bg-white/70 dark:hover:bg-[#2a1b12]'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Bulk Role Option & Footer Submit */}
+              <div className="pt-3 border-t border-[#ded3be] dark:border-[#442a1b] shrink-0 space-y-3">
+                <label className="flex items-center gap-2 p-2.5 rounded-xl bg-orange-50/70 dark:bg-[#2c180e] border border-orange-300 dark:border-amber-700/60 text-orange-950 dark:text-amber-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={applyToAllRole}
+                    onChange={(e) => setApplyToAllRole(e.target.checked)}
+                    className="rounded text-amber-600 focus:ring-amber-500 accent-amber-600 w-4 h-4 cursor-pointer"
+                  />
+                  <span className="font-bold text-[11px]">
+                    Apply this branch permission matrix to ALL users with role "{permissionsUser.role}" in {permissionsUser.branchId?.name || 'their home scope'}
+                  </span>
+                </label>
+
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPermissionsUser(null)}
+                    className="px-4 py-2 border border-[#ded3be] dark:border-[#442a1b] rounded-xl font-bold text-stone-700 dark:text-stone-300 hover:bg-[#f6f0e4] dark:hover:bg-[#2c1c12] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savePermissionsMutation.isPending}
+                    onClick={() => savePermissionsMutation.mutate()}
+                    className="px-5 py-2 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 hover:from-amber-500 hover:to-yellow-500 text-stone-950 font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
+                  >
+                    {savePermissionsMutation.isPending
+                      ? 'Saving Permissions...'
+                      : applyToAllRole
+                      ? `Save & Apply to All ${permissionsUser.role} Users`
+                      : 'Save Per-Branch Permissions'}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

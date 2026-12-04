@@ -99,3 +99,28 @@ export function getIstWeekday(refDate: Date = new Date()): string {
 export function escapeRegex(input: string): string {
   return String(input).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+/**
+ * Checks whether a Monthly-frequency group or loan is scheduled to collect on a given calendar targetDate.
+ */
+export function doesMonthlyScheduleMatchDate(grp: any, grpLoans: any[], targetDate: Date): boolean {
+  const ref = (grp && grp.collectionDay === 'MONTHLY' && grp.monthlyScheduleType)
+    ? grp
+    : (grpLoans.find((l: any) => (l.repaymentFrequency === 'MONTHLY' || l.collectionDay === 'MONTHLY') && l.monthlyScheduleType) || grp);
+  if (!ref) return false;
+  const schedType = ref.monthlyScheduleType;
+  if (schedType === 'DATE_OF_MONTH') {
+    const dom = Number(ref.monthlyDayOfMonth || 5);
+    const daysInMonth = new Date(Date.UTC(targetDate.getUTCFullYear(), targetDate.getUTCMonth() + 1, 0)).getUTCDate();
+    return targetDate.getUTCDate() === Math.min(dom, daysInMonth);
+  }
+  if (schedType === 'DAY_OF_WEEK_PATTERN') {
+    const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+    const targetWeekday = dayNames[targetDate.getUTCDay()];
+    const targetOrdinal = Math.ceil(targetDate.getUTCDate() / 7);
+    const reqWeekday = String(ref.monthlyWeekday || '').toUpperCase();
+    const reqOrdinal = Number(ref.monthlyWeekOrdinal || 2);
+    return targetWeekday === reqWeekday && targetOrdinal === reqOrdinal;
+  }
+  return false;
+}

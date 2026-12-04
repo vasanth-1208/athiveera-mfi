@@ -80,6 +80,12 @@ export function mergeLedgerReceipts(loan: any, installments: any[], rawPayments:
     loan?.groupId?.staffName ||
     'Branch Staff';
 
+  const isMonthly =
+    String(loan?.repaymentFrequency || '').toUpperCase() === 'MONTHLY' ||
+    String(loan?.collectionDay || loan?.groupId?.collectionDay || '').toUpperCase() === 'MONTHLY';
+  const unitLabel = isMonthly ? 'Month' : 'Week';
+  const shortPrefix = isMonthly ? 'M' : 'W';
+
   const syntheticReceipts: any[] = [];
   for (const inst of installments || []) {
     const paidAmt = Number(inst.paidAmount) || 0;
@@ -94,6 +100,8 @@ export function mergeLedgerReceipts(loan: any, installments: any[], rawPayments:
     const isDiscount = inst.status === 'DISCOUNT';
     const isWaived = inst.status === 'WAIVED';
     const method = isDiscount ? 'DISCOUNT' : 'CASH';
+    const customRemark = typeof inst.remarks === 'string' ? inst.remarks.trim() : '';
+    const hasCustomRemark = customRemark.length > 0 && customRemark !== 'Collected as per schedule';
 
     syntheticReceipts.push({
       _id: `ledger-${String(loan?._id || 'loan')}-w${instNo}`,
@@ -104,17 +112,18 @@ export function mergeLedgerReceipts(loan: any, installments: any[], rawPayments:
       createdAt: payDate,
       amount: remaining,
       paymentMethod: method,
-      receiptNumber: `LEDGER-W${instNo}`,
+      receiptNumber: `LEDGER-${shortPrefix}${instNo}`,
       collectorName: fallbackCollector,
       collectorId: null,
-      remarks:
-        inst.status === 'PARTIAL'
-          ? `Master Ledger Partial Collection (Week ${instNo})`
+      remarks: hasCustomRemark
+        ? customRemark
+        : inst.status === 'PARTIAL'
+          ? `Master Ledger Partial Collection (${unitLabel} ${instNo})`
           : isDiscount
-            ? `Discount Applied (Week ${instNo})`
+            ? `Discount Applied (${unitLabel} ${instNo})`
             : isWaived
-              ? `Waived (Week ${instNo})`
-              : `Master Ledger Collection (Week ${instNo})`,
+              ? `Waived (${unitLabel} ${instNo})`
+              : `Master Ledger Collection (${unitLabel} ${instNo})`,
       isReversed: false,
       isSyntheticLedger: true,
     });

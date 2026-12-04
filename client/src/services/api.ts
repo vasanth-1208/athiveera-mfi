@@ -87,6 +87,12 @@ export async function apiRequest<T = any>(
 
   if (selectedBranchId) {
     headers['X-Branch-Id'] = selectedBranchId;
+  } else if (token) {
+    const storedUser = authStorage.getUser();
+    const isExplicitConsolidated = localStorage.getItem('athiveera_branch_explicit') === 'true';
+    if (storedUser?.role === 'MAIN_ADMIN' || isExplicitConsolidated) {
+      headers['X-Branch-Id'] = 'ALL';
+    }
   }
 
   const method = (options.method || 'GET').toUpperCase();
@@ -246,7 +252,8 @@ export const api = {
   approveLoan: (id: string, remarks?: string) => apiRequest(`/loans/${id}/approve`, { method: 'POST', body: JSON.stringify({ remarks }) }),
   rejectLoan: (id: string, remarks?: string) => apiRequest(`/loans/${id}/reject`, { method: 'POST', body: JSON.stringify({ remarks }) }),
   disburseLoan: (id: string, disbursementDate?: string) => apiRequest(`/loans/${id}/disburse`, { method: 'POST', body: JSON.stringify({ disbursementDate }) }),
-  getSettlementQuote: (id: string) => apiRequest(`/loans/${id}/settlement-quote`),
+  getSettlementQuote: (id: string, settlementDate?: string) =>
+    apiRequest(`/loans/${id}/settlement-quote${cleanQuery({ settlementDate })}`),
   settleLoan: (id: string, data: any) => apiRequest(`/loans/${id}/settle`, { method: 'POST', body: JSON.stringify(data) }),
 
   // Field Enquiries (Collection Staff & Manager)
@@ -272,6 +279,13 @@ export const api = {
   syncOfflineCollectionsBatch: (data: { items: any[] }) => apiRequest('/collections/sync-batch', { method: 'POST', body: JSON.stringify(data) }),
   getReceipt: (receiptNumber: string) => apiRequest(`/collections/receipt/${receiptNumber}`),
   reversePayment: (id: string, reason: string) => apiRequest(`/collections/reverse/${id}`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  getReversalRequests: (params?: any) => apiRequest(`/collections/reversal-requests${cleanQuery(params)}`),
+  requestCollectionReversal: (data: { paymentId: string; reason: string }) =>
+    apiRequest('/collections/reversal-requests', { method: 'POST', body: JSON.stringify(data) }),
+  approveCollectionReversal: (id: string, reviewNotes?: string) =>
+    apiRequest(`/collections/reversal-requests/${id}/approve`, { method: 'POST', body: JSON.stringify({ reviewNotes }) }),
+  rejectCollectionReversal: (id: string, reviewNotes?: string) =>
+    apiRequest(`/collections/reversal-requests/${id}/reject`, { method: 'POST', body: JSON.stringify({ reviewNotes }) }),
 
   // Pending
   getPending: (params?: any) => apiRequest(`/pending${cleanQuery(params)}`),
@@ -297,6 +311,8 @@ export const api = {
   // Transfers
   getTransfers: (params?: any) => apiRequest(`/transfers${cleanQuery(params)}`),
   createTransfer: (data: any) => apiRequest('/transfers', { method: 'POST', body: JSON.stringify(data) }),
+  receiveTransfer: (id: string, data?: { receivedDate?: string }) =>
+    apiRequest(`/transfers/${id}/receive`, { method: 'POST', body: JSON.stringify(data || {}) }),
   updateTransfer: (id: string, data: any) => apiRequest(`/transfers/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteTransfer: (id: string) => apiRequest(`/transfers/${id}`, { method: 'DELETE' }),
 
@@ -331,6 +347,16 @@ export const api = {
   getMasterCashTransactions: (params?: any) => apiRequest(`/master-data/cash-transactions${cleanQuery(params)}`),
   updateMasterCashTransaction: (id: string, data: any) => apiRequest(`/master-data/cash-transactions/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteMasterCashTransaction: (id: string) => apiRequest(`/master-data/cash-transactions/${id}`, { method: 'DELETE' }),
+
+  // Audit Logs (Collection deletion logs - view by Manager/Admin, delete ONLY Admin)
+  getLogs: (params?: any) => apiRequest(`/logs${cleanQuery(params)}`),
+  deleteLog: (id: string) => apiRequest(`/logs/${id}`, { method: 'DELETE' }),
+
+  // Notifications
+  getNotifications: (params?: any) => apiRequest(`/notifications${cleanQuery(params)}`),
+  markNotificationRead: (id: string) => apiRequest(`/notifications/${id}/read`, { method: 'PATCH' }),
+  markAllNotificationsRead: () => apiRequest('/notifications/mark-all-read', { method: 'POST' }),
+  deleteNotification: (id: string) => apiRequest(`/notifications/${id}`, { method: 'DELETE' }),
 
   // Health Check
   pingHealth: () => fetch(`${API_BASE}/health`).then(r => r.json()).catch(() => null)

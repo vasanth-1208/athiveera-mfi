@@ -7,7 +7,7 @@ import { SidebarProvider } from './context/SidebarContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { PwaProvider } from './context/PwaContext';
 import { Layout } from './components/Layout';
-import { hasPageAccess } from './utils/permissions';
+import { ALL_PAGE_PERMISSIONS, hasPageAccess } from './utils/permissions';
 import { isOfflineOrNetworkError } from './services/api';
 import { getOfflineMeta } from './utils/offlineDb';
 import {
@@ -33,6 +33,8 @@ import { Pending } from './pages/Pending';
 import { Cashbook } from './pages/Cashbook';
 import { Expenses } from './pages/Expenses';
 import { Transfers } from './pages/Transfers';
+import { Notifications } from './pages/Notifications';
+import { Logs } from './pages/Logs';
 import { Reports } from './pages/Reports';
 import { Branches } from './pages/Branches';
 import { Staff } from './pages/Staff';
@@ -102,6 +104,11 @@ const OfflineBootstrap: React.FC = () => {
   return null;
 };
 
+function getFirstAllowedPath(user: any, selectedBranchId: string): string | null {
+  const match = ALL_PAGE_PERMISSIONS.find((p) => hasPageAccess(user, p.key, selectedBranchId));
+  return match ? match.path : null;
+}
+
 const PublicOnlyRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { token, user, loading } = useAuth();
 
@@ -114,7 +121,8 @@ const PublicOnlyRoute: React.FC<{ children: React.ReactNode }> = ({ children }) 
   }
 
   if (token && user) {
-    return <Navigate to={user.role === 'COLLECTION_STAFF' ? '/collections' : '/'} replace />;
+    const first = getFirstAllowedPath(user, user.branchId || '') || '/';
+    return <Navigate to={user.role === 'COLLECTION_STAFF' && hasPageAccess(user, 'collections', user.branchId) ? '/collections' : first} replace />;
   }
 
   return <>{children}</>;
@@ -141,20 +149,29 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
   return <>{children}</>;
 };
 
+const NoBranchAccessNotice: React.FC = () => (
+  <div className="max-w-lg mx-auto mt-16 p-6 rounded-2xl bg-amber-50 dark:bg-[#23160e] border border-amber-300 dark:border-amber-800/50 text-center space-y-2 shadow-sm">
+    <h3 className="text-base font-black text-amber-950 dark:text-amber-200">No Pages Permitted on Selected Branch</h3>
+    <p className="text-xs text-stone-600 dark:text-stone-400">
+      Your account currently does not have permission to view any modules on the selected branch. Switch branches in the top header or contact your Administrator.
+    </p>
+  </div>
+);
+
 const PermissionRoute: React.FC<{
   pageKey: string;
   children: React.ReactNode;
 }> = ({ pageKey, children }) => {
   const { user } = useAuth();
+  const { selectedBranchId } = useBranch();
   if (!user) {
     return <Navigate to="/login" replace />;
   }
-  if (!hasPageAccess(user, pageKey)) {
-    const fallback = hasPageAccess(user, 'collections')
-      ? '/collections'
-      : hasPageAccess(user, 'groups')
-      ? '/groups'
-      : '/';
+  if (!hasPageAccess(user, pageKey, selectedBranchId)) {
+    const fallback = getFirstAllowedPath(user, selectedBranchId);
+    if (!fallback) {
+      return <NoBranchAccessNotice />;
+    }
     return <Navigate to={fallback} replace />;
   }
   return <>{children}</>;
@@ -162,15 +179,15 @@ const PermissionRoute: React.FC<{
 
 const HomeOrRedirect: React.FC = () => {
   const { user } = useAuth();
+  const { selectedBranchId } = useBranch();
   if (!user) {
     return <Navigate to="/login" replace />;
   }
-  if (!hasPageAccess(user, 'dashboard')) {
-    const fallback = hasPageAccess(user, 'collections')
-      ? '/collections'
-      : hasPageAccess(user, 'groups')
-      ? '/groups'
-      : '/login';
+  if (!hasPageAccess(user, 'dashboard', selectedBranchId)) {
+    const fallback = getFirstAllowedPath(user, selectedBranchId);
+    if (!fallback) {
+      return <NoBranchAccessNotice />;
+    }
     return <Navigate to={fallback} replace />;
   }
   return <Dashboard />;
@@ -233,6 +250,8 @@ export const App: React.FC = () => {
                 <Route path="loan-tiers" element={<PermissionRoute pageKey="loan-tiers"><LoanTiers /></PermissionRoute>} />
                 <Route path="master-data" element={<PermissionRoute pageKey="master-data"><MasterData /></PermissionRoute>} />
                 <Route path="master-data/:subtab" element={<PermissionRoute pageKey="master-data"><MasterData /></PermissionRoute>} />
+                <Route path="logs" element={<PermissionRoute pageKey="logs"><Logs /></PermissionRoute>} />
+                <Route path="notifications" element={<Notifications />} />
                 <Route path="approvals" element={<Navigate to="/loans" replace />} />
                 <Route path="collections" element={<PermissionRoute pageKey="collections"><Collections /></PermissionRoute>} />
                 <Route path="pending" element={<PermissionRoute pageKey="pending"><Pending /></PermissionRoute>} />

@@ -21,8 +21,10 @@ import {
 import { api, API_BASE } from '../services/api';
 import { authStorage } from '../utils/authStorage';
 import { useBranch } from '../context/BranchContext';
+import { usePagePermission } from '../hooks/usePagePermission';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { SortableTh } from '../components/SortableTh';
+import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 
 type CashbookTab = 'DAILY_LEDGER' | 'DENOMINATIONS';
@@ -51,6 +53,8 @@ export const Cashbook: React.FC = () => {
   const { subtab } = useParams<{ subtab?: string }>();
   const navigate = useNavigate();
   const { selectedBranchId, selectedBranch, isReadOnlyBranch } = useBranch();
+  const isConsolidated = !selectedBranchId || selectedBranchId === 'ALL' || isReadOnlyBranch;
+  const { canCreate, canEdit } = usePagePermission('cashbook');
   const queryClient = useQueryClient();
 
   const [ledgerSorts, setLedgerSorts] = useState<Record<string, SortState | null>>({});
@@ -88,6 +92,8 @@ export const Cashbook: React.FC = () => {
   const [selectedDate, setSelectedDate] = useState<string>(getTodayDateString());
   const [detailTab, setDetailTab] = useState<'ALL' | 'COLLECTIONS' | 'DISBURSEMENTS' | 'EXPENSES' | 'TRANSFERS' | 'PARTNER'>('ALL');
   const [detailSearch, setDetailSearch] = useState('');
+  const [ledgerStaffFilter, setLedgerStaffFilter] = useState('ALL');
+  const [ledgerStatusFilter, setLedgerStatusFilter] = useState('ALL');
   const [isEntryModalOpen, setIsEntryModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [partnerFormData, setPartnerFormData] = useState({
@@ -100,8 +106,14 @@ export const Cashbook: React.FC = () => {
     description: ''
   });
 
+  const { data: staffUsersData } = useQuery({
+    queryKey: ['staffUsersList', selectedBranchId],
+    queryFn: () => api.getUsers({ role: 'COLLECTION_STAFF', branchId: selectedBranchId }),
+    staleTime: 5 * 60 * 1000
+  });
+
   // Daily Ledger Query (includes granular payments, disbursements, expenses & transfers in a single call)
-  const { data: ledgerData, isLoading: isLedgerLoading } = useQuery({
+  const { data: ledgerData, isLoading: isLedgerLoading, isPlaceholderData: isLedgerPlaceholder } = useQuery({
     queryKey: ['dailyLedger', selectedBranchId, selectedDate],
     queryFn: () => api.getDailyLedger({ branchId: selectedBranchId, date: selectedDate }),
     placeholderData: keepPreviousData,
@@ -113,7 +125,7 @@ export const Cashbook: React.FC = () => {
     const credits = (ledgerData?.credits || [])
       .filter((c: any) => c.entityType === 'ADJUSTMENT' || c.entityType === 'CASH_TX' || c.category?.includes('PARTNER') || c.particulars?.includes('PARTNER') || c.details?.includes('Partner:'))
       .map((c: any, idx: number) => ({
-        id: `credit-${idx}`,
+        id: `${selectedDate}-credit-${idx}-${c.vNo || c.id || ''}`,
         vNo: c.vNo || `PTS-${selectedDate.replace(/-/g, '').slice(2)}-${String(idx + 1).padStart(2, '0')}`,
         type: 'CREDIT' as const,
         category: c.category || 'PARTNER CAPITAL',
@@ -126,7 +138,7 @@ export const Cashbook: React.FC = () => {
     const debits = (ledgerData?.debits || [])
       .filter((d: any) => d.entityType === 'ADJUSTMENT' || d.entityType === 'CASH_TX' || d.category?.includes('PARTNER') || d.particulars?.includes('PARTNER') || d.details?.includes('Partner:'))
       .map((d: any, idx: number) => ({
-        id: `debit-${idx}`,
+        id: `${selectedDate}-debit-${idx}-${d.vNo || d.id || ''}`,
         vNo: d.vNo || `PTS-${selectedDate.replace(/-/g, '').slice(2)}-${String(idx + 1).padStart(2, '0')}`,
         type: 'DEBIT' as const,
         category: d.category || 'PARTNER DRAWINGS',
@@ -212,19 +224,12 @@ export const Cashbook: React.FC = () => {
 
   const [staffDenomForms, setStaffDenomForms] = useState<Record<string, StaffDenomForm>>({});
 
-  // Helper to match staff names without creating duplicate entries
+  // Helper to match staff names using exact normalized equality
+  const normalizeStaffName = (s: string) => (s || '').toUpperCase().replace(/[^A-Z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
   const findStaffMatch = (rawName: string, candidates: Array<{ id?: string; name: string }>) => {
-    const rawClean = (rawName || '').toUpperCase().trim();
+    const rawClean = normalizeStaffName(rawName);
     if (!rawClean) return null;
-    return candidates.find(candidate => {
-      const cClean = candidate.name.toUpperCase().trim();
-      if (cClean === rawClean) return true;
-      const cParts = cClean.split(/\s+/);
-      const rParts = rawClean.split(/\s+/);
-      if (cParts.some(p => p === rawClean) || rParts.some(p => p === cClean)) return true;
-      if (cClean.includes(rawClean) || rawClean.includes(cClean)) return true;
-      return false;
-    });
+    return candidates.find(candidate => normalizeStaffName(candidate.name) === rawClean) || null;
   };
 
   // Compute active collection staff dynamically for this branch
@@ -293,7 +298,7 @@ export const Cashbook: React.FC = () => {
             }
           }
         });
-        setStaffDenomForms(prev => ({ ...prev, ...nextForms }));
+        setStaffDenomForms(nextForms);
       } else {
         setStaffDenomForms({});
       }
@@ -328,7 +333,9 @@ export const Cashbook: React.FC = () => {
     denomForm.coins;
 
   const totalVaultCounted = physicalCashCounted + denomForm.sbAcc + denomForm.caAcc;
-  const currentSystemCash = ledgerData?.closingBalance ?? (denomData?.currentSystemBalance ?? 0);
+  const currentSystemCash = !isLedgerPlaceholder
+    ? (ledgerData?.closingBalance ?? (denomData?.currentSystemBalance ?? 0))
+    : (denomData?.currentSystemBalance ?? 0);
   const variance = totalVaultCounted - currentSystemCash;
   const isTallied = Math.abs(variance) < 1;
 
@@ -357,6 +364,8 @@ export const Cashbook: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['cashbook'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
       queryClient.invalidateQueries({ queryKey: ['dailyReport'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['branches'] });
       setIsEntryModalOpen(false);
       setPartnerFormData({
         type: 'CREDIT',
@@ -367,11 +376,18 @@ export const Cashbook: React.FC = () => {
         vNo: '',
         description: ''
       });
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to record partner cash entry');
     }
   });
 
   const handleEntrySubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isConsolidated) {
+      alert('Please select a specific branch before recording Partner Cash entries.');
+      return;
+    }
     if (!partnerFormData.amount || parseFloat(partnerFormData.amount) <= 0) return;
     const cat = partnerFormData.reasonPreset === 'OTHER'
       ? (partnerFormData.customCategory.trim().toUpperCase() || 'PARTNER CASH ADJUSTMENT')
@@ -490,8 +506,8 @@ export const Cashbook: React.FC = () => {
             </button>
           </div>
 
-          {/* Partner Cash Flow / Capital Adjustment Button */}
-          {!isReadOnlyBranch && (
+          {/* Partner Cash Flow / Capital Adjustment Button (Requires DELETE permission - single branch only) */}
+          {canCreate && !isConsolidated && (
             <button
               onClick={() => setIsEntryModalOpen(true)}
               className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-600 text-stone-950 rounded-xl text-xs font-bold shadow-md shadow-amber-900/20 hover:from-amber-500 hover:to-yellow-500 transition cursor-pointer"
@@ -583,7 +599,7 @@ export const Cashbook: React.FC = () => {
               <div className="glass-card p-4 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Closing Cash Balance</p>
                 <p className="text-xl font-black text-amber-950 dark:text-white mt-0.5">
-                  ₹{(ledgerData?.closingBalance || 0).toLocaleString('en-IN')}
+                  {isLedgerPlaceholder ? '...' : `₹${(ledgerData?.closingBalance || 0).toLocaleString('en-IN')}`}
                 </p>
                 <span className="text-[10px] text-amber-800 dark:text-stone-300 font-semibold">Physical vault cash in safe</span>
               </div>
@@ -832,32 +848,77 @@ export const Cashbook: React.FC = () => {
               </div>
             </div>
 
-            {/* Register Search Filter */}
-            <div className="relative max-w-md">
-              <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={detailSearch}
-                onChange={(e) => setDetailSearch(e.target.value)}
-                placeholder="Search borrower, receipt #, group name, collector, or voucher..."
-                className="w-full pl-9 pr-8 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-xs font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-amber-600 shadow-2xs"
+            {/* Register Search & Show Filters */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={detailSearch}
+                  onChange={(e) => setDetailSearch(e.target.value)}
+                  placeholder="Search borrower, receipt #, group name, collector, or voucher..."
+                  className="w-full pl-9 pr-8 py-2 bg-white dark:bg-[#1a120b] border border-[#ded3be] dark:border-[#442a1b] rounded-xl text-xs font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-amber-600 shadow-2xs"
+                />
+                {detailSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setDetailSearch('')}
+                    className="absolute right-2.5 top-2.5 text-stone-400 hover:text-stone-700 cursor-pointer"
+                    title="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <ShowFilterBar
+                staffList={staffUsersData?.users || []}
+                staffValue={ledgerStaffFilter}
+                onStaffChange={setLedgerStaffFilter}
+                statusValue={ledgerStatusFilter}
+                onStatusChange={setLedgerStatusFilter}
+                statusOptions={[
+                  { value: 'ALL', label: 'All Statuses / Modes' },
+                  { value: 'CASH', label: 'Mode: CASH' },
+                  { value: 'UPI', label: 'Mode: UPI / DIGITAL' },
+                  { value: 'BANK', label: 'Mode: BANK' },
+                  { value: 'ACTIVE', label: 'Loan: ACTIVE' },
+                  { value: 'LIVE_OD', label: 'Loan: LIVE_OD' },
+                  { value: 'CLOSED_OD', label: 'Loan: CLOSED_OD' },
+                  { value: 'CLOSED', label: 'Loan: CLOSED' },
+                  { value: 'APPROVED', label: 'Expense: APPROVED' },
+                  { value: 'COMPLETED', label: 'Transfer: COMPLETED' },
+                  { value: 'PENDING', label: 'Transfer: PENDING' }
+                ]}
               />
-              {detailSearch && (
-                <button
-                  type="button"
-                  onClick={() => setDetailSearch('')}
-                  className="absolute right-2.5 top-2.5 text-stone-400 hover:text-stone-700 cursor-pointer"
-                  title="Clear search"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
             </div>
 
             {/* 1. COLLECTIONS RECEIVED TABLE */}
             {(detailTab === 'ALL' || detailTab === 'COLLECTIONS') && (() => {
               const q = detailSearch.trim().toLowerCase();
+              const selectedStaff = (staffUsersData?.users || []).find((u: any) => u._id === ledgerStaffFilter);
+              const selectedStaffNames = new Set(
+                [selectedStaff?.name, selectedStaff?.username].filter(Boolean).map((s: any) => String(s).trim().toLowerCase())
+              );
               const payments = (ledgerData?.payments || []).filter((p: any) => {
+                if (ledgerStaffFilter !== 'ALL') {
+                  const cid = String(p.collectorId?._id || p.collectorId || '');
+                  const gSid = String(p.groupId?.staffId || '');
+                  const cname = String(p.collectorId?.name || p.groupId?.staffName || '').trim().toLowerCase();
+                  if (cid !== ledgerStaffFilter && gSid !== ledgerStaffFilter && !selectedStaffNames.has(cname)) return false;
+                }
+                if (ledgerStatusFilter !== 'ALL') {
+                  const method = (p.paymentMethod || '').toUpperCase();
+                  const loanSt = (p.loanId?.status || '').toUpperCase();
+                  if (['CASH', 'UPI', 'BANK'].includes(ledgerStatusFilter)) {
+                    if (ledgerStatusFilter === 'UPI') { if (method !== 'UPI' && method !== 'DIGITAL') return false; }
+                    else if (!method.includes(ledgerStatusFilter)) return false;
+                  } else if (loanSt && loanSt !== ledgerStatusFilter) {
+                    return false;
+                  } else if (!loanSt && !['ACTIVE', 'LIVE_OD', 'CLOSED_OD', 'CLOSED'].includes(ledgerStatusFilter)) {
+                    return false;
+                  }
+                }
                 if (!q) return true;
                 const rNo = (p.receiptNumber || '').toLowerCase();
                 const bName = (p.customerId?.name || '').toLowerCase();
@@ -938,7 +999,19 @@ export const Cashbook: React.FC = () => {
             {/* 2. LOANS DISBURSED TABLE */}
             {(detailTab === 'ALL' || detailTab === 'DISBURSEMENTS') && (() => {
               const q = detailSearch.trim().toLowerCase();
+              const selectedStaff = (staffUsersData?.users || []).find((u: any) => u._id === ledgerStaffFilter);
+              const selectedStaffNames = new Set(
+                [selectedStaff?.name, selectedStaff?.username].filter(Boolean).map((s: any) => String(s).trim().toLowerCase())
+              );
               const disbursements = (ledgerData?.disbursements || []).filter((d: any) => {
+                if (ledgerStaffFilter !== 'ALL') {
+                  const sid = String(d.assignedStaffId?._id || d.assignedStaffId || d.groupId?.staffId || '');
+                  const sname = String(d.assignedStaffId?.name || d.assignedStaffName || d.groupId?.staffName || '').trim().toLowerCase();
+                  if (sid !== ledgerStaffFilter && !selectedStaffNames.has(sname)) return false;
+                }
+                if (ledgerStatusFilter !== 'ALL' && !['CASH', 'UPI', 'BANK'].includes(ledgerStatusFilter)) {
+                  if ((d.status || '').toUpperCase() !== ledgerStatusFilter) return false;
+                }
                 if (!q) return true;
                 const lNo = (d.loanNumber || '').toLowerCase();
                 const bName = (d.customerId?.name || '').toLowerCase();
@@ -1016,7 +1089,26 @@ export const Cashbook: React.FC = () => {
             {/* 3. OPERATING EXPENSES & VOUCHERS TABLE */}
             {(detailTab === 'ALL' || detailTab === 'EXPENSES') && (() => {
               const q = detailSearch.trim().toLowerCase();
+              const selectedStaff = (staffUsersData?.users || []).find((u: any) => u._id === ledgerStaffFilter);
+              const selectedStaffNames = new Set(
+                [selectedStaff?.name, selectedStaff?.username].filter(Boolean).map((s: any) => String(s).trim().toLowerCase())
+              );
               const expenses = (ledgerData?.expenses || []).filter((e: any) => {
+                if (ledgerStaffFilter !== 'ALL') {
+                  const sid = String(e.staffId?._id || e.staffId || '');
+                  const sname = String(e.staffName || '').trim().toLowerCase();
+                  if (sid !== ledgerStaffFilter && !selectedStaffNames.has(sname)) return false;
+                }
+                if (ledgerStatusFilter !== 'ALL') {
+                  const method = (e.paymentMethod || '').toUpperCase();
+                  const st = (e.status || 'APPROVED').toUpperCase();
+                  if (['CASH', 'UPI', 'BANK'].includes(ledgerStatusFilter)) {
+                    if (ledgerStatusFilter === 'UPI') { if (method !== 'UPI' && method !== 'DIGITAL') return false; }
+                    else if (!method.includes(ledgerStatusFilter)) return false;
+                  } else if (st !== ledgerStatusFilter) {
+                    return false;
+                  }
+                }
                 if (!q) return true;
                 const vNo = (e.voucherNumber || e.billRef || '').toLowerCase();
                 const cat = (e.category || '').toLowerCase();
@@ -1093,6 +1185,15 @@ export const Cashbook: React.FC = () => {
             {(detailTab === 'ALL' || detailTab === 'TRANSFERS') && (() => {
               const q = detailSearch.trim().toLowerCase();
               const transfers = (ledgerData?.transfers || []).filter((t: any) => {
+                if (ledgerStatusFilter !== 'ALL') {
+                  const st = (t.status || '').toUpperCase();
+                  const acc = (t.accountType || '').toUpperCase();
+                  if (['CASH', 'UPI', 'BANK'].includes(ledgerStatusFilter)) {
+                    if (!acc.includes(ledgerStatusFilter)) return false;
+                  } else if (st !== ledgerStatusFilter) {
+                    return false;
+                  }
+                }
                 if (!q) return true;
                 const ref = (t.transferNumber || '').toLowerCase();
                 const send = (t.sendingBranch || '').toLowerCase();
@@ -1308,7 +1409,7 @@ export const Cashbook: React.FC = () => {
                     Count notes and coins in the physical vault and tally with the system ledger balance
                   </p>
                 </div>
-                {!isReadOnlyBranch && (
+                {canEdit && (
                   <button
                     type="button"
                     onClick={handleSaveDenominations}
@@ -1338,7 +1439,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={isReadOnlyBranch}
+                          disabled={!canEdit}
                           value={denomForm.notes500 === 0 ? '' : denomForm.notes500}
                           placeholder="0"
                           onChange={(e) => {
@@ -1360,7 +1461,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={isReadOnlyBranch}
+                          disabled={!canEdit}
                           value={denomForm.notes200 === 0 ? '' : denomForm.notes200}
                           placeholder="0"
                           onChange={(e) => {
@@ -1382,7 +1483,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={isReadOnlyBranch}
+                          disabled={!canEdit}
                           value={denomForm.notes100 === 0 ? '' : denomForm.notes100}
                           placeholder="0"
                           onChange={(e) => {
@@ -1404,7 +1505,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={isReadOnlyBranch}
+                          disabled={!canEdit}
                           value={denomForm.notes50 === 0 ? '' : denomForm.notes50}
                           placeholder="0"
                           onChange={(e) => {
@@ -1426,7 +1527,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={isReadOnlyBranch}
+                          disabled={!canEdit}
                           value={denomForm.notes20 === 0 ? '' : denomForm.notes20}
                           placeholder="0"
                           onChange={(e) => {
@@ -1448,7 +1549,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={isReadOnlyBranch}
+                          disabled={!canEdit}
                           value={denomForm.notes10 === 0 ? '' : denomForm.notes10}
                           placeholder="0"
                           onChange={(e) => {
@@ -1470,7 +1571,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={isReadOnlyBranch}
+                          disabled={!canEdit}
                           value={denomForm.coins === 0 ? '' : denomForm.coins}
                           placeholder="0"
                           onChange={(e) => {
@@ -1500,7 +1601,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={isReadOnlyBranch}
+                          disabled={!canEdit}
                           value={denomForm.sbAcc === 0 ? '' : denomForm.sbAcc}
                           placeholder="0"
                           onChange={(e) => {
@@ -1522,7 +1623,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={isReadOnlyBranch}
+                          disabled={!canEdit}
                           value={denomForm.caAcc === 0 ? '' : denomForm.caAcc}
                           placeholder="0"
                           onChange={(e) => {
@@ -1618,9 +1719,9 @@ export const Cashbook: React.FC = () => {
                   </div>
                 )}
 
-                {isReadOnlyBranch ? (
+                {!canEdit ? (
                   <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-bold text-center">
-                    🔒 Read-Only Inspection: Denomination certification is locked outside your assigned branch.
+                    🔒 Read-Only Mode: Denomination certification requires EDIT permission.
                   </div>
                 ) : !selectedBranchId ? (
                   <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-bold text-center">
