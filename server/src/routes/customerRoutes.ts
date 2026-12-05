@@ -220,28 +220,18 @@ router.get('/', requirePagePermission('customers', 'VIEW'), async (req: Request,
         closedOdCustIds,
         badDebtCustIds,
         activeOnlyCustIds,
-        rawClosedCustIds
+        allClosedLoanCustIds
       ] = await Promise.all([
         Customer.countDocuments(query),
         Customer.countDocuments({ ...query, status: 'ACTIVE' }),
         Customer.countDocuments({ ...query, status: { $in: ['CLOSED', 'SETTLED', 'INACTIVE'] } }),
-        Loan.countDocuments({ ...loanScopeQuery, status: { $in: ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD'] } }),
+        Loan.countDocuments({ ...loanScopeQuery, status: { $in: ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'] } }),
         Loan.countDocuments({ ...loanScopeQuery, status: { $in: ['CLOSED', 'SETTLED'] } }),
-        needStatusBuckets
-          ? Loan.distinct('customerId', { ...loanScopeQuery, status: 'LIVE_OD' })
-          : Promise.resolve([]),
-        needStatusBuckets
-          ? Loan.distinct('customerId', { ...loanScopeQuery, status: 'CLOSED_OD' })
-          : Promise.resolve([]),
-        needStatusBuckets
-          ? Loan.distinct('customerId', { ...loanScopeQuery, status: 'BAD_DEBT' })
-          : Promise.resolve([]),
-        needStatusBuckets
-          ? Loan.distinct('customerId', { ...loanScopeQuery, status: 'ACTIVE' })
-          : Promise.resolve([]),
-        sortStr === 'status_desc'
-          ? Loan.distinct('customerId', { ...loanScopeQuery, status: { $in: ['CLOSED', 'SETTLED'] } })
-          : Promise.resolve([])
+        Loan.distinct('customerId', { ...loanScopeQuery, status: { $in: ['LIVE_OD', 'OVERDUE'] } }),
+        Loan.distinct('customerId', { ...loanScopeQuery, status: 'CLOSED_OD' }),
+        Loan.distinct('customerId', { ...loanScopeQuery, status: 'BAD_DEBT' }),
+        Loan.distinct('customerId', { ...loanScopeQuery, status: 'ACTIVE' }),
+        Loan.distinct('customerId', { ...loanScopeQuery, status: { $in: ['CLOSED', 'SETTLED'] } })
       ]);
 
       const branchSkip = isConsolidated ? 0 : skip;
@@ -255,7 +245,10 @@ router.get('/', requirePagePermission('customers', 'VIEW'), async (req: Request,
       const allLiveCustIds = Array.from(new Set([...liveOdSet, ...closedOdSet, ...badDebtSet, ...activeOnlySet])).map(
         (id) => new mongoose.Types.ObjectId(id)
       );
-      let closedIdSet = new Set<string>();
+      const closedOnlyCustIds = allClosedLoanCustIds.filter(
+        (id: any) => !liveOdSet.has(String(id)) && !closedOdSet.has(String(id)) && !badDebtSet.has(String(id)) && !activeOnlySet.has(String(id))
+      );
+      let closedIdSet = new Set<string>(closedOnlyCustIds.map((id: any) => String(id)));
 
       const combineBucketQuery = (bucketIdFilter: any) => {
         if (!query._id) {
@@ -268,17 +261,18 @@ router.get('/', requirePagePermission('customers', 'VIEW'), async (req: Request,
         };
       };
 
+      const [activeBorrowersCount, closedBorrowersCount] = await Promise.all([
+        Customer.countDocuments(combineBucketQuery({ $in: allLiveCustIds })),
+        Customer.countDocuments(combineBucketQuery({ $in: closedOnlyCustIds }))
+      ]);
+
       if (needStatusBuckets) {
         if (sortStr === 'status_desc') {
-          const closedCustIds = rawClosedCustIds.filter(
-            (id: any) => !liveOdSet.has(String(id)) && !closedOdSet.has(String(id)) && !badDebtSet.has(String(id)) && !activeOnlySet.has(String(id))
-          );
-          closedIdSet = new Set(closedCustIds.map((id: any) => String(id)));
           customers = await fetchBucketedCustomers(
             [
-              combineBucketQuery({ $in: closedCustIds }),
+              combineBucketQuery({ $in: closedOnlyCustIds }),
               combineBucketQuery({ $in: allLiveCustIds }),
-              combineBucketQuery({ $nin: [...allLiveCustIds, ...closedCustIds] })
+              combineBucketQuery({ $nin: [...allLiveCustIds, ...closedOnlyCustIds] })
             ],
             { customerId: 1 },
             branchSkip,
@@ -374,6 +368,8 @@ router.get('/', requirePagePermission('customers', 'VIEW'), async (req: Request,
         total,
         activeCount,
         closedCount,
+        activeBorrowersCount,
+        closedBorrowersCount,
         activeLoansCount,
         closedLoansCount,
         customers: enhanced
@@ -383,6 +379,8 @@ router.get('/', requirePagePermission('customers', 'VIEW'), async (req: Request,
     const total = perBranchResults.reduce((s, r) => s + r.total, 0);
     const activeCount = perBranchResults.reduce((s, r) => s + r.activeCount, 0);
     const closedCount = perBranchResults.reduce((s, r) => s + r.closedCount, 0);
+    const activeBorrowersCount = perBranchResults.reduce((s, r) => s + r.activeBorrowersCount, 0);
+    const closedBorrowersCount = perBranchResults.reduce((s, r) => s + r.closedBorrowersCount, 0);
     const activeLoansCount = perBranchResults.reduce((s, r) => s + r.activeLoansCount, 0);
     const closedLoansCount = perBranchResults.reduce((s, r) => s + r.closedLoansCount, 0);
 
@@ -413,6 +411,8 @@ router.get('/', requirePagePermission('customers', 'VIEW'), async (req: Request,
         total,
         active: activeCount,
         closed: closedCount,
+        activeBorrowersCount,
+        closedBorrowersCount,
         activeLoansCount,
         closedLoansCount
       },

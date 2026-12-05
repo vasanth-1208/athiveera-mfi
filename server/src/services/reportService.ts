@@ -16,6 +16,7 @@ import { getRouteDateForWeekday } from '../routes/collectionRoutes';
 import { getFullDailyLedger, isTakeToCoverEntry, onLedgerCacheInvalidate } from '../routes/cashbookRoutes';
 import { getPendingOverdueRegister } from './pendingService';
 import { doesMonthlyScheduleMatchDate, getUtcDayBounds, getUtcMonthBounds } from '../utils/dateUtils';
+import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
 import { DISBURSED_LOAN_STATUSES as CANONICAL_DISBURSED_STATUSES, isActivePortfolioStatus, isOverdueLoanStatus } from '../utils/loanStatus';
 
 const DISBURSED_LOAN_STATUSES = [...CANONICAL_DISBURSED_STATUSES];
@@ -513,6 +514,156 @@ export async function calculatePaymentBreakdown(payments: any[]) {
   return { collectedPrincipal, collectedInterest, collectedSavings };
 }
 
+async function augmentPaymentsWithLedgerReceipts(
+  baseQuery: any,
+  realPeriodPayments: any[],
+  startDate?: Date | null,
+  endDate?: Date | null,
+  scopedLoanIds?: any[],
+  options: { populateRefs?: boolean; includePriorBeforeStart?: boolean } = {}
+): Promise<{ payments: any[]; priorPayments: any[] }> {
+  if (scopedLoanIds && scopedLoanIds.length === 0) {
+    return { payments: realPeriodPayments, priorPayments: [] };
+  }
+
+  const instCandidateQuery: any = {
+    ...baseQuery,
+    paidAmount: { $gt: 0 },
+    status: { $nin: ['DISCOUNT', 'WAIVED'] }
+  };
+  if (scopedLoanIds && scopedLoanIds.length > 0) {
+    instCandidateQuery.loanId = { $in: scopedLoanIds };
+  }
+  if (startDate && endDate && !options.includePriorBeforeStart) {
+    instCandidateQuery.$or = [
+      { paidDate: { $gte: startDate, $lte: endDate } },
+      { paidDate: null, dueDate: { $gte: startDate, $lte: endDate } }
+    ];
+  } else if (endDate && options.includePriorBeforeStart) {
+    instCandidateQuery.$or = [
+      { paidDate: { $lte: endDate } },
+      { paidDate: null, dueDate: { $lte: endDate } }
+    ];
+  }
+
+  const candidateLoanIds = await Installment.distinct('loanId', instCandidateQuery);
+  if (!candidateLoanIds || candidateLoanIds.length === 0) {
+    return { payments: realPeriodPayments, priorPayments: [] };
+  }
+
+  const [allCandidateInsts, allCandidateRealPays] = await Promise.all([
+    Installment.find({ loanId: { $in: candidateLoanIds }, paidAmount: { $gt: 0 } })
+      .select('_id loanId installmentNumber dueDate paidDate paidAmount status remarks')
+      .sort({ installmentNumber: 1 })
+      .lean(),
+    Payment.find({ loanId: { $in: candidateLoanIds }, isReversed: false })
+      .select('_id loanId amount paymentDate paymentMethod receiptNumber allocations')
+      .lean()
+  ]);
+
+  const instsByLoan = new Map<string, any[]>();
+  const instPaidSumByLoan = new Map<string, number>();
+  for (const inst of allCandidateInsts) {
+    const lid = String(inst.loanId);
+    let arr = instsByLoan.get(lid);
+    if (!arr) {
+      arr = [];
+      instsByLoan.set(lid, arr);
+    }
+    arr.push(inst);
+    instPaidSumByLoan.set(lid, (instPaidSumByLoan.get(lid) || 0) + (Number(inst.paidAmount) || 0));
+  }
+
+  const realPaysByLoan = new Map<string, any[]>();
+  const realPaidSumByLoan = new Map<string, number>();
+  for (const p of allCandidateRealPays) {
+    const lid = String(p.loanId);
+    let arr = realPaysByLoan.get(lid);
+    if (!arr) {
+      arr = [];
+      realPaysByLoan.set(lid, arr);
+    }
+    arr.push(p);
+    realPaidSumByLoan.set(lid, (realPaidSumByLoan.get(lid) || 0) + (Number(p.amount) || 0));
+  }
+
+  const uncoveredLoanIds = candidateLoanIds.filter((id: any) => {
+    const lid = String(id);
+    return (instPaidSumByLoan.get(lid) || 0) > (realPaidSumByLoan.get(lid) || 0) + 0.01;
+  });
+  if (uncoveredLoanIds.length === 0) {
+    return { payments: realPeriodPayments, priorPayments: [] };
+  }
+
+  const loanMetaQuery = Loan.find({ _id: { $in: uncoveredLoanIds } })
+    .select('_id branchId customerId groupId status assignedStaffId assignedStaffName repaymentFrequency collectionDay loanDate createdAt');
+  if (options.populateRefs) {
+    loanMetaQuery
+      .populate('customerId', 'name phone')
+      .populate('groupId', 'name collectionDay groupCode staffId staffName')
+      .populate('branchId', 'name');
+  }
+  const uncoveredLoans = await loanMetaQuery.lean();
+
+  const startTs = startDate ? startDate.getTime() : null;
+  const endTs = endDate ? endDate.getTime() : null;
+  const syntheticPeriod: any[] = [];
+  const syntheticPrior: any[] = [];
+
+  for (const loan of uncoveredLoans) {
+    const lid = String(loan._id);
+    const loanInsts = instsByLoan.get(lid) || [];
+    const loanRealPays = realPaysByLoan.get(lid) || [];
+    const instByNum = new Map<number, any>(loanInsts.map((i: any) => [Number(i.installmentNumber), i]));
+
+    const merged = mergeLedgerReceipts(loan, loanInsts, loanRealPays);
+    for (const row of merged) {
+      if (!row.isSyntheticLedger) continue;
+      if (String(row.paymentMethod || '').toUpperCase() === 'DISCOUNT') continue;
+
+      const payTs = row.paymentDate ? new Date(row.paymentDate).getTime() : 0;
+      const inPeriod = !(startTs !== null && endTs !== null) || (payTs >= startTs && payTs <= endTs);
+      const isPrior = Boolean(options.includePriorBeforeStart && startTs !== null && payTs < startTs);
+      if (!inPeriod && !isPrior) continue;
+
+      const m = String(row.receiptNumber || '').match(/LEDGER-[WM](\d+)/i);
+      const instNo = m ? parseInt(m[1], 10) : 0;
+      const matchedInst = instNo > 0 ? instByNum.get(instNo) : undefined;
+
+      const enrichedRow: any = {
+        ...row,
+        branchId: loan.branchId,
+        loanId: options.populateRefs
+          ? {
+              _id: loan._id,
+              status: loan.status,
+              assignedStaffId: loan.assignedStaffId,
+              assignedStaffName: loan.assignedStaffName,
+              groupId: loan.groupId
+            }
+          : loan._id,
+        allocations: matchedInst
+          ? [{
+              installmentId: matchedInst._id,
+              installmentNumber: matchedInst.installmentNumber,
+              amount: row.amount
+            }]
+          : []
+      };
+
+      if (inPeriod) {
+        syntheticPeriod.push(enrichedRow);
+      } else if (isPrior) {
+        syntheticPrior.push(enrichedRow);
+      }
+    }
+  }
+
+  const combined = [...realPeriodPayments, ...syntheticPeriod];
+  combined.sort((a: any, b: any) => new Date(b.paymentDate || b.createdAt || 0).getTime() - new Date(a.paymentDate || a.createdAt || 0).getTime());
+  return { payments: combined, priorPayments: syntheticPrior };
+}
+
 export class ReportService {
   // 1. Daily / Date-Range Report Data Compiler & Excel Export
   public static async compileDailyData(filter: ReportFilter) {
@@ -561,7 +712,15 @@ export class ReportService {
           .lean()
       ]);
 
-      const payments = rawPayments
+      const { payments: mergedDailyPayments } = await augmentPaymentsWithLedgerReceipts(
+        baseQuery,
+        rawPayments,
+        startOfDay,
+        endOfDay,
+        undefined,
+        { populateRefs: true }
+      );
+      const payments = mergedDailyPayments
         .filter((p: any) => matchesPaymentCriteria(p, staffCriteria, statusFilter))
         .map((p: any) => ({ ...p, loanId: p.loanId?._id || p.loanId }));
       const disbursements = rawDisbursements.filter((d: any) => matchesLoanCriteria(d, staffCriteria, statusFilter));
@@ -789,7 +948,15 @@ export class ReportService {
           .lean()
       ]);
 
-      const allPayments = rawAllPayments
+      const { payments: mergedWeeklyPayments } = await augmentPaymentsWithLedgerReceipts(
+        baseQuery,
+        rawAllPayments,
+        minStartOfDay,
+        maxEndOfDay,
+        undefined,
+        { populateRefs: true }
+      );
+      const allPayments = mergedWeeklyPayments
         .filter((p: any) => matchesPaymentCriteria(p, staffCriteria, statusFilter))
         .map((p: any) => ({ ...p, loanId: p.loanId?._id || p.loanId }));
       const allDisbursements = rawAllDisbursements.filter((d: any) => matchesLoanCriteria(d, staffCriteria, statusFilter));
@@ -1205,7 +1372,15 @@ export class ReportService {
       ]);
 
       const loansDisbursed = rawLoansDisbursed.filter((l: any) => matchesLoanCriteria(l, staffCriteria, statusFilter));
-      const payments = rawPayments
+      const { payments: mergedMonthlyPayments } = await augmentPaymentsWithLedgerReceipts(
+        baseQuery,
+        rawPayments,
+        startOfMonth,
+        endOfMonth,
+        undefined,
+        { populateRefs: true }
+      );
+      const payments = mergedMonthlyPayments
         .filter((p: any) => matchesPaymentCriteria(p, staffCriteria, statusFilter))
         .map((p: any) => ({ ...p, loanId: p.loanId?._id || p.loanId }));
       const expenses = statusFilter
@@ -1665,19 +1840,30 @@ export class ReportService {
     let loans: any[];
     let payments: any[];
     let expenses: any[];
-    let loanInstallments: any[];
 
     if (s && e) {
       paymentQuery.paymentDate = { $gte: s, $lte: e };
       expenseQuery.expenseDate = { $gte: s, $lte: e };
 
-      [branchDoc, payments, expenses] = await Promise.all([
+      let instPaidLoanIds: any[] = [];
+      [branchDoc, payments, expenses, instPaidLoanIds] = await Promise.all([
         branchPromise,
         Payment.find(paymentQuery).select(paymentSelect).sort({ paymentDate: 1, _id: 1 }).lean(),
-        Expense.find(expenseQuery).select(expenseSelect).populate('branchId', 'name').sort({ expenseDate: 1 }).lean()
+        Expense.find(expenseQuery).select(expenseSelect).populate('branchId', 'name').sort({ expenseDate: 1 }).lean(),
+        Installment.distinct('loanId', {
+          ...baseQuery,
+          paidAmount: { $gt: 0 },
+          status: { $nin: ['DISCOUNT', 'WAIVED'] },
+          $or: [
+            { paidDate: { $gte: s, $lte: e } },
+            { paidDate: null, dueDate: { $gte: s, $lte: e } }
+          ]
+        })
       ]);
 
-      const paidLoanIds = Array.from(new Set(payments.map((p: any) => p.loanId).filter(Boolean)));
+      const paidLoanIds = Array.from(
+        new Set([...payments.map((p: any) => p.loanId), ...instPaidLoanIds].filter(Boolean).map((id: any) => String(id)))
+      );
       if (paidLoanIds.length > 0) {
         loanQuery.$or = [
           { _id: { $in: paidLoanIds } },
@@ -1687,20 +1873,14 @@ export class ReportService {
         loanQuery.disbursedDate = { $gte: s, $lte: e };
       }
 
-      const needingInstIds = getLoanIdsNeedingInstallments(payments);
-      [loans, loanInstallments] = await Promise.all([
-        Loan.find(loanQuery)
-          .select(loanSelect)
-          .populate('customerId', 'name')
-          .populate('groupId', 'name collectionDay groupCode headCustomerId headName staffId staffName')
-          .populate('assignedStaffId', 'name')
-          .populate('branchId', 'name')
-          .sort({ disbursedDate: 1 })
-          .lean(),
-        needingInstIds.length > 0
-          ? Installment.find({ loanId: { $in: needingInstIds } }).select(instSelect).lean()
-          : Promise.resolve([])
-      ]);
+      loans = await Loan.find(loanQuery)
+        .select(loanSelect)
+        .populate('customerId', 'name')
+        .populate('groupId', 'name collectionDay groupCode headCustomerId headName staffId staffName')
+        .populate('assignedStaffId', 'name')
+        .populate('branchId', 'name')
+        .sort({ disbursedDate: 1 })
+        .lean();
     } else {
       [branchDoc, loans, payments, expenses] = await Promise.all([
         branchPromise,
@@ -1715,12 +1895,6 @@ export class ReportService {
         Payment.find(paymentQuery).select(paymentSelect).sort({ paymentDate: 1, _id: 1 }).lean(),
         Expense.find(expenseQuery).select(expenseSelect).populate('branchId', 'name').sort({ expenseDate: 1 }).lean()
       ]);
-
-      const loanIdSet = new Set(loans.map((l: any) => String(l._id)));
-      const needingInstIds = getLoanIdsNeedingInstallments(payments).filter(id => loanIdSet.has(id));
-      loanInstallments = needingInstIds.length > 0
-        ? await Installment.find({ loanId: { $in: needingInstIds } }).select(instSelect).lean()
-        : [];
     }
 
     expenses = expenses.filter((e: any) => !isTakeToCoverEntry(e));
@@ -1730,6 +1904,40 @@ export class ReportService {
       payments = payments.filter((p: any) => allowedLoanIds.has(String(p.loanId)));
       expenses = statusFilter ? [] : expenses.filter((e: any) => matchesExpenseCriteria(e, staffCriteria));
     }
+
+    const scopedLoanIds = loans.map((l: any) => l._id);
+    const isDateRange = Boolean(s && e);
+    const { payments: augmentedPayments, priorPayments: syntheticPriorPayments } = await augmentPaymentsWithLedgerReceipts(
+      baseQuery,
+      payments,
+      s,
+      e,
+      scopedLoanIds,
+      { includePriorBeforeStart: isDateRange }
+    );
+    payments = augmentedPayments.sort(
+      (a: any, b: any) => new Date(a.paymentDate || a.createdAt || 0).getTime() - new Date(b.paymentDate || b.createdAt || 0).getTime()
+    );
+
+    const priorRealPayments = (isDateRange && s && loans.length > 0)
+      ? await Payment.find({
+          loanId: { $in: scopedLoanIds },
+          isReversed: false,
+          paymentDate: { $lt: s }
+        })
+          .select(paymentSelect)
+          .sort({ paymentDate: 1, _id: 1 })
+          .lean()
+      : [];
+    const priorPayments = [...priorRealPayments, ...syntheticPriorPayments].sort(
+      (a: any, b: any) => new Date(a.paymentDate || a.createdAt || 0).getTime() - new Date(b.paymentDate || b.createdAt || 0).getTime()
+    );
+
+    const loanIdSet = new Set(loans.map((l: any) => String(l._id)));
+    const needingInstIds = getLoanIdsNeedingInstallments([...payments, ...priorPayments]).filter(id => loanIdSet.has(id));
+    const loanInstallments = needingInstIds.length > 0
+      ? await Installment.find({ loanId: { $in: needingInstIds } }).select(instSelect).lean()
+      : [];
 
     const branchName = branchDoc?.name || 'All Branches (Consolidated)';
 
@@ -1744,18 +1952,7 @@ export class ReportService {
     const instUsedMap = new Map<string, { p: number; i: number; s: number }>();
     const loanUsedMap = new Map<string, { p: number; i: number; s: number }>();
 
-    const isDateRange = Boolean(s && e);
-    if (isDateRange && s && loans.length > 0) {
-      const loanIdsList = loans.map((l: any) => l._id);
-      const priorPayments = await Payment.find({
-        loanId: { $in: loanIdsList },
-        isReversed: false,
-        paymentDate: { $lt: s }
-      })
-        .select(paymentSelect)
-        .sort({ paymentDate: 1, _id: 1 })
-        .lean();
-
+    if (isDateRange && priorPayments.length > 0) {
       const loanMapById = new Map<string, any>(loans.map((l: any) => [String(l._id), l]));
       for (const pp of priorPayments) {
         if (String((pp as any).paymentMethod || '').toUpperCase() === 'DISCOUNT') continue;
@@ -2521,8 +2718,8 @@ export class ReportService {
     return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
   }
 
-  // 6. Branch Wise Report Excel Export
-  public static async generateBranchWiseReport(allowedBranchIds?: string[]): Promise<Buffer> {
+  // 6. Branch Wise Report Shared Compiler & Excel Export
+  public static async getBranchWiseSummaryData(allowedBranchIds?: string[]) {
     const allBranches = await withTenant('PL', () => Branch.find({ active: true }).sort({ name: 1 }).lean());
     const hasMd = Boolean(getMadathukulamConnection());
     const branches = allBranches.filter((b: any) => {
@@ -2531,79 +2728,109 @@ export class ReportService {
       if (allowedBranchIds && allowedBranchIds.length > 0 && !allowedBranchIds.includes(bId)) return false;
       return true;
     });
-    const rows: any[] = [];
+    const branchStats: any[] = [];
     const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
-
-    let totalActiveBorrowersAll = 0;
-    let totalPortfolioDisbursedAll = 0;
-    let totalCollectedAll = 0;
-    let totalOutstandingAll = 0;
-    let totalExpensesAll = 0;
-    let totalLiveCashAll = 0;
-    let totalBankAll = 0;
 
     for (const b of branches) {
       await withTenant(String(b._id), async () => {
         const [loans, payments, rawExpenses, groups, ledger] = await Promise.all([
-          Loan.find({ branchId: b._id, status: { $in: [...DISBURSED_LOAN_STATUSES] } }),
-          Payment.find({ branchId: b._id, isReversed: false }),
-          Expense.find({ branchId: b._id, status: 'APPROVED' }),
-          Group.find({ branchId: b._id }),
+          Loan.find({ branchId: b._id, status: { $in: [...DISBURSED_LOAN_STATUSES] } })
+            .select('_id status principal totalPaid outstandingTotal')
+            .lean(),
+          Payment.find({ branchId: b._id, isReversed: false })
+            .select('amount paymentMethod')
+            .lean(),
+          Expense.find({ branchId: b._id, status: 'APPROVED' })
+            .select('amount category description')
+            .lean(),
+          Group.countDocuments({ branchId: b._id }),
           getFullDailyLedger(b._id, todayDateKey, true, b.code).catch(() => null)
         ]);
         const expenses = rawExpenses.filter((e: any) => !isTakeToCoverEntry(e));
 
-        const activeLoans = loans.filter(l => isActivePortfolioStatus(l.status));
-        const disbursed = loans.reduce((sum, l) => sum + (l.principal || 0), 0);
-        const collected = payments.reduce((sum, p) => sum + (p.amount || 0), 0);
-        const outstanding = activeLoans.reduce((sum, l) => sum + (l.outstandingTotal || 0), 0);
-        const overdueLoans = activeLoans.filter(l => isOverdueLoanStatus(l.status));
-        const overdueAmt = overdueLoans.reduce((sum, l) => sum + (l.outstandingTotal || 0), 0);
-        const totalExp = expenses.reduce((sum, e) => sum + (e.amount || 0), 0);
+        const activeLoans = loans.filter((l: any) => isActivePortfolioStatus(l.status));
+        const disbursed = loans.reduce((sum: number, l: any) => sum + (l.principal || 0), 0);
+        const payCollected = payments
+          .filter((p: any) => String(p.paymentMethod || '').toUpperCase() !== 'DISCOUNT')
+          .reduce((sum: number, p: any) => sum + (p.amount || 0), 0);
+        const loanCollected = loans.reduce((sum: number, l: any) => sum + (l.totalPaid || 0), 0);
+        const collected = payCollected > 0 ? Math.max(payCollected, loanCollected) : loanCollected;
+        const outstanding = activeLoans.reduce((sum: number, l: any) => sum + (l.outstandingTotal || 0), 0);
+        const overdueLoans = activeLoans.filter((l: any) => isOverdueLoanStatus(l.status));
+        const overdueAmt = overdueLoans.reduce((sum: number, l: any) => sum + (l.outstandingTotal || 0), 0);
+        const totalExp = expenses.reduce((sum: number, e: any) => sum + (e.amount || 0), 0);
         const liveCashBalance = ledger ? (ledger.closingBalance || 0) : (b.cashBalance || 0);
-        const overdueRate = outstanding > 0 ? `${Math.round((overdueAmt / outstanding) * 100)}%` : '0%';
-        const netContribution = collected - (disbursed + totalExp);
 
-        totalActiveBorrowersAll += activeLoans.length;
-        totalPortfolioDisbursedAll += disbursed;
-        totalCollectedAll += collected;
-        totalOutstandingAll += outstanding;
-        totalExpensesAll += totalExp;
-        totalLiveCashAll += liveCashBalance;
-        totalBankAll += b.bankBalance || 0;
-
-        rows.push({
-          'Branch Code': b.code,
-          'Branch Name': b.name,
-          'Cash In Hand (₹)': liveCashBalance,
-          'Bank Balance (₹)': b.bankBalance || 0,
-          'Active Groups': groups.length,
-          'Active Borrowers': activeLoans.length,
-          'Total Disbursed (₹)': disbursed,
-          'Total Collected (₹)': collected,
-          'Total Outstanding (₹)': outstanding,
-          'Overdue Amount (₹)': overdueAmt,
-          'Overdue %': overdueRate,
-          'Operating Expenses (₹)': totalExp,
-          'Net Operational Balance (₹)': netContribution
+        branchStats.push({
+          branchId: b._id,
+          code: b.code,
+          name: b.name,
+          address: b.address,
+          phone: b.phone,
+          cashBalance: liveCashBalance,
+          bankBalance: b.bankBalance || 0,
+          groupsCount: groups,
+          borrowersCount: activeLoans.length,
+          disbursedAmount: disbursed,
+          collectedAmount: collected,
+          outstandingAmount: outstanding,
+          overdueAmount: overdueAmt,
+          overduePercent: outstanding > 0 ? Math.round((overdueAmt / outstanding) * 100) : 0,
+          expensesAmount: totalExp,
+          netBalance: collected - (disbursed + totalExp)
         });
       });
     }
 
+    const consolidated = {
+      totalBranches: branches.length,
+      totalGroups: branchStats.reduce((sum, b) => sum + b.groupsCount, 0),
+      totalBorrowers: branchStats.reduce((sum, b) => sum + b.borrowersCount, 0),
+      totalDisbursed: branchStats.reduce((sum, b) => sum + b.disbursedAmount, 0),
+      totalCollected: branchStats.reduce((sum, b) => sum + b.collectedAmount, 0),
+      totalOutstanding: branchStats.reduce((sum, b) => sum + b.outstandingAmount, 0),
+      totalOverdue: branchStats.reduce((sum, b) => sum + b.overdueAmount, 0),
+      totalExpenses: branchStats.reduce((sum, b) => sum + b.expensesAmount, 0),
+      totalCashBalance: branchStats.reduce((sum, b) => sum + b.cashBalance, 0),
+      totalBankBalance: branchStats.reduce((sum, b) => sum + b.bankBalance, 0)
+    };
+
+    return { branches: branchStats, consolidated };
+  }
+
+  public static async generateBranchWiseReport(allowedBranchIds?: string[]): Promise<Buffer> {
+    const { branches: branchStats, consolidated } = await this.getBranchWiseSummaryData(allowedBranchIds);
+
+    const rows: any[] = branchStats.map((b: any) => ({
+      'Branch Code': b.code,
+      'Branch Name': b.name,
+      'Cash In Hand (₹)': b.cashBalance,
+      'Bank Balance (₹)': b.bankBalance,
+      'Active Groups': b.groupsCount,
+      'Active Borrowers': b.borrowersCount,
+      'Total Disbursed (₹)': b.disbursedAmount,
+      'Total Collected (₹)': b.collectedAmount,
+      'Total Outstanding (₹)': b.outstandingAmount,
+      'Overdue Amount (₹)': b.overdueAmount,
+      'Overdue %': `${b.overduePercent}%`,
+      'Operating Expenses (₹)': b.expensesAmount,
+      'Net Operational Balance (₹)': b.netBalance
+    }));
+
     rows.push({
       'Branch Code': 'CONSOLIDATED',
       'Branch Name': 'ALL BRANCHES CONSOLIDATED',
-      'Cash In Hand (₹)': totalLiveCashAll,
-      'Bank Balance (₹)': totalBankAll,
-      'Active Groups': rows.reduce((sum, r) => sum + (r['Active Groups'] || 0), 0),
-      'Active Borrowers': totalActiveBorrowersAll,
-      'Total Disbursed (₹)': totalPortfolioDisbursedAll,
-      'Total Collected (₹)': totalCollectedAll,
-      'Total Outstanding (₹)': totalOutstandingAll,
-      'Overdue Amount (₹)': rows.reduce((sum, r) => sum + (r['Overdue Amount (₹)'] || 0), 0),
-      'Overdue %': totalOutstandingAll > 0 ? `${Math.round((rows.reduce((sum, r) => sum + (r['Overdue Amount (₹)'] || 0), 0) / totalOutstandingAll) * 100)}%` : '0%',
-      'Operating Expenses (₹)': totalExpensesAll,
-      'Net Operational Balance (₹)': totalCollectedAll - (totalPortfolioDisbursedAll + totalExpensesAll)
+      'Cash In Hand (₹)': consolidated.totalCashBalance,
+      'Bank Balance (₹)': consolidated.totalBankBalance,
+      'Active Groups': consolidated.totalGroups,
+      'Active Borrowers': consolidated.totalBorrowers,
+      'Total Disbursed (₹)': consolidated.totalDisbursed,
+      'Total Collected (₹)': consolidated.totalCollected,
+      'Total Outstanding (₹)': consolidated.totalOutstanding,
+      'Overdue Amount (₹)': consolidated.totalOverdue,
+      'Overdue %': consolidated.totalOutstanding > 0 ? `${Math.round((consolidated.totalOverdue / consolidated.totalOutstanding) * 100)}%` : '0%',
+      'Operating Expenses (₹)': consolidated.totalExpenses,
+      'Net Operational Balance (₹)': consolidated.totalCollected - (consolidated.totalDisbursed + consolidated.totalExpenses)
     });
 
     const wb = XLSX.utils.book_new();

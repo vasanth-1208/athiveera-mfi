@@ -8,7 +8,7 @@ import {
   getRequestTargetBranchId,
   requirePagePermission
 } from '../middleware/roles';
-import { attachBranchRef, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
+import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { withTenant } from '../config/tenantContext';
 
 const router = Router();
@@ -187,11 +187,12 @@ router.put('/:id/review', requirePagePermission('enquiries', 'EDIT'), async (req
       return;
     }
 
-    const enquiry = await Enquiry.findById(req.params.id);
-    if (!enquiry) {
+    const located = await findTenantForId<any>(() => Enquiry.findById(req.params.id));
+    if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Enquiry not found' });
       return;
     }
+    const enquiry = located.doc;
 
     if (!assertBranchActionPermission(req, res, 'enquiries', 'EDIT', enquiry.branchId)) return;
 
@@ -209,7 +210,7 @@ router.put('/:id/review', requirePagePermission('enquiries', 'EDIT'), async (req
     enquiry.reviewedByName = reviewerName;
     enquiry.reviewedAt = new Date();
 
-    await enquiry.save();
+    await withTenant(located.tenant, () => enquiry.save());
 
     res.json({
       success: true,
@@ -239,11 +240,12 @@ router.post('/:id/member-kyc', requirePagePermission('enquiries', 'EDIT'), async
       totalGroupMembers
     } = req.body;
 
-    const enquiry = await Enquiry.findById(req.params.id);
-    if (!enquiry) {
+    const located = await findTenantForId<any>(() => Enquiry.findById(req.params.id));
+    if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Enquiry not found' });
       return;
     }
+    const enquiry = located.doc;
 
     if (!assertBranchActionPermission(req, res, 'enquiries', 'EDIT', enquiry.branchId)) return;
 
@@ -377,7 +379,7 @@ router.post('/:id/member-kyc', requirePagePermission('enquiries', 'EDIT'), async
       enquiry.status = 'APPROVED';
     }
 
-    await enquiry.save();
+    await withTenant(located.tenant, () => enquiry.save());
 
     res.json({
       success: true,
@@ -398,11 +400,12 @@ router.post('/:id/member-kyc', requirePagePermission('enquiries', 'EDIT'), async
 // DELETE /api/enquiries/:id/member/:memberIndex - Remove a member from the group KYC (Requires DELETE permission)
 router.delete('/:id/member/:memberIndex', requirePagePermission('enquiries', 'DELETE'), async (req: Request, res: Response) => {
   try {
-    const enquiry = await Enquiry.findById(req.params.id);
-    if (!enquiry) {
+    const located = await findTenantForId<any>(() => Enquiry.findById(req.params.id));
+    if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Enquiry not found' });
       return;
     }
+    const enquiry = located.doc;
 
     if (!assertBranchActionPermission(req, res, 'enquiries', 'DELETE', enquiry.branchId)) return;
 
@@ -423,8 +426,10 @@ router.delete('/:id/member/:memberIndex', requirePagePermission('enquiries', 'DE
 
     const memberIdx = Number(req.params.memberIndex);
     let remainingMembers: any[] = [];
+    let memberExisted = false;
     if (enquiry.kyc && Array.isArray(enquiry.kyc.members)) {
       const plainMembers = enquiry.kyc.members.map((m: any) => (m.toObject ? m.toObject() : m));
+      memberExisted = plainMembers.some((m: any) => m.memberIndex === memberIdx);
       remainingMembers = plainMembers
         .filter((m: any) => m.memberIndex !== memberIdx)
         .map((m: any) => ({
@@ -435,7 +440,9 @@ router.delete('/:id/member/:memberIndex', requirePagePermission('enquiries', 'DE
       enquiry.kyc.members = remainingMembers;
     }
 
-    enquiry.membersCount = Math.max(1, (enquiry.membersCount || 1) - 1);
+    if (memberExisted) {
+      enquiry.membersCount = Math.max(1, (enquiry.membersCount || 1) - 1);
+    }
     if (remainingMembers.length > 0) {
       enquiry.kyc!.smartCardNumber = remainingMembers[0].smartCardNumber || '';
       enquiry.kyc!.aadharNumber = remainingMembers[0].aadharNumber || '';
@@ -444,7 +451,7 @@ router.delete('/:id/member/:memberIndex', requirePagePermission('enquiries', 'DE
     }
 
     // Check if all remaining members have all 7 mandatory fields verified
-    const verifiedMembers = remainingMembers.filter(m =>
+    const verifiedMembers = remainingMembers.filter((m: any) =>
       m.memberName && m.spouseName && m.nomineeName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber
     );
     const isAllCompleted = verifiedMembers.length >= enquiry.membersCount && remainingMembers.length > 0;
@@ -455,7 +462,7 @@ router.delete('/:id/member/:memberIndex', requirePagePermission('enquiries', 'DE
       enquiry.status = 'APPROVED';
     }
 
-    await enquiry.save();
+    await withTenant(located.tenant, () => enquiry.save());
 
     res.json({
       success: true,
@@ -477,11 +484,12 @@ router.post('/:id/kyc', requirePagePermission('enquiries', 'EDIT'), async (req: 
   try {
     const { members, smartCardNumber, aadharNumber, voterIdNumber, panNumber, remarks } = req.body;
 
-    const enquiry = await Enquiry.findById(req.params.id);
-    if (!enquiry) {
+    const located = await findTenantForId<any>(() => Enquiry.findById(req.params.id));
+    if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Enquiry not found' });
       return;
     }
+    const enquiry = located.doc;
 
     if (!assertBranchActionPermission(req, res, 'enquiries', 'EDIT', enquiry.branchId)) return;
 
@@ -586,7 +594,7 @@ router.post('/:id/kyc', requirePagePermission('enquiries', 'EDIT'), async (req: 
       enquiry.status = 'APPROVED';
     }
 
-    await enquiry.save();
+    await withTenant(located.tenant, () => enquiry.save());
 
     res.json({
       success: true,
@@ -606,18 +614,19 @@ router.post('/:id/kyc', requirePagePermission('enquiries', 'EDIT'), async (req: 
 // Delete enquiry (Requires DELETE permission)
 router.delete('/:id', requirePagePermission('enquiries', 'DELETE'), async (req: Request, res: Response) => {
   try {
-    const enquiry = await Enquiry.findById(req.params.id);
-    if (!enquiry) {
+    const located = await findTenantForId<any>(() => Enquiry.findById(req.params.id));
+    if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Enquiry not found' });
       return;
     }
+    const enquiry = located.doc;
     if (!assertBranchActionPermission(req, res, 'enquiries', 'DELETE', enquiry.branchId)) return;
 
     if ((enquiry as any).convertedToLoanId) {
       res.status(400).json({ success: false, message: 'Cannot modify an enquiry that has already been converted to a loan' });
       return;
     }
-    await Enquiry.findByIdAndDelete(req.params.id);
+    await withTenant(located.tenant, () => Enquiry.findByIdAndDelete(req.params.id));
     res.json({ success: true, message: 'Enquiry deleted' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

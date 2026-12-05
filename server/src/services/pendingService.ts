@@ -136,7 +136,7 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
     batchInstQuery.dueDate = { $gte: sDate, $lte: eDate };
   }
 
-  const [batchFollowUps, batchInsts, lastDueAgg, allLoanInsts] = await Promise.all([
+  const [batchFollowUps, batchInsts, instLoanSummaryAgg] = await Promise.all([
     candidateLoanIds.length > 0
       ? FollowUp.find({ loanId: { $in: candidateLoanIds } }).lean()
       : [],
@@ -146,32 +146,24 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
     candidateLoanIds.length > 0
       ? Installment.aggregate([
           { $match: { loanId: { $in: candidateLoanIds } } },
-          { $group: { _id: '$loanId', lastDueDate: { $max: '$dueDate' } } }
+          {
+            $group: {
+              _id: '$loanId',
+              lastDueDate: { $max: '$dueDate' },
+              totalAllocSavings: { $sum: { $ifNull: ['$allocatedSavings', 0] } }
+            }
+          }
         ])
-      : [],
-    candidateLoanIds.length > 0
-      ? Installment.find({ loanId: { $in: candidateLoanIds }, paidAmount: { $gt: 0 } })
-          .select('loanId paidAmount allocatedPrincipal allocatedInterest allocatedSavings')
-          .lean()
       : []
   ]);
 
-  const collectedSavingsByLoan = new Map<string, number>();
-  for (const i of allLoanInsts) {
-    const lid = String(i.loanId);
-    const paid = Number(i.paidAmount) || 0;
-    const p = Number(i.allocatedPrincipal) || 0;
-    const intr = Number(i.allocatedInterest) || 0;
-    const s = Number(i.allocatedSavings) || 0;
-    const savCollected = Math.min(Math.max(0, paid - p - intr), s);
-    if (savCollected > 0) {
-      collectedSavingsByLoan.set(lid, (collectedSavingsByLoan.get(lid) || 0) + savCollected);
-    }
+  const allocSavingsByLoan = new Map<string, number>();
+  const lastDueByLoanId = new Map<string, Date | null>();
+  for (const r of instLoanSummaryAgg as any[]) {
+    const lid = String(r._id);
+    lastDueByLoanId.set(lid, r.lastDueDate || null);
+    allocSavingsByLoan.set(lid, Number(r.totalAllocSavings) || 0);
   }
-
-  const lastDueByLoanId = new Map<string, Date | null>(
-    lastDueAgg.map((r: any) => [String(r._id), r.lastDueDate || null])
-  );
 
   const followUpByLoanId = new Map<string, any>();
   for (const f of batchFollowUps) {
@@ -227,7 +219,8 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
       }
     }
 
-    const totalSavings = collectedSavingsByLoan.get(String(ol._id)) || 0;
+    const loanSavAmt = Number((ol as any).savingsAmount) || 0;
+    const totalSavings = loanSavAmt > 0 ? loanSavAmt : (allocSavingsByLoan.get(String(ol._id)) || 0);
     const balancePending = Math.max(0, actualPending - totalSavings);
 
     const isBadDebt = ol.status === 'BAD_DEBT' || f?.status === 'BAD_DEBT' || overdueInsts.some(i => i.status === 'BAD_DEBT');
@@ -250,6 +243,7 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
       groupName: g?.name || f?.groupName || 'Group',
       collectionDay: cDay,
       repaymentFrequency: ol.repaymentFrequency || (cDay === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY'),
+      principal: Number(ol.principal || 0),
       actualPending,
       totalSavings,
       balancePending,
@@ -426,7 +420,7 @@ export async function getPendingOverdueSummary(branchId?: any): Promise<{ totalA
   const candidateLoanIds = candidateLoans.map(l => l._id);
   const candidateCustIds = candidateLoans.map(l => l.customerId).filter(Boolean);
 
-  const [instTotalsAgg, batchFollowUps, paidSavInsts] = await Promise.all([
+  const [instTotalsAgg, batchFollowUps, allocSavAgg] = await Promise.all([
     Installment.aggregate([
       {
         $match: {
@@ -447,9 +441,15 @@ export async function getPendingOverdueSummary(branchId?: any): Promise<{ totalA
     FollowUp.find({ loanId: { $in: candidateLoanIds } })
       .select('loanId actualPending')
       .lean(),
-    Installment.find({ loanId: { $in: candidateLoanIds }, paidAmount: { $gt: 0 } })
-      .select('loanId paidAmount allocatedPrincipal allocatedInterest allocatedSavings')
-      .lean()
+    Installment.aggregate([
+      { $match: { loanId: { $in: candidateLoanIds } } },
+      {
+        $group: {
+          _id: '$loanId',
+          totalAllocSavings: { $sum: { $ifNull: ['$allocatedSavings', 0] } }
+        }
+      }
+    ])
   ]);
 
   const instPendingByLoan = new Map<string, number>();
@@ -462,11 +462,9 @@ export async function getPendingOverdueSummary(branchId?: any): Promise<{ totalA
     if (f.loanId) followUpByLoanId.set(String(f.loanId), f);
   }
 
-  const collectedSavByLoan = new Map<string, number>();
-  for (const i of paidSavInsts) {
-    const lid = String(i.loanId);
-    const sav = Math.min(Math.max(0, (i.paidAmount || 0) - (i.allocatedPrincipal || 0) - (i.allocatedInterest || 0)), i.allocatedSavings || 0);
-    if (sav > 0) collectedSavByLoan.set(lid, (collectedSavByLoan.get(lid) || 0) + sav);
+  const allocSavByLoan = new Map<string, number>();
+  for (const row of allocSavAgg as any[]) {
+    allocSavByLoan.set(String(row._id), Number(row.totalAllocSavings) || 0);
   }
 
   let totalActualPending = 0;
@@ -483,7 +481,8 @@ export async function getPendingOverdueSummary(branchId?: any): Promise<{ totalA
         continue;
       }
     }
-    const totalSavings = collectedSavByLoan.get(lid) || 0;
+    const loanSav = Number((ol as any).savingsAmount) || 0;
+    const totalSavings = loanSav > 0 ? loanSav : (allocSavByLoan.get(lid) || 0);
     totalActualPending += actualPending;
     totalBalancePending += Math.max(0, actualPending - totalSavings);
   }

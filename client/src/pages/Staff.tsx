@@ -70,7 +70,8 @@ export const Staff: React.FC = () => {
     name: '',
     role: 'COLLECTION_STAFF' as 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF',
     branchId: '',
-    phone: ''
+    phone: '',
+    collectionsViewMode: 'MODERN' as 'MODERN' | 'CLASSIC'
   });
 
   // Edit / Reset Password Modal State
@@ -82,7 +83,8 @@ export const Staff: React.FC = () => {
     branchId: '',
     phone: '',
     password: '',
-    active: true
+    active: true,
+    collectionsViewMode: 'MODERN' as 'MODERN' | 'CLASSIC'
   });
 
   // Dynamic Per-Branch 4-Level Permissions Modal State
@@ -90,6 +92,7 @@ export const Staff: React.FC = () => {
   const [branchPermsMap, setBranchPermsMap] = useState<BranchPermissionsMap>({});
   const [activePermBranchId, setActivePermBranchId] = useState<string>('');
   const [applyToAllRole, setApplyToAllRole] = useState<boolean>(false);
+  const [permCollectionsViewMode, setPermCollectionsViewMode] = useState<'MODERN' | 'CLASSIC'>('MODERN');
 
   const { data, isLoading } = useQuery({
     queryKey: ['usersDirectory'],
@@ -102,7 +105,7 @@ export const Staff: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
       queryClient.invalidateQueries({ queryKey: ['staffList'] });
       setIsCreateOpen(false);
-      setCreateForm({ username: '', password: '', name: '', role: 'COLLECTION_STAFF', branchId: '', phone: '' });
+      setCreateForm({ username: '', password: '', name: '', role: 'COLLECTION_STAFF', branchId: '', phone: '', collectionsViewMode: 'MODERN' });
     },
     onError: (err: any) => {
       alert(err.message || 'Failed to create staff account');
@@ -115,12 +118,31 @@ export const Staff: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
       queryClient.invalidateQueries({ queryKey: ['staffList'] });
       if (currentUserId && String(variables.id) === String(currentUserId)) {
+        if (variables.data?.collectionsViewMode) {
+          updateUserLocally({ collectionsViewMode: variables.data.collectionsViewMode });
+        }
         refreshUser();
       }
       setEditingUser(null);
     },
     onError: (err: any) => {
       alert(err.message || 'Failed to update staff account');
+    }
+  });
+
+  const toggleViewModeMutation = useMutation({
+    mutationFn: ({ id, mode }: { id: string; mode: 'MODERN' | 'CLASSIC' }) =>
+      api.updateUser(id, { collectionsViewMode: mode }),
+    onSuccess: (_res, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
+      queryClient.invalidateQueries({ queryKey: ['staffList'] });
+      if (currentUserId && String(variables.id) === String(currentUserId)) {
+        updateUserLocally({ collectionsViewMode: variables.mode });
+        refreshUser();
+      }
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to switch collections view mode');
     }
   });
 
@@ -157,7 +179,8 @@ export const Staff: React.FC = () => {
       branchId: user.branchId ? (user.branchId._id || user.branchId) : '',
       phone: user.phone || '',
       password: '',
-      active: user.active !== false
+      active: user.active !== false,
+      collectionsViewMode: user.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN'
     });
   };
 
@@ -181,7 +204,8 @@ export const Staff: React.FC = () => {
       role: effectiveRole,
       branchId: effectiveBranchId,
       phone: editForm.phone,
-      active: editForm.active
+      active: editForm.active,
+      collectionsViewMode: editForm.collectionsViewMode
     };
     if (editForm.password.trim()) {
       payload.password = editForm.password.trim();
@@ -197,6 +221,7 @@ export const Staff: React.FC = () => {
     setBranchPermsMap(matrix);
     setActivePermBranchId(firstTab);
     setApplyToAllRole(false);
+    setPermCollectionsViewMode(u.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN');
   };
 
   const setPagePermissionLevel = (branchId: string, pageKey: string, level: PermissionLevel) => {
@@ -254,11 +279,13 @@ export const Staff: React.FC = () => {
         return api.updateRolePermissions({
           role: permissionsUser.role,
           branchPermissions: branchPermsMap,
+          collectionsViewMode: permCollectionsViewMode,
           ...(targetUserBranch ? { branchId: targetUserBranch } : {})
         });
       }
       return api.updateUser(permissionsUser._id, {
-        branchPermissions: branchPermsMap
+        branchPermissions: branchPermsMap,
+        collectionsViewMode: permCollectionsViewMode
       });
     },
     onSuccess: (res: any) => {
@@ -269,7 +296,7 @@ export const Staff: React.FC = () => {
         const isSameRole = applyToAllRole && user?.role === permissionsUser.role;
 
         if (isCurrent || isSameRole) {
-          updateUserLocally({ branchPermissions: branchPermsMap });
+          updateUserLocally({ branchPermissions: branchPermsMap, collectionsViewMode: permCollectionsViewMode });
         }
         refreshUser();
       }
@@ -494,13 +521,14 @@ export const Staff: React.FC = () => {
                     )}
                   </div>
                 </th>
+                <th className="px-4 py-3 text-center">Collections UI</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ece3d4] dark:divide-[#3d2719]">
               {isLoading ? (
                 <tr>
-                  <td colSpan={7} className="text-center py-10 text-stone-400 dark:text-stone-500 font-medium">Loading user accounts...</td>
+                  <td colSpan={8} className="text-center py-10 text-stone-400 dark:text-stone-500 font-medium">Loading user accounts...</td>
                 </tr>
               ) : sortedUsers.length > 0 ? (
                 sortedUsers.map((u: any) => {
@@ -553,6 +581,40 @@ export const Staff: React.FC = () => {
                           <span>{u.active ? 'ACTIVE' : 'INACTIVE'}</span>
                         </span>
                       </td>
+                      <td className="px-4 py-3 text-center">
+                        {(() => {
+                          const viewMode: 'MODERN' | 'CLASSIC' = u.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN';
+                          const canToggleView = !isReadOnly && canEdit && rowCaps.canEdit && (
+                            isAdmin
+                            || isSelf
+                            || (u.role !== 'MAIN_ADMIN' && u.role !== 'BRANCH_ADMIN')
+                          );
+                          const nextMode: 'MODERN' | 'CLASSIC' = viewMode === 'CLASSIC' ? 'MODERN' : 'CLASSIC';
+                          return canToggleView ? (
+                            <button
+                              type="button"
+                              disabled={toggleViewModeMutation.isPending}
+                              onClick={() => toggleViewModeMutation.mutate({ id: u._id, mode: nextMode })}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black border transition cursor-pointer disabled:opacity-50 ${
+                                viewMode === 'MODERN'
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100'
+                                  : 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700 hover:bg-amber-200'
+                              }`}
+                              title={`Click to switch Collections UI to ${nextMode === 'MODERN' ? 'Modern (Pay Accordion)' : 'Classic (Expanded Tables + Batch Pay)'}`}
+                            >
+                              <span>{viewMode === 'MODERN' ? 'Modern' : 'Classic'}</span>
+                            </button>
+                          ) : (
+                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                              viewMode === 'MODERN'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-amber-50 text-amber-900 border-amber-200'
+                            }`}>
+                              {viewMode === 'MODERN' ? 'Modern' : 'Classic'}
+                            </span>
+                          );
+                        })()}
+                      </td>
                       <td className="px-4 py-3 text-right">
                         {!hasAnyAction ? (
                           <span className="text-stone-400 dark:text-stone-500 font-mono text-[11px]">Read-Only</span>
@@ -599,7 +661,7 @@ export const Staff: React.FC = () => {
                 })
               ) : (
                 <tr>
-                  <td colSpan={7} className="text-center py-10 text-slate-400 dark:text-stone-500">
+                  <td colSpan={8} className="text-center py-10 text-slate-400 dark:text-stone-500">
                     No matching users found
                   </td>
                 </tr>
@@ -697,6 +759,26 @@ export const Staff: React.FC = () => {
                   placeholder="+91 9500485596"
                   className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#ded3be] dark:border-[#442a1b] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl font-mono focus:outline-none focus:border-amber-500"
                 />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Collections Page View</label>
+                <div className="inline-flex items-center gap-1 bg-[#f6f0e4] dark:bg-[#2a1a10] p-1 rounded-xl border border-[#ded3be] dark:border-[#442a1b]">
+                  {(['MODERN', 'CLASSIC'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setCreateForm({ ...createForm, collectionsViewMode: mode })}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        createForm.collectionsViewMode === mode
+                          ? 'bg-[#251b14] text-amber-300 shadow-xs'
+                          : 'text-stone-600 dark:text-stone-300 hover:bg-white/60'
+                      }`}
+                    >
+                      {mode === 'MODERN' ? 'Modern (Default)' : 'Classic View'}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be] dark:border-[#442a1b]">
@@ -822,6 +904,26 @@ export const Staff: React.FC = () => {
                 <label htmlFor="userActiveToggle" className="font-semibold text-slate-700 dark:text-stone-300 cursor-pointer">
                   Account is Active (uncheck to deactivate access)
                 </label>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Collections Route View Mode</label>
+                <div className="inline-flex items-center gap-1 bg-[#f6f0e4] dark:bg-[#2a1a10] p-1 rounded-xl border border-[#ded3be] dark:border-[#442a1b]">
+                  {(['MODERN', 'CLASSIC'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setEditForm({ ...editForm, collectionsViewMode: mode })}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        editForm.collectionsViewMode === mode
+                          ? 'bg-[#251b14] text-amber-300 shadow-xs'
+                          : 'text-stone-600 dark:text-stone-300 hover:bg-white/60'
+                      }`}
+                    >
+                      {mode === 'MODERN' ? 'Modern (Pay Accordion)' : 'Classic (Open Tables)'}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#ded3be] dark:border-[#442a1b]">
@@ -1108,8 +1210,37 @@ export const Staff: React.FC = () => {
                 })}
               </div>
 
-              {/* Bulk Role Option & Footer Submit */}
+              {/* Bulk Role Option, Collections Layout Mode & Footer Submit */}
               <div className="pt-3 border-t border-[#ded3be] dark:border-[#442a1b] shrink-0 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-[#fcf9f2] dark:bg-[#2a1a10] border border-[#ded3be] dark:border-[#442a1b]">
+                  <div>
+                    <span className="font-bold text-stone-900 dark:text-stone-100 block text-xs">
+                      Collections Page Layout Mode
+                    </span>
+                    <span className="text-[10px] text-stone-500 dark:text-stone-400">
+                      Modern starts groups collapsed with Pay / Paid; Classic keeps tables expanded with Collect Full Group.
+                    </span>
+                  </div>
+                  <div className="inline-flex items-center gap-1 bg-white dark:bg-[#19110a] p-1 rounded-xl border border-[#ded3be] dark:border-[#523321] shrink-0">
+                    {(['MODERN', 'CLASSIC'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setPermCollectionsViewMode(mode)}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                          permCollectionsViewMode === mode
+                            ? mode === 'MODERN'
+                              ? 'bg-emerald-700 text-white shadow-xs'
+                              : 'bg-amber-600 text-stone-950 shadow-xs'
+                            : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-[#2a1b12]'
+                        }`}
+                      >
+                        {mode === 'MODERN' ? 'Modern (Default)' : 'Classic'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <label className="flex items-center gap-2 p-2.5 rounded-xl bg-orange-50/70 dark:bg-[#2c180e] border border-orange-300 dark:border-amber-700/60 text-orange-950 dark:text-amber-200 cursor-pointer">
                   <input
                     type="checkbox"

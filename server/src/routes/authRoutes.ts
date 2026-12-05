@@ -184,7 +184,8 @@ router.post('/login', async (req: Request, res: Response) => {
         branch: branchObj && typeof branchObj === 'object' ? branchObj : null,
         phone: user.phone,
         allowedPages: user.allowedPages || [],
-        branchPermissions: user.branchPermissions || {}
+        branchPermissions: user.branchPermissions || {},
+        collectionsViewMode: user.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN'
       }
     });
   } catch (error: any) {
@@ -215,7 +216,8 @@ router.get('/me', authenticate, async (req: Request, res: Response) => {
         branch: branchObj && typeof branchObj === 'object' ? branchObj : null,
         phone: user.phone,
         allowedPages: user.allowedPages || [],
-        branchPermissions: user.branchPermissions || {}
+        branchPermissions: user.branchPermissions || {},
+        collectionsViewMode: user.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN'
       }
     });
   } catch (error: any) {

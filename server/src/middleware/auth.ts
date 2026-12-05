@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { ENV } from '../config/env';
-import { BranchPermissionsMap, User, UserRole } from '../models/User';
+import { BranchPermissionsMap, CollectionsViewMode, User, UserRole } from '../models/User';
 import { updateTenantContext, withTenant } from '../config/tenantContext';
 import { canUserAccessBranch, extractBranchIdString } from '../utils/permissions';
 import { getCachedActiveBranches } from '../utils/branchScope';
@@ -15,6 +15,7 @@ export interface AuthUser {
   branchId: string | null;
   allowedPages?: string[];
   branchPermissions?: BranchPermissionsMap;
+  collectionsViewMode?: CollectionsViewMode;
 }
 
 declare global {
@@ -31,6 +32,7 @@ interface CachedUserAuth {
   branchId: string | null;
   allowedPages: string[];
   branchPermissions: BranchPermissionsMap;
+  collectionsViewMode: CollectionsViewMode;
   expiresAt: number;
 }
 
@@ -68,7 +70,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     const now = Date.now();
     if (!cached || cached.expiresAt <= now) {
       const dbUser = await withTenant('PL', () =>
-        User.findById(userId).select('active role branchId allowedPages branchPermissions').lean()
+        User.findById(userId).select('active role branchId allowedPages branchPermissions collectionsViewMode').lean()
       );
       if (!dbUser) {
         USER_AUTH_CACHE.delete(userId);
@@ -84,6 +86,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
           dbUser.branchPermissions && typeof dbUser.branchPermissions === 'object'
             ? dbUser.branchPermissions
             : {},
+        collectionsViewMode: dbUser.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN',
         expiresAt: now + AUTH_CACHE_TTL_MS
       };
       USER_AUTH_CACHE.set(userId, cached);
@@ -98,6 +101,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       decoded.branchId = cached.branchId;
       decoded.allowedPages = cached.allowedPages;
       decoded.branchPermissions = cached.branchPermissions;
+      decoded.collectionsViewMode = cached.collectionsViewMode;
     }
 
     req.user = decoded;

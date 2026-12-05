@@ -1,12 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { 
-  Phone, 
-  MessageSquare, 
-  Search, 
-  Filter, 
-  ArrowUp, 
-  ArrowDown, 
+import {
+  Phone,
+  MessageSquare,
+  Search,
+  ArrowUp,
+  ArrowDown,
   ArrowUpDown,
   ChevronLeft,
   ChevronRight,
@@ -26,11 +25,13 @@ import { isMonthlyLoan } from '../utils/scheduleLabel';
 
 const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
 
-const GlassPendingTableSkeleton: React.FC = () => (
+export type PendingPageMode = 'LIVE_OD' | 'CLOSED_OD' | 'BAD_DEBT';
+
+const GlassPendingTableSkeleton: React.FC<{ colSpan: number }> = ({ colSpan }) => (
   <>
     {[1, 2, 3, 4, 5, 6].map((rowIdx) => (
       <tr key={rowIdx} className="border-b border-[#ece3d4]/70 dark:border-amber-900/20 animate-pulse">
-        <td colSpan={12} className="px-4 py-3.5">
+        <td colSpan={colSpan} className="px-4 py-3.5">
           <div className="flex items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="h-3.5 w-28 bg-stone-300 dark:bg-stone-700 rounded-md" />
@@ -39,8 +40,6 @@ const GlassPendingTableSkeleton: React.FC = () => (
             <div className="h-3.5 w-24 bg-stone-200 dark:bg-stone-800 rounded-md" />
             <div className="h-6 w-20 bg-stone-200 dark:bg-stone-800 rounded-lg hidden md:block" />
             <div className="h-4 w-16 bg-rose-500/20 rounded-md" />
-            <div className="h-4 w-16 bg-emerald-500/20 rounded-md" />
-            <div className="h-4 w-20 bg-amber-500/20 rounded-md" />
             <div className="h-6 w-16 bg-stone-200 dark:bg-stone-800 rounded-lg" />
             <div className="h-7 w-20 bg-amber-500/20 rounded-xl" />
           </div>
@@ -50,21 +49,60 @@ const GlassPendingTableSkeleton: React.FC = () => (
   </>
 );
 
-export const Pending: React.FC = () => {
+const MODE_META: Record<PendingPageMode, {
+  pageKey: 'pending' | 'overdue' | 'bad-debts';
+  title: string;
+  subtitle: string;
+  countTitle: string;
+  countSubtitle: string;
+  emptyLabel: string;
+  footerLabel: string;
+}> = {
+  LIVE_OD: {
+    pageKey: 'pending',
+    title: 'Pending',
+    subtitle: 'Live overdue borrower follow-ups and pending active loan dues across weekday routes',
+    countTitle: 'Pending Accounts',
+    countSubtitle: 'Last installment date not crossed',
+    emptyLabel: 'pending',
+    footerLabel: 'Pending Accounts'
+  },
+  CLOSED_OD: {
+    pageKey: 'overdue',
+    title: 'Overdue',
+    subtitle: 'Post-maturity closed overdue tracking, savings reconciliation, and staff recovery logs',
+    countTitle: 'Overdue Accounts',
+    countSubtitle: 'Last installment date crossed',
+    emptyLabel: 'overdue',
+    footerLabel: 'Overdue Accounts'
+  },
+  BAD_DEBT: {
+    pageKey: 'bad-debts',
+    title: 'Bad Debts',
+    subtitle: 'Chronic and written-off delinquency recovery accounts across weekday routes',
+    countTitle: 'Bad Debts Accounts',
+    countSubtitle: 'Unrecoverable / non-accruing',
+    emptyLabel: 'bad debt',
+    footerLabel: 'Bad Debts Accounts'
+  }
+};
+
+export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE_OD' }) => {
   const { selectedBranchId } = useBranch();
   const { user } = useAuth();
-  const { canEdit: pageCanEdit } = usePagePermission('pending');
+  const meta = MODE_META[mode];
+  const isLiveOdPage = mode === 'LIVE_OD';
+  const { canEdit: pageCanEdit } = usePagePermission(meta.pageKey);
   const queryClient = useQueryClient();
   const [selectedDay, setSelectedDay] = useState('ALL');
   const [staffFilter, setStaffFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'LIVE_OD' | 'CLOSED_OD' | 'BAD_DEBT'>('ALL');
+  const statusFilter = mode;
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
   const [selectedFollowUp, setSelectedFollowUp] = useState<any | null>(null);
   const [remarks, setRemarks] = useState('');
   const [nextDate, setNextDate] = useState('');
-  const [amountPaidNow, setAmountPaidNow] = useState('');
-  const [actionStatus, setActionStatus] = useState<'RESOLVED' | 'PARTIAL' | 'LIVE_OD' | 'CLOSED_OD' | 'BAD_DEBT'>('LIVE_OD');
+  const [actionStatus, setActionStatus] = useState<'LIVE_OD' | 'CLOSED_OD' | 'BAD_DEBT' | 'OVERDUE'>(mode);
   const [followUpError, setFollowUpError] = useState<string | null>(null);
   const [sortCol, setSortCol] = useState<string>('customerName');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -73,7 +111,7 @@ export const Pending: React.FC = () => {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [selectedDay, statusFilter, staffFilter, debouncedSearch, pageSize, selectedBranchId]);
+  }, [selectedDay, mode, staffFilter, debouncedSearch, pageSize, selectedBranchId]);
 
   const handleSort = (col: string) => {
     if (sortCol === col) {
@@ -91,11 +129,12 @@ export const Pending: React.FC = () => {
   });
 
   const { data, isLoading } = useQuery({
-    queryKey: ['pendingFollowUps', selectedBranchId, selectedDay, statusFilter, staffFilter, debouncedSearch],
+    queryKey: ['pendingFollowUps', mode, selectedBranchId, selectedDay, staffFilter, debouncedSearch],
     queryFn: () => api.getPending({
       branchId: selectedBranchId,
       weekday: selectedDay !== 'ALL' ? selectedDay : undefined,
       status: statusFilter,
+      pageKey: meta.pageKey,
       staffId: staffFilter !== 'ALL' ? staffFilter : undefined,
       search: debouncedSearch.trim() || undefined
     }),
@@ -109,11 +148,11 @@ export const Pending: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
       setFollowUpError(null);
       setSelectedFollowUp(null);
       setRemarks('');
       setNextDate('');
-      setAmountPaidNow('');
     },
     onError: (err: any) => {
       setFollowUpError(err?.message || 'Failed to save follow-up remarks. Please try again.');
@@ -123,31 +162,29 @@ export const Pending: React.FC = () => {
   const handleOpenFollowUp = (item: any) => {
     setFollowUpError(null);
     setSelectedFollowUp(item);
-    setRemarks(item.remarks || '');
+    const initialRemark = item.remarks && item.remarks !== 'No notes' ? item.remarks : '';
+    setRemarks(initialRemark);
     setNextDate(item.nextFollowUpDate ? item.nextFollowUpDate.split('T')[0] : '');
-    setAmountPaidNow('');
     setActionStatus(
       item.status === 'BAD_DEBT' ? 'BAD_DEBT' :
-      item.status === 'RESOLVED' ? 'RESOLVED' :
-      item.status === 'PARTIAL' ? 'PARTIAL' :
-      item.status === 'CLOSED_OD' ? 'CLOSED_OD' : 'LIVE_OD'
+      mode === 'CLOSED_OD' || item.status === 'CLOSED_OD' ? 'CLOSED_OD' : 'LIVE_OD'
     );
   };
 
-  const handleAmountPaidChange = (val: string) => {
-    setAmountPaidNow(val);
-    const num = parseFloat(val);
-    if (!isNaN(num) && num > 0) {
-      if (selectedFollowUp && num >= selectedFollowUp.actualPending) {
-        setActionStatus('RESOLVED');
-      } else if (selectedFollowUp?.status !== 'BAD_DEBT') {
-        setActionStatus('PARTIAL');
-      }
-    } else {
-      if (actionStatus !== 'BAD_DEBT') {
-        setActionStatus(selectedFollowUp?.status === 'CLOSED_OD' ? 'CLOSED_OD' : 'LIVE_OD');
-      }
-    }
+  const handleNextDateChange = (newIsoDate: string) => {
+    setNextDate(newIsoDate);
+    const match = newIsoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const dateDisplay = match ? `${match[3]}-${match[2]}-${match[1]}` : '';
+    setRemarks((prev) => {
+      const stripped = prev
+        .replace(/^No notes$/i, '')
+        .replace(/^Next Action Date:\s*\d{2}-\d{2}-\d{4}\s*(?:[-–—:]\s*)?/i, '')
+        .trimStart();
+      if (!dateDisplay) return stripped;
+      return stripped
+        ? `Next Action Date: ${dateDisplay} - ${stripped}`
+        : `Next Action Date: ${dateDisplay} - `;
+    });
   };
 
   const handleFollowUpSubmit = (e: React.FormEvent) => {
@@ -165,10 +202,10 @@ export const Pending: React.FC = () => {
       id: selectedFollowUp._id,
       loanId: selectedFollowUp.loanId || undefined,
       branchId: resolvedRowBranch,
+      pageKey: meta.pageKey,
       customerKnown: selectedFollowUp.customerKnown ?? selectedFollowUp.actualPending ?? 0,
       remarks: cleanRemarks,
       nextFollowUpDate: nextDate || undefined,
-      amountPaidNow: amountPaidNow ? parseFloat(amountPaidNow) : 0,
       status: actionStatus
     });
   };
@@ -193,6 +230,11 @@ export const Pending: React.FC = () => {
       if (sortCol === 'overdueWeeks') {
         const numA = Number(a.overdueWeeks) || 0;
         const numB = Number(b.overdueWeeks) || 0;
+        return sortDir === 'asc' ? numA - numB : numB - numA;
+      }
+      if (sortCol === 'principal') {
+        const numA = Number(a.principal) || 0;
+        const numB = Number(b.principal) || 0;
         return sortDir === 'asc' ? numA - numB : numB - numA;
       }
       if (sortCol === 'actualPending') {
@@ -251,9 +293,9 @@ export const Pending: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-black text-slate-900 tracking-tight">Overdue & Bad Debts Collections</h2>
+          <h2 className="text-2xl font-black text-slate-900 tracking-tight">{meta.title}</h2>
           <p className="text-xs text-slate-500">
-            Real-time delinquency tracking and bad debts management across weekday routes, customer-known reconciliation, and staff action logs
+            {meta.subtitle}
           </p>
         </div>
 
@@ -293,62 +335,9 @@ export const Pending: React.FC = () => {
         ))}
       </div>
 
-      {/* Category / Status Filter Switcher + Show Staff + Search */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 bg-[#fdfbf7] p-1.5 rounded-2xl border border-[#ded3be] shadow-xs flex-wrap">
-          <span className="text-xs font-bold text-stone-600 px-2 flex items-center gap-1.5">
-            <Filter className="w-3.5 h-3.5 text-amber-700" />
-            View:
-          </span>
-          <button
-            type="button"
-            onClick={() => setStatusFilter('ALL')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-              statusFilter === 'ALL'
-                ? 'bg-[#251b14] text-amber-300 shadow-xs'
-                : 'text-stone-700 hover:text-stone-900'
-            }`}
-          >
-            All Accounts ({summary.totalRecords || 0})
-          </button>
-          <button
-            type="button"
-            onClick={() => setStatusFilter('LIVE_OD')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-              statusFilter === 'LIVE_OD'
-                ? 'bg-amber-700 text-white shadow-xs'
-                : 'text-stone-700 hover:text-stone-900'
-            }`}
-            title="Overdue within regular tenure (last installment date NOT crossed)"
-          >
-            Live OD ({summary.totalLiveOdCount ?? 0})
-          </button>
-          <button
-            type="button"
-            onClick={() => setStatusFilter('CLOSED_OD')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-              statusFilter === 'CLOSED_OD'
-                ? 'bg-rose-900 text-rose-100 shadow-xs'
-                : 'text-stone-700 hover:text-stone-900'
-            }`}
-            title="Post-maturity overdue (last installment date crossed)"
-          >
-            Closed OD ({summary.totalClosedOdCount ?? 0})
-          </button>
-          <button
-            type="button"
-            onClick={() => setStatusFilter('BAD_DEBT')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-              statusFilter === 'BAD_DEBT'
-                ? 'bg-purple-900 text-purple-100 shadow-xs'
-                : 'text-stone-700 hover:text-stone-900'
-            }`}
-          >
-            Bad Debts ({summary.totalBadDebtsCount || 0})
-          </button>
-        </div>
-
-        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between xl:justify-end gap-2.5 shrink-0">
+      {/* Filter Controls + KPI Summary Cards in One Container */}
+      <div className="flex flex-col xl:flex-row xl:items-stretch justify-between gap-3">
+        <div className="glass-card p-3 rounded-2xl flex flex-col sm:flex-row xl:flex-col justify-center gap-2.5 shrink-0 xl:w-72">
           <ShowFilterBar
             staffList={staffUsersData?.users || []}
             staffValue={staffFilter}
@@ -357,8 +346,8 @@ export const Pending: React.FC = () => {
           />
 
           {/* Search Bar */}
-          <div className="relative w-full sm:w-56 md:w-64 shrink-0">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+          <div className="relative w-full">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2 pointer-events-none" />
             <input
               type="text"
               value={search}
@@ -368,64 +357,56 @@ export const Pending: React.FC = () => {
             />
           </div>
         </div>
-      </div>
 
-      {/* KPI Overdue & Bad Debts Summary Cards with Frosted Glass Effect */}
-      {isLoading ? (
-        <GlassStatCardSkeleton count={4} />
-      ) : (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <div className="glass-card p-4 rounded-2xl">
-            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Actual Pending</p>
-            <p className="text-xl font-black text-rose-600 mt-1">₹{Number(summary.totalActualPending || 0).toLocaleString('en-IN')}</p>
-            <p className="text-[10px] text-slate-400 mt-0.5">Calculated system outstanding</p>
-          </div>
-          <div className="glass-card p-4 rounded-2xl">
-            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Savings</p>
-            <p className="text-xl font-black text-emerald-600 mt-1">₹{Number(summary.totalSavings || 0).toLocaleString('en-IN')}</p>
-            <p className="text-[10px] text-slate-400 mt-0.5">Held security deposits</p>
-          </div>
-          <div className="glass-card p-4 rounded-2xl">
-            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Net Balance Pending</p>
-            <p className="text-xl font-black text-amber-800 mt-1">₹{Number(summary.totalBalancePending || 0).toLocaleString('en-IN')}</p>
-            <p className="text-[10px] text-slate-400 mt-0.5">Actual minus savings</p>
-          </div>
-          <div className="glass-card p-4 rounded-2xl">
-            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-              {statusFilter === 'BAD_DEBT'
-                ? 'Bad Debts Accounts'
-                : statusFilter === 'LIVE_OD'
-                ? 'Live OD Accounts'
-                : statusFilter === 'CLOSED_OD'
-                ? 'Closed OD Accounts'
-                : 'Overdue & Bad Debts'}
-            </p>
-            <p className={`text-xl font-black mt-1 ${statusFilter === 'BAD_DEBT' ? 'text-purple-700' : 'text-amber-600'}`}>
-              {statusFilter === 'BAD_DEBT'
-                ? (summary.totalBadDebtsCount || 0)
-                : statusFilter === 'LIVE_OD'
-                ? (summary.totalLiveOdCount ?? 0)
-                : statusFilter === 'CLOSED_OD'
-                ? (summary.totalClosedOdCount ?? 0)
-                : (summary.totalRecords || 0)}
-            </p>
-            <p className="text-[10px] text-slate-400 mt-0.5">
-              {statusFilter === 'BAD_DEBT'
-                ? 'Unrecoverable / non-accruing'
-                : statusFilter === 'LIVE_OD'
-                ? 'Last installment date not crossed'
-                : statusFilter === 'CLOSED_OD'
-                ? 'Last installment date crossed'
-                : `${summary.totalLiveOdCount || 0} Live OD • ${summary.totalClosedOdCount || 0} Closed OD • ${summary.totalBadDebtsCount || 0} Bad Debts`}
-            </p>
-          </div>
+        {/* KPI Summary Cards with Frosted Glass Effect */}
+        <div className="flex-1">
+          {isLoading ? (
+            <GlassStatCardSkeleton count={isLiveOdPage ? 2 : 4} />
+          ) : (
+            <div className={`grid gap-3 h-full ${isLiveOdPage ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-2 lg:grid-cols-4'}`}>
+              <div className="glass-card p-4 rounded-2xl flex flex-col justify-center">
+                <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Actual Pending</p>
+                <p className="text-xl font-black text-rose-600 mt-1">₹{Number(summary.totalActualPending || 0).toLocaleString('en-IN')}</p>
+                <p className="text-[10px] text-slate-400 mt-0.5">Calculated system outstanding</p>
+              </div>
+              {!isLiveOdPage && (
+                <>
+                  <div className="glass-card p-4 rounded-2xl flex flex-col justify-center">
+                    <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Savings</p>
+                    <p className="text-xl font-black text-emerald-600 mt-1">₹{Number(summary.totalSavings || 0).toLocaleString('en-IN')}</p>
+                    <p className="text-[10px] text-slate-400 mt-0.5">Total customer loan savings</p>
+                  </div>
+                  <div className="glass-card p-4 rounded-2xl flex flex-col justify-center">
+                    <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Net Balance Pending</p>
+                    <p className="text-xl font-black text-amber-800 mt-1">₹{Number(summary.totalBalancePending || 0).toLocaleString('en-IN')}</p>
+                    <p className="text-[10px] text-slate-400 mt-0.5">Actual minus savings</p>
+                  </div>
+                </>
+              )}
+              <div className="glass-card p-4 rounded-2xl flex flex-col justify-center">
+                <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                  {meta.countTitle}
+                </p>
+                <p className={`text-xl font-black mt-1 ${statusFilter === 'BAD_DEBT' ? 'text-purple-700' : 'text-amber-600'}`}>
+                  {statusFilter === 'BAD_DEBT'
+                    ? (summary.totalBadDebtsCount || 0)
+                    : statusFilter === 'LIVE_OD'
+                    ? (summary.totalLiveOdCount ?? 0)
+                    : (summary.totalClosedOdCount ?? 0)}
+                </p>
+                <p className="text-[10px] text-slate-400 mt-0.5">
+                  {meta.countSubtitle}
+                </p>
+              </div>
+            </div>
+          )}
         </div>
-      )}
+      </div>
 
       {/* Overdue Table */}
       <div className="glass-card rounded-2xl overflow-hidden">
-        <div className="w-full">
-          <table className="w-full text-left text-[11px]">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[960px] text-left text-[11px]">
             <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wide border-b border-[#ded3be]">
               <tr>
                 <th className="pl-3 pr-2 py-2.5 cursor-pointer select-none" onClick={() => handleSort('customerName')}>
@@ -478,6 +459,16 @@ export const Pending: React.FC = () => {
                     )}
                   </div>
                 </th>
+                <th className="px-2 py-2.5 cursor-pointer select-none whitespace-nowrap" onClick={() => handleSort('principal')}>
+                  <div className="flex items-center gap-1">
+                    <span>Principal Amount</span>
+                    {sortCol === 'principal' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
                 <th className="px-2 py-2.5 cursor-pointer select-none" onClick={() => handleSort('actualPending')}>
                   <div className="flex items-center gap-1">
                     <span>Actual Pending</span>
@@ -488,26 +479,30 @@ export const Pending: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="px-2 py-2.5 cursor-pointer select-none" onClick={() => handleSort('totalSavings')}>
-                  <div className="flex items-center gap-1">
-                    <span>Savings</span>
-                    {sortCol === 'totalSavings' ? (
-                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
-                    ) : (
-                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
-                    )}
-                  </div>
-                </th>
-                <th className="px-2 py-2.5 cursor-pointer select-none" onClick={() => handleSort('balancePending')}>
-                  <div className="flex items-center gap-1">
-                    <span>Balance Pending</span>
-                    {sortCol === 'balancePending' ? (
-                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
-                    ) : (
-                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
-                    )}
-                  </div>
-                </th>
+                {!isLiveOdPage && (
+                  <>
+                    <th className="px-2 py-2.5 cursor-pointer select-none whitespace-nowrap" onClick={() => handleSort('totalSavings')}>
+                      <div className="flex items-center gap-1">
+                        <span>Total Savings</span>
+                        {sortCol === 'totalSavings' ? (
+                          sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                        ) : (
+                          <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                        )}
+                      </div>
+                    </th>
+                    <th className="px-2 py-2.5 cursor-pointer select-none" onClick={() => handleSort('balancePending')}>
+                      <div className="flex items-center gap-1">
+                        <span>Balance Pending</span>
+                        {sortCol === 'balancePending' ? (
+                          sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
+                        ) : (
+                          <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                        )}
+                      </div>
+                    </th>
+                  </>
+                )}
                 <th className="px-2 py-2.5 cursor-pointer select-none" onClick={() => handleSort('staffName')}>
                   <div className="flex items-center gap-1">
                     <span>Staff</span>
@@ -533,7 +528,7 @@ export const Pending: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
               {isLoading ? (
-                <GlassPendingTableSkeleton />
+                <GlassPendingTableSkeleton colSpan={isLiveOdPage ? 10 : 12} />
               ) : renderedFollowUps.length > 0 ? (
                 renderedFollowUps.map((f: any) => (
                   <tr key={f._id} className="hover:bg-slate-50/80 transition">
@@ -577,11 +572,11 @@ export const Pending: React.FC = () => {
                         </span>
                       ) : f.status === 'CLOSED_OD' ? (
                         <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-300" title="Last installment date crossed">
-                          CLOSED OD
+                          OVERDUE
                         </span>
                       ) : f.status === 'LIVE_OD' ? (
                         <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300" title="Last installment date not crossed">
-                          LIVE OD
+                          PENDING
                         </span>
                       ) : f.status === 'PARTIAL' ? (
                         <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
@@ -589,7 +584,7 @@ export const Pending: React.FC = () => {
                         </span>
                       ) : (
                         <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300" title="Last installment date not crossed">
-                          LIVE OD
+                          PENDING
                         </span>
                       )}
                     </td>
@@ -601,21 +596,26 @@ export const Pending: React.FC = () => {
                         {f.overdueWeeks || 0} {isMonthlyLoan(f) ? 'M' : 'W'}
                       </span>
                     </td>
+                    <td className="px-2 py-2.5 font-semibold text-slate-800 text-xs whitespace-nowrap">₹{(f.principal || 0).toLocaleString('en-IN')}</td>
                     <td className="px-2 py-2.5 font-bold text-rose-600 text-xs whitespace-nowrap">₹{f.actualPending?.toLocaleString('en-IN')}</td>
-                    <td className="px-2 py-2.5 font-semibold text-emerald-700 text-xs whitespace-nowrap">₹{(f.totalSavings || 0).toLocaleString('en-IN')}</td>
-                    <td className="px-2 py-2.5 font-bold text-xs whitespace-nowrap">
-                      {f.balancePending > 0 ? (
-                        <span className="text-amber-900">₹{f.balancePending.toLocaleString('en-IN')}</span>
-                      ) : (
-                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          ₹0 (Covered)
-                        </span>
-                      )}
-                    </td>
+                    {!isLiveOdPage && (
+                      <>
+                        <td className="px-2 py-2.5 font-semibold text-emerald-700 text-xs whitespace-nowrap">₹{(f.totalSavings || 0).toLocaleString('en-IN')}</td>
+                        <td className="px-2 py-2.5 font-bold text-xs whitespace-nowrap">
+                          {f.balancePending > 0 ? (
+                            <span className="text-amber-900">₹{f.balancePending.toLocaleString('en-IN')}</span>
+                          ) : (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              ₹0 (Covered)
+                            </span>
+                          )}
+                        </td>
+                      </>
+                    )}
                     <td className="px-2 py-2.5 text-slate-700 font-medium">{f.staffName || 'Staff'}</td>
                     <td className="px-2 py-2.5 text-slate-600 italic max-w-[160px] whitespace-normal break-words">{f.remarks || 'No notes'}</td>
                     <td className="pl-2 pr-3 py-2.5 text-right whitespace-nowrap">
-                      {!(pageCanEdit && getPageCapabilities(user, 'pending', extractBranchId(f.branchId) || selectedBranchId).canEdit) ? (
+                      {!(pageCanEdit && getPageCapabilities(user, meta.pageKey, extractBranchId(f.branchId) || selectedBranchId).canEdit) ? (
                         <span className="text-stone-400 font-mono text-[10px]">Read-Only</span>
                       ) : (
                         <button
@@ -631,8 +631,8 @@ export const Pending: React.FC = () => {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={11} className="text-center py-10 text-slate-400">
-                    No {statusFilter === 'BAD_DEBT' ? 'bad debt' : statusFilter === 'LIVE_OD' ? 'Live OD' : statusFilter === 'CLOSED_OD' ? 'Closed OD' : 'overdue or bad debt'} collection accounts found
+                  <td colSpan={isLiveOdPage ? 10 : 12} className="text-center py-10 text-slate-400">
+                    No {meta.emptyLabel} collection accounts found
                   </td>
                 </tr>
               )}
@@ -652,7 +652,7 @@ export const Pending: React.FC = () => {
               {endIndex}
             </span>
             {' '}of{' '}
-            <span className="font-bold text-amber-900">{totalCount}</span> {statusFilter === 'BAD_DEBT' ? 'Bad Debts Accounts' : 'Overdue Accounts'}
+            <span className="font-bold text-amber-900">{totalCount}</span> {meta.footerLabel}
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -719,25 +719,29 @@ export const Pending: React.FC = () => {
                 <span>Group: <strong className="text-slate-800">{selectedFollowUp.groupName}</strong> ({selectedFollowUp.collectionDay})</span>
                 <span>Staff: <strong className="text-slate-700">{selectedFollowUp.staffName}</strong></span>
               </div>
-              <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-slate-200 font-bold">
+              <div className={`grid gap-2 pt-1.5 border-t border-slate-200 font-bold ${isLiveOdPage ? 'grid-cols-1' : 'grid-cols-3'}`}>
                 <div>
                   <span className="block text-[10px] text-slate-500 uppercase">Actual Pending</span>
                   <span className="text-rose-600 text-sm font-black">₹{(selectedFollowUp.actualPending || 0).toLocaleString('en-IN')}</span>
                 </div>
-                <div>
-                  <span className="block text-[10px] text-slate-500 uppercase">Savings Held</span>
-                  <span className="text-emerald-700 text-sm font-black">₹{(selectedFollowUp.totalSavings || 0).toLocaleString('en-IN')}</span>
-                </div>
-                <div>
-                  <span className="block text-[10px] text-slate-500 uppercase">Balance Pending</span>
-                  {selectedFollowUp.balancePending > 0 ? (
-                    <span className="text-amber-900 text-sm font-black">₹{selectedFollowUp.balancePending.toLocaleString('en-IN')}</span>
-                  ) : (
-                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      ₹0 (Covered)
-                    </span>
-                  )}
-                </div>
+                {!isLiveOdPage && (
+                  <>
+                    <div>
+                      <span className="block text-[10px] text-slate-500 uppercase">Total Savings</span>
+                      <span className="text-emerald-700 text-sm font-black">₹{(selectedFollowUp.totalSavings || 0).toLocaleString('en-IN')}</span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-slate-500 uppercase">Balance Pending</span>
+                      {selectedFollowUp.balancePending > 0 ? (
+                        <span className="text-amber-900 text-sm font-black">₹{selectedFollowUp.balancePending.toLocaleString('en-IN')}</span>
+                      ) : (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          ₹0 (Covered)
+                        </span>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 
@@ -748,31 +752,6 @@ export const Pending: React.FC = () => {
             )}
 
             <form onSubmit={handleFollowUpSubmit} className="space-y-3.5 text-xs">
-              {/* How Much Paid Now */}
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  How Much Paid Now? (₹)
-                  <span className="text-slate-400 font-normal ml-1">(Optional - records collection immediately)</span>
-                </label>
-                <div className="relative">
-                  <span className="absolute left-3 top-2 text-slate-400 font-bold">₹</span>
-                  <input
-                    type="number"
-                    min="0"
-                    max={selectedFollowUp.actualPending}
-                    value={amountPaidNow}
-                    onChange={(e) => handleAmountPaidChange(e.target.value)}
-                    placeholder={`Max ₹${selectedFollowUp.actualPending}`}
-                    className="w-full pl-7 pr-3 py-2 bg-white border border-slate-300 rounded-lg font-bold text-slate-900 text-sm focus:outline-none focus:border-amber-600 shadow-2xs"
-                  />
-                </div>
-                {parseFloat(amountPaidNow) > 0 && (
-                  <p className="text-[11px] text-emerald-700 font-semibold mt-1">
-                    ✓ ₹{parseFloat(amountPaidNow).toLocaleString('en-IN')} will be credited to today's cashbook and reduce loan pending.
-                  </p>
-                )}
-              </div>
-
               {/* Next Action Date & Status */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -780,7 +759,7 @@ export const Pending: React.FC = () => {
                   <input
                     type="date"
                     value={nextDate}
-                    onChange={(e) => setNextDate(e.target.value)}
+                    onChange={(e) => handleNextDateChange(e.target.value)}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-medium focus:outline-none focus:border-amber-600"
                   />
                 </div>
@@ -791,11 +770,24 @@ export const Pending: React.FC = () => {
                     onChange={(e) => setActionStatus(e.target.value as any)}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-bold focus:outline-none focus:border-amber-600"
                   >
-                    <option value="LIVE_OD">Live OD (Promise to Pay)</option>
-                    <option value="CLOSED_OD">Closed OD (Post-Maturity)</option>
-                    <option value="PARTIAL">Partial (Part Paid)</option>
-                    <option value="RESOLVED">Resolved (Collected / Settled)</option>
-                    <option value="BAD_DEBT">Bad Debts (Uncollectible)</option>
+                    {mode === 'LIVE_OD' && (
+                      <>
+                        <option value="LIVE_OD">PENDING</option>
+                        <option value="BAD_DEBT">Bad Debts</option>
+                      </>
+                    )}
+                    {mode === 'CLOSED_OD' && (
+                      <>
+                        <option value="CLOSED_OD">OVERDUE</option>
+                        <option value="BAD_DEBT">Bad Debts</option>
+                      </>
+                    )}
+                    {mode === 'BAD_DEBT' && (
+                      <>
+                        <option value="BAD_DEBT">Bad Debts</option>
+                        <option value="OVERDUE">Restore to Overdue / Pending</option>
+                      </>
+                    )}
                   </select>
                 </div>
               </div>
@@ -842,4 +834,8 @@ export const Pending: React.FC = () => {
     </div>
   );
 };
+
+export const Pending: React.FC = () => <PendingView mode="LIVE_OD" />;
+export const OverduePage: React.FC = () => <PendingView mode="CLOSED_OD" />;
+export const BadDebtsPage: React.FC = () => <PendingView mode="BAD_DEBT" />;
 

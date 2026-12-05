@@ -54,7 +54,7 @@ router.get('/', async (req: Request, res: Response) => {
 
 router.post('/', requirePagePermission('staff', 'DELETE'), async (req: Request, res: Response) => {
   try {
-    const { username, password, name, role, branchId, phone, branchPermissions } = req.body;
+    const { username, password, name, role, branchId, phone, branchPermissions, collectionsViewMode } = req.body;
     const cleanUsername = String(username || '').trim().toLowerCase();
     if (!cleanUsername || !password || !name || !role) {
       res.status(400).json({ success: false, message: 'Missing required user fields' });
@@ -112,6 +112,8 @@ router.post('/', requirePagePermission('staff', 'DELETE'), async (req: Request, 
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
 
+    const resolvedViewMode = collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN';
+
     const user = await withTenant('PL', () =>
       User.create({
         username: cleanUsername,
@@ -120,6 +122,7 @@ router.post('/', requirePagePermission('staff', 'DELETE'), async (req: Request, 
         role,
         branchId: effectiveBranchId,
         phone,
+        collectionsViewMode: resolvedViewMode,
         ...(sanitizedBp ? { branchPermissions: sanitizedBp, allowedPages: syncedAllowedPages } : {})
       })
     );
@@ -134,7 +137,8 @@ router.post('/', requirePagePermission('staff', 'DELETE'), async (req: Request, 
         branchId: user.branchId,
         phone: user.phone,
         allowedPages: user.allowedPages || [],
-        branchPermissions: user.branchPermissions || {}
+        branchPermissions: user.branchPermissions || {},
+        collectionsViewMode: user.collectionsViewMode || 'MODERN'
       }
     });
   } catch (error: any) {
@@ -145,8 +149,9 @@ router.post('/', requirePagePermission('staff', 'DELETE'), async (req: Request, 
 // Update permissions for all users with a specific role (supports per-branch matrix & legacy allowedPages)
 router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { role, allowedPages, branchPermissions, targetPermissionBranchId, branchId } = req.body;
-    if (!role || (!Array.isArray(allowedPages) && (!branchPermissions || typeof branchPermissions !== 'object'))) {
+    const { role, allowedPages, branchPermissions, targetPermissionBranchId, branchId, collectionsViewMode } = req.body;
+    const validViewMode = collectionsViewMode === 'CLASSIC' || collectionsViewMode === 'MODERN' ? collectionsViewMode : undefined;
+    if (!role || (!Array.isArray(allowedPages) && (!branchPermissions || typeof branchPermissions !== 'object') && !validViewMode)) {
       res.status(400).json({ success: false, message: 'Role and permissions payload are required' });
       return;
     }
@@ -206,6 +211,9 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
 
           u.branchPermissions = existingMap;
           u.allowedPages = syncAllowedPagesFromBranchPermissions(existingMap, extractBranchIdString(u.branchId), u.allowedPages);
+          if (validViewMode) {
+            u.collectionsViewMode = validViewMode;
+          }
           u.markModified('branchPermissions');
           await u.save();
           modifiedCount++;
@@ -228,6 +236,25 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
             }
           }
           u.allowedPages = sanitizedPages;
+          if (validViewMode) {
+            u.collectionsViewMode = validViewMode;
+          }
+          await u.save();
+          modifiedCount++;
+        }
+      });
+    } else if (validViewMode) {
+      await withTenant('PL', async () => {
+        for (const u of matchingUsers) {
+          if (req.user?.role !== 'MAIN_ADMIN') {
+            if (u.branchId && !hasMinPermission(
+              normalizePermissionLevel((req.user?.branchPermissions?.[extractBranchIdString(u.branchId)]?.staff) || 'NONE'),
+              'EDIT'
+            ) && String(u.branchId) !== String(req.user?.branchId)) {
+              continue;
+            }
+          }
+          u.collectionsViewMode = validViewMode;
           await u.save();
           modifiedCount++;
         }
@@ -270,7 +297,7 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       }
     }
 
-    const { username, name, role, branchId, phone, active, password, allowedPages, branchPermissions } = req.body;
+    const { username, name, role, branchId, phone, active, password, allowedPages, branchPermissions, collectionsViewMode } = req.body;
     const updates: any = {};
 
     if (username !== undefined) {
@@ -322,6 +349,9 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
 
     if (phone !== undefined) updates.phone = phone;
     if (active !== undefined && !isSelf) updates.active = active;
+    if (collectionsViewMode === 'CLASSIC' || collectionsViewMode === 'MODERN') {
+      updates.collectionsViewMode = collectionsViewMode;
+    }
 
     if (branchPermissions && typeof branchPermissions === 'object' && !Array.isArray(branchPermissions)) {
       if (req.user?.role === 'MAIN_ADMIN' || !isSelf) {

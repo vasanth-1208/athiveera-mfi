@@ -22,7 +22,6 @@ import {
   CalendarDays, 
   Target, 
   ArrowUpRight, 
-  Eye, 
   Wallet, 
   Save, 
   X,
@@ -275,7 +274,6 @@ export const Collections: React.FC = () => {
   const [search, setSearch] = useState('');
   const [payingLoanIds, setPayingLoanIds] = useState<Record<string, boolean>>({});
   const [payingGroupId, setPayingGroupId] = useState<string | null>(null);
-  const [showCompletedGroups, setShowCompletedGroups] = useState<boolean>(false);
   const [memberSort, setMemberSort] = useState<SortState<'customerName' | 'loanNumber' | 'installmentNumber' | 'expectedAmount' | 'status'> | null>(null);
 
   const toggleMemberSort = (
@@ -291,6 +289,10 @@ export const Collections: React.FC = () => {
 
   // Optimistic tracking for instant zero-latency updates without waiting for server refetch
   const [optimisticPaidLoans, setOptimisticPaidLoans] = useState<Record<string, { amount: number; time: number }>>({});
+
+  useEffect(() => {
+    setOptimisticPaidLoans({});
+  }, [selectedDate, selectedDay]);
 
   // Action Modal State (Current Collection, Advance Due, Payment Reversal)
   const [isActionModalOpen, setIsActionModalOpen] = useState(false);
@@ -1174,32 +1176,24 @@ export const Collections: React.FC = () => {
       .filter(Boolean);
   }, [rawGroups, search]);
 
-  // Helper: check if a group is settled/completed (no active loan installments pending and no collections due today)
-  const isGroupCompleted = (item: any) => {
-    if (!item.members || item.members.length === 0) return true;
-    const hasPendingInstallments = item.members.some((m: any) =>
-      (m.expectedAmount > 0) ||
-      (m.todayPaid > 0) ||
-      (m.installmentNumber && m.installmentStatus !== 'PAID')
-    );
-    const hasDueOrPaid = (item.expectedTotal > 0) || (item.collectedToday > 0);
-    return !hasPendingInstallments && !hasDueOrPaid;
-  };
+  // Always show all scheduled/active groups without hiding settled ones
+  const displayGroups = groups;
 
-  const { totalCompletedGroups, totalActiveGroups, displayGroups } = useMemo(() => {
-    const completed = groups.filter(isGroupCompleted).length;
-    const active = groups.length - completed;
-    const sorted = showCompletedGroups
-      ? [...groups].sort((a: any, b: any) => {
-          const aComp = isGroupCompleted(a) ? 1 : 0;
-          const bComp = isGroupCompleted(b) ? 1 : 0;
-          return bComp - aComp;
-        })
-      : groups.filter((g: any) => !isGroupCompleted(g));
-    return { totalCompletedGroups: completed, totalActiveGroups: active, displayGroups: sorted };
-  }, [groups, showCompletedGroups]);
+  const collectionsViewMode: 'MODERN' | 'CLASSIC' = user?.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN';
+  const isModernView = collectionsViewMode === 'MODERN';
 
-  const visibleGroupCount = useProgressiveRender(displayGroups.length, 6, 8, Boolean(search.trim()));
+  // In Modern view, all groups default collapsed with a "Pay" / "Paid" toggle on load/refresh/route change
+  const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    setExpandedGroupIds({});
+  }, [selectedDay, selectedDate, collectionMode, selectedStaffId, collectionsViewMode]);
+
+  const visibleGroupCount = useProgressiveRender(
+    displayGroups.length,
+    isModernView ? 25 : 6,
+    isModernView ? 25 : 8,
+    Boolean(search.trim())
+  );
   const renderedGroups = useMemo(
     () => displayGroups.slice(0, visibleGroupCount),
     [displayGroups, visibleGroupCount]
@@ -1226,18 +1220,9 @@ export const Collections: React.FC = () => {
     ? (weeklySheetData?.weeklySummary?.weeklyExpected || 0)
     : rawGroups.reduce((sum: number, g: any) => sum + (g.expectedTotal || 0), 0);
 
-  const offlineQueuedOnCollectionDate = useMemo(() => {
-    if (isWeekly) return 0;
-    return pendingOutboxItems
-      .filter((q) => (q.actionType === 'COLLECT' || q.actionType === 'ADVANCE') && q.collectionDate === entryCollectionDate)
-      .reduce((sum, q) => sum + (q.amount || 0), 0);
-  }, [isWeekly, pendingOutboxItems, entryCollectionDate]);
-
   const totalRouteCollected = isWeekly
     ? (weeklySheetData?.weeklySummary?.weeklyCollected || 0)
-    : (dailySheetData?.collectedOnCollectionDate !== undefined
-        ? (dailySheetData.collectedOnCollectionDate + offlineQueuedOnCollectionDate)
-        : (rawGroups.reduce((sum: number, g: any) => sum + (g.collectedToday || 0), 0) + visibleRouteOfflineAdded));
+    : (rawGroups.reduce((sum: number, g: any) => sum + (g.collectedToday || 0), 0) + visibleRouteOfflineAdded);
 
   // Remaining to be collected for this week's due (based strictly on remaining unpaid dues, unaffected by advance collections for future weeks)
   const totalRouteRemaining = isWeekly
@@ -1322,7 +1307,7 @@ export const Collections: React.FC = () => {
           </p>
         </div>
 
-        {/* Action Buttons: Date Selector, Staff Denominations & Settled Groups Toggle */}
+        {/* Action Buttons: Date Selector & Staff Denominations */}
         <div className="flex items-center gap-2 flex-wrap">
           {/* Date Selector for Viewing Collections & Denominations for a Specific Route Schedule Date */}
           <div className="flex items-center bg-white border border-[#ded3be] rounded-xl px-3 py-1.5 shadow-xs gap-2">
@@ -1341,7 +1326,7 @@ export const Collections: React.FC = () => {
                 const parts = newDate.split('-');
                 const dateObj = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
                 const correspondingDay = dayNames[dateObj.getDay()];
-                if (selectedDay !== 'WEEKLY') {
+                if (selectedDay !== 'WEEKLY' && selectedDay !== 'MONTHLY') {
                   setSelectedDay(correspondingDay);
                 }
               }}
@@ -1354,7 +1339,7 @@ export const Collections: React.FC = () => {
                   const today = getTodayDateString();
                   setSelectedDate(today);
                   setDenomDate(today);
-                  if (selectedDay !== 'WEEKLY') {
+                  if (selectedDay !== 'WEEKLY' && selectedDay !== 'MONTHLY') {
                     setSelectedDay(todayWeekday);
                   }
                 }}
@@ -1782,10 +1767,10 @@ export const Collections: React.FC = () => {
                   {isWeekly ? 'Weekly Scheduled Groups' : 'Scheduled Groups'}
                 </p>
                 <p className="text-xl font-black text-stone-900 dark:text-white mt-0.5">
-                  {showCompletedGroups ? `${totalRouteGroups} Groups` : `${totalActiveGroups} Active Groups`}
+                  {totalRouteGroups} Groups
                 </p>
                 <span className="text-[10px] text-amber-800 dark:text-amber-400 font-semibold">
-                  {totalRouteMembers} Active Borrowers {totalCompletedGroups > 0 && `• ${totalCompletedGroups} Settled`}
+                  {totalRouteMembers} Active Borrowers
                 </span>
               </div>
               <div className="glass-card p-3.5 rounded-2xl">
@@ -1799,15 +1784,13 @@ export const Collections: React.FC = () => {
               </div>
               <div className="glass-card p-3.5 rounded-2xl">
                 <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">
-                  {isWeekly ? 'Weekly Collected' : 'Collected Today'}
+                  {isWeekly ? 'Weekly Collected' : selectedDate === getTodayDateString() ? 'Collected Today' : 'Route Collected'}
                 </p>
                 <p className="text-xl font-black text-emerald-700 dark:text-emerald-400 mt-0.5">₹{totalRouteCollected.toLocaleString('en-IN')}</p>
                 <span className="text-[10px] text-emerald-800 dark:text-emerald-300 font-semibold">
                   {isWeekly
                     ? 'Weekly route total collected'
-                    : entryCollectionDate === getTodayDateString()
-                    ? 'All installments marked paid today'
-                    : `Marked paid on ${entryCollectionDate}`}
+                    : `Collected for ${selectedDate.split('-').reverse().join('/')}`}
                 </span>
               </div>
               <div className="glass-card p-3.5 rounded-2xl">
@@ -1854,17 +1837,38 @@ export const Collections: React.FC = () => {
                 const grpRemaining = item.remainingDue !== undefined 
                   ? Math.max(0, item.remainingDue - optAddedToGroup)
                   : Math.max(0, grpExpected - grpCollected);
+                const groupKey = String(item.group?._id || item.group?.groupCode || '');
+                const isGroupExpanded = Boolean(expandedGroupIds[groupKey]);
+                const isGroupPaid = grpRemaining <= 0;
+                const showMembersTable = !isModernView || isGroupExpanded;
 
                 return (
                   <div key={item.group?._id} className="glass-card perf-list-card rounded-2xl overflow-hidden">
                     {/* Group Card Header */}
-                    <div className="p-4 bg-[#f6f0e4] dark:bg-[#251b14] border-b border-[#ded3be] dark:border-[#442a1b] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className={`p-4 bg-[#f6f0e4] dark:bg-[#251b14] ${showMembersTable ? 'border-b border-[#ded3be] dark:border-[#442a1b]' : ''} flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
                           <h3 className="text-base font-black text-stone-900 dark:text-stone-100">{item.group?.name}</h3>
                           <span className="font-mono text-[11px] px-2.5 py-0.5 rounded-full bg-[#251b14] text-amber-300 font-bold border border-amber-800/60 shadow-xs">
                             Group #{item.group?.groupCode}
                           </span>
+                          {(item.group?.headName || item.group?.headPhone) && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-700 shadow-2xs">
+                              <span>Head : {item.group?.headName || '-'}</span>
+                              {item.group?.headPhone && (
+                                <>
+                                  <span>-</span>
+                                  <a
+                                    href={`tel:${String(item.group.headPhone).replace(/[^0-9+]/g, '')}`}
+                                    className="font-mono hover:text-emerald-700 dark:hover:text-emerald-300 underline decoration-amber-700/40"
+                                    title={`Call Group Head (${item.group.headPhone})`}
+                                  >
+                                    {item.group.headPhone}
+                                  </a>
+                                </>
+                              )}
+                            </span>
+                          )}
                           {formatMonthlyScheduleLabel(item.group) && (
                             <span className="inline-flex items-center text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700">
                               {formatMonthlyScheduleLabel(item.group)}
@@ -1912,9 +1916,50 @@ export const Collections: React.FC = () => {
                           <strong className="text-rose-700 dark:text-rose-400 font-black text-sm">₹{grpRemaining.toLocaleString('en-IN')}</strong>
                         </div>
 
-                        {/* Whole Group Collection Button */}
+                        {/* Group Collection Action Button (Modern: Pay / Paid / Close Pay accordion; Classic: Batch Collect / Cleared) */}
                         <div className="sm:ml-auto flex items-center gap-2">
-                          {!(canEdit && getPageCapabilities(user, 'collections', extractBranchId(item.group?.branchId) || selectedBranchId).canEdit) ? (
+                          {isModernView ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedGroupIds((prev) => ({
+                                  ...prev,
+                                  [groupKey]: !isGroupExpanded
+                                }))
+                              }
+                              className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer border ${
+                                isGroupExpanded
+                                  ? 'bg-[#251b14] hover:bg-[#342419] text-amber-300 border-amber-700/70'
+                                  : isGroupPaid
+                                  ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/70 dark:text-emerald-300 dark:border-emerald-700'
+                                  : 'bg-gradient-to-r from-emerald-700 to-teal-800 hover:from-emerald-600 hover:to-teal-700 text-white border-emerald-800'
+                              }`}
+                              title={
+                                isGroupExpanded
+                                  ? 'Close borrower list'
+                                  : isGroupPaid
+                                  ? 'View or manage paid group installments'
+                                  : 'Open group borrower list for collection'
+                              }
+                            >
+                              {isGroupExpanded ? (
+                                <>
+                                  <ChevronUp className="w-3.5 h-3.5 text-amber-300" />
+                                  <span>Close Pay</span>
+                                </>
+                              ) : isGroupPaid ? (
+                                <>
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                  <span>Paid</span>
+                                </>
+                              ) : (
+                                <>
+                                  <HandCoins className="w-3.5 h-3.5 text-emerald-200" />
+                                  <span>Pay</span>
+                                </>
+                              )}
+                            </button>
+                          ) : !(canEdit && getPageCapabilities(user, 'collections', extractBranchId(item.group?.branchId) || selectedBranchId).canEdit) ? (
                             <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
                           ) : grpRemaining > 0 ? (
                             <button
@@ -1938,6 +1983,7 @@ export const Collections: React.FC = () => {
                     </div>
 
                     {/* Group Members Table */}
+                    {showMembersTable && (
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
                         <thead className="bg-[#fbf7f0] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
@@ -2145,7 +2191,7 @@ export const Collections: React.FC = () => {
                                       <div>
                                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-300">
                                           <AlertCircle className="w-3 h-3 text-rose-600" />
-                                          <span>CLOSED OD {m.overdueWeeks > 1 ? `(${m.overdueWeeks} ${mUnits.plural})` : m.overdueWeeks === 1 ? `(1 ${mUnits.singular})` : ''}</span>
+                                          <span>OVERDUE {m.overdueWeeks > 1 ? `(${m.overdueWeeks} ${mUnits.plural})` : m.overdueWeeks === 1 ? `(1 ${mUnits.singular})` : ''}</span>
                                         </span>
                                         {isPartial && (
                                           <span className="text-[10px] text-amber-800 font-bold block mt-0.5">
@@ -2162,7 +2208,7 @@ export const Collections: React.FC = () => {
                                       <div>
                                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
                                           <AlertCircle className="w-3 h-3 text-amber-700" />
-                                          <span>LIVE OD {m.overdueWeeks > 1 ? `(${m.overdueWeeks} ${mUnits.plural})` : `(1 ${mUnits.singular})`}</span>
+                                          <span>PENDING {m.overdueWeeks > 1 ? `(${m.overdueWeeks} ${mUnits.plural})` : `(1 ${mUnits.singular})`}</span>
                                         </span>
                                         {isPartial && (
                                           <span className="text-[10px] text-amber-800 font-bold block mt-0.5">
@@ -2345,29 +2391,13 @@ export const Collections: React.FC = () => {
                         </tbody>
                       </table>
                     </div>
+                    )}
                   </div>
                 );
               })
             ) : (
               <div className="bg-white/70 dark:bg-[#201712]/70 backdrop-blur-xs p-12 text-center text-xs text-stone-500 font-medium rounded-2xl border border-[#ded3be]/80 dark:border-amber-900/40 shadow-xs space-y-3">
-                {totalCompletedGroups > 0 && !showCompletedGroups ? (
-                  <div className="space-y-2">
-                    <p className="text-sm font-black text-stone-900">
-                      All {totalCompletedGroups} scheduled groups for {selectedDay} are settled (0 active installments due).
-                    </p>
-                    <p className="text-stone-500">
-                      Inactive groups are hidden from daily collection by default.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setShowCompletedGroups(true)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#251b14] text-amber-300 font-bold rounded-xl text-xs hover:bg-[#322319] transition cursor-pointer shadow-xs"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Show {totalCompletedGroups} Settled Groups</span>
-                    </button>
-                  </div>
-                ) : user?.role === 'COLLECTION_STAFF' ? (
+                {user?.role === 'COLLECTION_STAFF' ? (
                   <div className="space-y-2 max-w-md mx-auto py-4">
                     <p className="text-sm font-black text-stone-900">
                       No routes scheduled for {user?.name || 'you'} on {selectedDay}.
@@ -3079,8 +3109,8 @@ export const Collections: React.FC = () => {
                         <span>{staffObj.name}</span>
                       </h4>
                     </div>
-                    <div className="p-3 bg-[#faf6ee]/50 dark:bg-[#1a110a]">
-                      <table className="w-full text-center text-xs font-semibold">
+                    <div className="p-3 bg-[#faf6ee]/50 dark:bg-[#1a110a] overflow-x-auto">
+                      <table className="w-full min-w-[320px] text-center text-xs font-semibold">
                         <thead className="bg-[#f6f0e4] dark:bg-[#2c1c12] text-amber-950 dark:text-amber-300 border-b border-[#ded3be] dark:border-[#442a1b] text-[11px] font-bold uppercase tracking-wider">
                           <tr>
                             <th className="py-2 px-3 text-left">Denomination</th>

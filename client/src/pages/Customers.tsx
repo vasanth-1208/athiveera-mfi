@@ -294,7 +294,15 @@ export const Customers: React.FC = () => {
   };
 
   const customers = data?.customers || [];
-  const counts = data?.counts || { total: 0, active: 0, closed: 0, activeLoansCount: 0, closedLoansCount: 0 };
+  const counts = data?.counts || {
+    total: 0,
+    active: 0,
+    closed: 0,
+    activeBorrowersCount: 0,
+    closedBorrowersCount: 0,
+    activeLoansCount: 0,
+    closedLoansCount: 0
+  };
   const pagination = data?.pagination || { page: 1, limit: 100, total: 0, pages: 1 };
 
   const [custSortCol, setCustSortCol] = useState<string>('');
@@ -422,9 +430,9 @@ export const Customers: React.FC = () => {
               <CheckCircle2 className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">Active Loan Cycles</p>
-              <p className="text-xl font-black text-emerald-800 dark:text-emerald-400 mt-0.5">{(counts.activeLoansCount ?? 0).toLocaleString()}</p>
-              <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Weekly Collections Route</p>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">Active Borrowers</p>
+              <p className="text-xl font-black text-emerald-800 dark:text-emerald-400 mt-0.5">{(counts.activeBorrowersCount ?? counts.activeLoansCount ?? 0).toLocaleString()}</p>
+              <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">{(counts.activeLoansCount ?? 0).toLocaleString()} Active Loan Cycles</p>
             </div>
           </div>
 
@@ -434,8 +442,8 @@ export const Customers: React.FC = () => {
             </div>
             <div>
               <p className="text-[10px] font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300">Settled / Closed</p>
-              <p className="text-xl font-black text-amber-900 dark:text-amber-400 mt-0.5">{(counts.closedLoansCount ?? 0).toLocaleString()}</p>
-              <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Ready for New Reloan</p>
+              <p className="text-xl font-black text-amber-900 dark:text-amber-400 mt-0.5">{(counts.closedBorrowersCount ?? 0).toLocaleString()}</p>
+              <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Ready for New Reloan • {(counts.closedLoansCount ?? 0).toLocaleString()} closed loans</p>
             </div>
           </div>
 
@@ -490,8 +498,8 @@ export const Customers: React.FC = () => {
             statusOptions={[
               { value: 'ALL', label: 'All Statuses' },
               { value: 'ACTIVE', label: 'ACTIVE' },
-              { value: 'LIVE_OD', label: 'LIVE_OD' },
-              { value: 'CLOSED_OD', label: 'CLOSED_OD' },
+              { value: 'LIVE_OD', label: 'PENDING' },
+              { value: 'CLOSED_OD', label: 'OVERDUE' },
               { value: 'BAD_DEBT', label: 'BAD_DEBT' },
               { value: 'CLOSED', label: 'CLOSED' },
               { value: 'SETTLED', label: 'SETTLED' },
@@ -521,8 +529,8 @@ export const Customers: React.FC = () => {
 
       {/* Table */}
       <div className="glass-card rounded-2xl overflow-hidden">
-        <div className="w-full">
-          <table className="w-full table-fixed text-left text-[11px]">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[820px] md:min-w-0 md:table-fixed text-left text-[11px]">
             <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wide border-b border-[#ded3be]">
               <tr>
                 <th className="w-[13%] pl-3 pr-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('customerId')}>
@@ -678,8 +686,8 @@ export const Customers: React.FC = () => {
                               )}
                               <span>
                                 {c.loan.status === 'ACTIVE' ? 'ACTIVE LOAN' :
-                                 c.loan.status === 'LIVE_OD' ? 'LIVE_OD' :
-                                 c.loan.status === 'CLOSED_OD' ? 'CLOSED_OD' : 'BAD_DEBT'}
+                                 c.loan.status === 'LIVE_OD' ? 'PENDING' :
+                                 c.loan.status === 'CLOSED_OD' ? 'OVERDUE' : 'BAD_DEBT'}
                               </span>
                             </span>
                             <div className="font-mono text-[10px] text-stone-700">

@@ -366,20 +366,20 @@ export const LoanTiers: React.FC = () => {
       {/* Tiers Table Container */}
       <div className="glass-card rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full min-w-[920px] xl:min-w-0 xl:table-fixed text-left text-xs">
             <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ded3be]">
               <tr>
-                <SortableTh label="Product Name & Code" sortKey="name" sortState={tierSortState} onSort={toggleTierSort} />
-                <SortableTh label="Category" sortKey="category" sortState={tierSortState} onSort={toggleTierSort} />
-                <SortableTh label="Repayment" sortKey="frequency" sortState={tierSortState} onSort={toggleTierSort} />
-                <SortableTh label="Tenure" sortKey="tenureWeeks" sortState={tierSortState} onSort={toggleTierSort} />
-                <SortableTh label="Principal" sortKey="principal" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" />
-                <SortableTh label="Interest" sortKey="interestAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" />
-                <SortableTh label="Doc Charges" sortKey="docCharges" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" />
-                <SortableTh label="Savings" sortKey="savingsAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" />
-                <SortableTh label="Total Payable" sortKey="totalPayable" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" />
-                <SortableTh label="Status" sortKey="isActive" sortState={tierSortState} onSort={toggleTierSort} />
-                <th className="px-4 py-3 text-right">Actions</th>
+                <SortableTh label="Product Name & Code" sortKey="name" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[22%] !px-2.5" />
+                <SortableTh label="Category" sortKey="category" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[8%] !px-2" />
+                <SortableTh label="Repayment" sortKey="frequency" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[8%] !px-2" />
+                <SortableTh label="Tenure" sortKey="tenureWeeks" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[7%] !px-2" />
+                <SortableTh label="Principal" sortKey="principal" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[8%] !px-2" />
+                <SortableTh label="Interest" sortKey="interestAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[9%] !px-2" />
+                <SortableTh label="Doc Charges" sortKey="docCharges" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[8%] !px-2" />
+                <SortableTh label="Savings" sortKey="savingsAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[7%] !px-2" />
+                <SortableTh label="Total Payable" sortKey="totalPayable" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[8%] !px-2" />
+                <SortableTh label="Status" sortKey="isActive" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[7%] !px-2" />
+                <th className="xl:w-[10%] px-2.5 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ece3d4]">
@@ -413,19 +413,14 @@ export const LoanTiers: React.FC = () => {
                   return (
                     <React.Fragment key={tier._id}>
                       <tr className={`hover:bg-[#fbf7f0] transition ${isExpanded ? 'bg-[#fcf9f2]' : ''}`}>
-                        <td className="px-4 py-3.5">
-                          <div className="flex items-center gap-2.5">
-                            <span className="w-8 h-8 rounded-lg bg-[#251b14] text-amber-300 font-black text-[11px] flex items-center justify-center border border-amber-800/60 shadow-2xs shrink-0">
-                              ₹{(tier.principal / 1000).toFixed(0)}k
-                            </span>
-                            <div>
-                              <strong className="text-stone-900 block font-bold">{tier.name}</strong>
-                              <span className="font-mono text-[10px] text-amber-800 font-semibold">{tier.code}</span>
-                            </div>
+                        <td className="px-2.5 py-3">
+                          <div className="min-w-0">
+                            <strong className="text-stone-900 block font-bold leading-snug break-words">{tier.name}</strong>
+                            <span className="font-mono text-[10px] text-amber-800 font-semibold break-all">{tier.code}</span>
                           </div>
                         </td>
-                        <td className="px-4 py-3.5">
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                        <td className="px-2 py-3">
+                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${
                             tier.category === 'SPECIAL'
                               ? 'bg-purple-100 text-purple-900 border-purple-300'
                               : 'bg-emerald-100 text-emerald-900 border-emerald-300'
@@ -433,8 +428,8 @@ export const LoanTiers: React.FC = () => {
                             {tier.category}
                           </span>
                         </td>
-                        <td className="px-4 py-3.5">
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                        <td className="px-2 py-3">
+                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${
                             isTierMonthly
                               ? 'bg-sky-100 text-sky-900 border-sky-300'
                               : 'bg-amber-100 text-amber-900 border-amber-300'
@@ -442,39 +437,39 @@ export const LoanTiers: React.FC = () => {
                             {tier.frequency || (isTierMonthly ? 'MONTHLY' : 'WEEKLY')}
                           </span>
                         </td>
-                        <td className="px-4 py-3.5 font-bold text-stone-800 whitespace-nowrap">
+                        <td className="px-2 py-3 font-bold text-stone-800 whitespace-nowrap">
                           {tier.tenureWeeks} {tPlural}
                         </td>
-                        <td className="px-4 py-3.5 font-black text-stone-900 whitespace-nowrap">
+                        <td className="px-2 py-3 font-black text-stone-900 whitespace-nowrap">
                           ₹{tier.principal.toLocaleString('en-IN')}
                         </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap">
+                        <td className="px-2 py-3 whitespace-nowrap">
                           <div className="leading-tight">
                             <span className="font-bold text-amber-900 block">₹{tier.interestAmount.toLocaleString('en-IN')}</span>
                             <span className="text-[10px] text-stone-500 font-medium">({intPercent}%)</span>
                           </div>
                         </td>
-                        <td className="px-4 py-3.5 font-bold text-stone-700 whitespace-nowrap">
+                        <td className="px-2 py-3 font-bold text-stone-700 whitespace-nowrap">
                           ₹{tier.docCharges.toLocaleString('en-IN')}
                         </td>
-                        <td className="px-4 py-3.5 font-bold text-emerald-700 whitespace-nowrap">
+                        <td className="px-2 py-3 font-bold text-emerald-700 whitespace-nowrap">
                           ₹{tier.savingsAmount.toLocaleString('en-IN')}
                         </td>
-                        <td className="px-4 py-3.5 font-black text-amber-950 text-sm whitespace-nowrap">
+                        <td className="px-2 py-3 font-black text-amber-950 text-xs whitespace-nowrap">
                           ₹{tier.totalPayable.toLocaleString('en-IN')}
                         </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap">
+                        <td className="px-2 py-3 whitespace-nowrap">
                           {tier.isActive ? (
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
                               Active ✓
                             </span>
                           ) : (
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-stone-100 text-stone-600 border border-stone-300">
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-stone-100 text-stone-600 border border-stone-300">
                               Inactive
                             </span>
                           )}
                         </td>
-                        <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                        <td className="px-2.5 py-3 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1.5">
                             <button
                               type="button"
@@ -531,7 +526,8 @@ export const LoanTiers: React.FC = () => {
                                 </span>
                               </div>
 
-                              <table className="w-full text-left text-xs border border-[#ece3d4] rounded-xl overflow-hidden bg-white">
+                              <div className="overflow-x-auto rounded-xl border border-[#ece3d4] bg-white">
+                                <table className="w-full min-w-[640px] text-left text-xs">
                                 <thead className="bg-[#fcf9f2] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ece3d4]">
                                   <tr>
                                     <th className="px-4 py-2.5">{isTierMonthly ? 'Month Interval' : 'Week Interval'}</th>
@@ -592,6 +588,7 @@ export const LoanTiers: React.FC = () => {
                                   </tr>
                                 </tfoot>
                               </table>
+                              </div>
                             </div>
                           </td>
                         </tr>

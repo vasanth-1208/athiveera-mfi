@@ -30,6 +30,7 @@ export const Groups: React.FC = () => {
     headName: '',
     headPhone: '',
     area: '',
+    staffId: '',
     staffName: '',
     cycle: 1
   });
@@ -43,6 +44,7 @@ export const Groups: React.FC = () => {
     headName: '',
     headPhone: '',
     area: '',
+    staffId: '',
     staffName: '',
     cycle: 1,
     status: 'LIVE'
@@ -73,7 +75,7 @@ export const Groups: React.FC = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['groups'] });
       setIsModalOpen(false);
-      setFormData({ name: '', collectionDay: 'MONDAY', headName: '', headPhone: '', area: '', staffName: '', cycle: 1 });
+      setFormData({ name: '', collectionDay: 'MONDAY', headName: '', headPhone: '', area: '', staffId: '', staffName: '', cycle: 1 });
     }
   });
 
@@ -108,6 +110,7 @@ export const Groups: React.FC = () => {
       headName: g.headName || '',
       headPhone: g.headPhone || '',
       area: g.area || '',
+      staffId: g.staffId?._id ? String(g.staffId._id) : (g.staffId ? String(g.staffId) : ''),
       staffName: g.staffName || '',
       cycle: g.cycle || 1,
       status: g.status || 'LIVE'
@@ -491,13 +494,24 @@ export const Groups: React.FC = () => {
 
               <div>
                 <label className="block font-bold text-stone-800 mb-1">Assigned Staff / Collector</label>
-                <input
-                  type="text"
-                  value={formData.staffName}
-                  onChange={(e) => setFormData({ ...formData, staffName: e.target.value })}
-                  placeholder="Enter assigned collector name"
-                  className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-amber-600"
-                />
+                <select
+                  value={formData.staffId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    const matched = (staffUsersData?.users || []).find((u: any) => String(u._id) === nextId);
+                    setFormData({
+                      ...formData,
+                      staffId: nextId,
+                      staffName: matched?.name || ''
+                    });
+                  }}
+                  className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-amber-600"
+                >
+                  <option value="">-- Unassigned --</option>
+                  {(staffUsersData?.users || []).map((u: any) => (
+                    <option key={u._id} value={u._id}>{u.name}</option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -626,13 +640,28 @@ export const Groups: React.FC = () => {
 
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Staff Collector</label>
-                  <input
-                    type="text"
-                    value={editGroupForm.staffName}
-                    onChange={(e) => setEditGroupForm({ ...editGroupForm, staffName: e.target.value })}
-                    placeholder="Enter staff collector name"
-                    className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-amber-600"
-                  />
+                  <select
+                    value={editGroupForm.staffId || (editGroupForm.staffName ? '__LEGACY__' : '')}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      if (nextId === '__LEGACY__') return;
+                      const matched = (staffUsersData?.users || []).find((u: any) => String(u._id) === nextId);
+                      setEditGroupForm({
+                        ...editGroupForm,
+                        staffId: nextId,
+                        staffName: matched?.name || ''
+                      });
+                    }}
+                    className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-amber-600"
+                  >
+                    <option value="">-- Unassigned --</option>
+                    {!editGroupForm.staffId && editGroupForm.staffName && (
+                      <option value="__LEGACY__">{editGroupForm.staffName} (Unlinked)</option>
+                    )}
+                    {(staffUsersData?.users || []).map((u: any) => (
+                      <option key={u._id} value={u._id}>{u.name}</option>
+                    ))}
+                  </select>
                 </div>
 
                 <div>

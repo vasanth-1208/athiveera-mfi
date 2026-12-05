@@ -7,6 +7,8 @@ export const ALL_PAGE_KEYS = [
   'loan-tiers',
   'collections',
   'pending',
+  'overdue',
+  'bad-debts',
   'cashbook',
   'expenses',
   'transfers',

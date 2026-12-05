@@ -244,13 +244,24 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
   let todayExpected = 0;
 
   if (routeGroupIds.length > 0) {
-    const todayRoutePayments = await Payment.find({
-      groupId: { $in: routeGroupIds },
-      paymentDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
-      isReversed: false
-    }).select('loanId amount').lean();
+    const [todayRoutePayments, todayRoutePaidInsts] = await Promise.all([
+      Payment.find({
+        groupId: { $in: routeGroupIds },
+        paymentDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
+        isReversed: false
+      }).select('loanId amount').lean(),
+      Installment.find({
+        groupId: { $in: routeGroupIds },
+        paidDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
+        paidAmount: { $gt: 0 },
+        status: { $nin: ['DISCOUNT', 'WAIVED'] }
+      }).select('loanId paidAmount').lean()
+    ]);
 
-    const paidLoanIds = todayRoutePayments.map(p => p.loanId).filter(Boolean);
+    const realPaidLoanSet = new Set(todayRoutePayments.map(p => String(p.loanId)).filter(Boolean));
+    const paidLoanIds = Array.from(
+      new Set([...todayRoutePayments.map(p => p.loanId), ...todayRoutePaidInsts.map(i => i.loanId)].filter(Boolean).map(String))
+    );
 
     const routeLoans = await Loan.find({
       groupId: { $in: routeGroupIds },
@@ -285,6 +296,15 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
       const lid = String(p.loanId);
       paymentsByLoan.set(lid, (paymentsByLoan.get(lid) || 0) + p.amount);
     });
+    for (const inst of todayRoutePaidInsts) {
+      const lid = String(inst.loanId);
+      if (realPaidLoanSet.has(lid)) continue;
+      const amt = Number(inst.paidAmount || 0);
+      if (amt > 0) {
+        todayActual += amt;
+        paymentsByLoan.set(lid, (paymentsByLoan.get(lid) || 0) + amt);
+      }
+    }
 
     const todayEndTs = todayRouteEnd.getTime();
     const todayStartTs = todayRouteStart.getTime();
@@ -507,7 +527,7 @@ async function computeTenantCharts(targetBranchId?: any) {
   ]);
 
   const istToday = new Date(`${getIstDateKey()}T23:59:59.999+05:30`);
-  const recentPayments = await Payment.find({
+  const realRecentPayments = await Payment.find({
     ...query,
     isReversed: false,
     paymentDate: { $lte: istToday },
@@ -518,6 +538,41 @@ async function computeTenantCharts(targetBranchId?: any) {
     .sort({ paymentDate: -1, createdAt: -1 })
     .limit(8)
     .lean();
+
+  let recentPayments: any[] = realRecentPayments;
+  if (recentPayments.length < 8) {
+    const existingLoanDateKeys = new Set(
+      realRecentPayments.map((p: any) => `${String(p.loanId)}_${p.paymentDate ? new Date(p.paymentDate).toISOString().split('T')[0] : ''}`)
+    );
+    const fallbackInsts = await Installment.find({
+      ...query,
+      paidAmount: { $gt: 0 },
+      paidDate: { $ne: null, $lte: istToday },
+      status: { $nin: ['DISCOUNT', 'WAIVED'] }
+    })
+      .populate('customerId', 'name phone')
+      .populate('groupId', 'name')
+      .sort({ paidDate: -1, installmentNumber: -1 })
+      .limit(16)
+      .lean();
+
+    for (const inst of fallbackInsts) {
+      if (recentPayments.length >= 8) break;
+      const dk = inst.paidDate ? new Date(inst.paidDate).toISOString().split('T')[0] : '';
+      if (existingLoanDateKeys.has(`${String(inst.loanId)}_${dk}`)) continue;
+      recentPayments.push({
+        _id: `ledger-${String(inst._id)}`,
+        loanId: inst.loanId,
+        customerId: inst.customerId,
+        groupId: inst.groupId,
+        receiptNumber: `LEDGER-W${inst.installmentNumber}`,
+        amount: inst.paidAmount,
+        paymentDate: inst.paidDate,
+        paymentMethod: 'CASH',
+        isSyntheticLedger: true
+      });
+    }
+  }
 
   const priorityFollowups = pendingData.followUps.slice(0, 6);
 

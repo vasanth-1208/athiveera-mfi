@@ -19,6 +19,7 @@ export interface User {
   phone?: string;
   allowedPages?: string[];
   branchPermissions?: BranchPermissionsMap;
+  collectionsViewMode?: 'MODERN' | 'CLASSIC';
 }
 
 export interface Branch {

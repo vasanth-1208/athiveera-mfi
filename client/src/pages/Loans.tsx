@@ -56,6 +56,7 @@ import { SortableTh } from '../components/SortableTh';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
+import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 
 export function formatProductTierName(productType?: string, principal?: number, tenureWeeks?: number): string {
   if (productType && productType !== 'CUSTOM') {
@@ -661,13 +662,13 @@ export const Loans: React.FC = () => {
     return `ATH-${bCode}-CUST-${String(nextVal).padStart(4, '0')}`;
   }, [customers, selectedBranch]);
 
-  // Next sequential Group No (calculated from max in existing database)
+  // Next sequential Group No (skip synthetic 9000+ BL placeholder codes)
   const nextGroupNo = React.useMemo(() => {
     let maxCode = 0;
     if (groups && groups.length > 0) {
       for (const g of groups) {
         const code = typeof g.groupCode === 'number' ? g.groupCode : parseInt(String(g.groupCode).replace(/\D/g, ''), 10);
-        if (!isNaN(code) && code > maxCode) {
+        if (!isNaN(code) && code > 0 && code < 9000 && code > maxCode) {
           maxCode = code;
         }
       }
@@ -1322,7 +1323,7 @@ export const Loans: React.FC = () => {
               >
                 {st === 'PENDING_VERIFICATION' ? 'Pending KYC Verification' :
                  st === 'VERIFIED' ? 'KYC Verified' :
-                 st === 'SETTLED' ? 'SETTLED / PAID' : st}
+                 st === 'SETTLED' ? 'SETTLED / PAID' : formatLoanStatusLabel(st)}
               </button>
             ))}
           </div>
@@ -1449,8 +1450,8 @@ export const Loans: React.FC = () => {
               statusOptions={[
                 { value: 'ALL', label: 'All Statuses' },
                 { value: 'ACTIVE', label: 'ACTIVE' },
-                { value: 'LIVE_OD', label: 'LIVE_OD' },
-                { value: 'CLOSED_OD', label: 'CLOSED_OD' },
+                { value: 'LIVE_OD', label: 'PENDING' },
+                { value: 'CLOSED_OD', label: 'OVERDUE' },
                 { value: 'BAD_DEBT', label: 'BAD_DEBT' },
                 { value: 'CLOSED', label: 'CLOSED' },
                 { value: 'SETTLED', label: 'SETTLED / PAID' },
@@ -1810,7 +1811,7 @@ export const Loans: React.FC = () => {
                           l.status === 'LIVE_OD' ? 'bg-amber-100 text-amber-900 border border-amber-300' :
                           'bg-amber-100 text-amber-800 border border-amber-300'
                         }`}>
-                          {l.status}
+                          {formatLoanStatusLabel(l.status)}
                         </span>
                       </td>
 
@@ -2174,8 +2175,8 @@ export const Loans: React.FC = () => {
                         {isExpanded && (
                           <tr>
                             <td colSpan={canMutate ? 9 : 8} className="p-0 bg-[#fbf9f4]">
-                              <div className="p-3 pl-12 border-y border-[#ded3be]">
-                                <table className="w-full text-left text-xs bg-white rounded-xl border border-[#ded3be] overflow-hidden">
+                              <div className="p-3 pl-4 md:pl-12 border-y border-[#ded3be] overflow-x-auto">
+                                <table className="w-full min-w-[680px] text-left text-xs bg-white rounded-xl border border-[#ded3be] overflow-hidden">
                                   <thead className="bg-[#f6f0e4] text-amber-950 font-bold uppercase tracking-wider text-[10px]">
                                     <tr>
                                       {canMutate && <th className="px-3 py-2 w-9 text-center">Select</th>}
@@ -3848,8 +3849,8 @@ export const Loans: React.FC = () => {
                       className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-amber-600"
                     >
                       <option value="ACTIVE">ACTIVE</option>
-                      <option value="LIVE_OD">LIVE_OD</option>
-                      <option value="CLOSED_OD">CLOSED_OD</option>
+                      <option value="LIVE_OD">PENDING</option>
+                      <option value="CLOSED_OD">OVERDUE</option>
                       <option value="BAD_DEBT">BAD_DEBT</option>
                       <option value="CLOSED">CLOSED</option>
                       <option value="SETTLED">SETTLED</option>

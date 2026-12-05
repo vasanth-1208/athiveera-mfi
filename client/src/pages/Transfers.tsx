@@ -262,15 +262,16 @@ export const Transfers: React.FC = () => {
   const filteredTransfers = useMemo(() => {
     return transfers.filter((t: any) => {
       const isReceived = isConsolidated
-        ? false
+        ? (t.status === 'COMPLETED' || !t.status)
         : ((t.destinationBranchId?._id && targetId && String(t.destinationBranchId._id) === String(targetId)) ||
           t.destinationBranchId?.code === targetCode);
       const isCompleted = t.status === 'COMPLETED' || !t.status;
+      const isNotCancelled = t.status === 'COMPLETED' || t.status === 'PENDING' || !t.status;
       if (directionFilter === 'RECEIVED') {
         if (isConsolidated ? !isCompleted : !(isReceived && isCompleted)) return false;
       }
       if (directionFilter === 'PAID') {
-        if (isConsolidated ? t.status === 'CANCELLED' : isReceived) return false;
+        if (isConsolidated ? !isCompleted : (isReceived || !isNotCancelled)) return false;
       }
       if (directionFilter === 'PENDING' && t.status !== 'PENDING') return false;
 

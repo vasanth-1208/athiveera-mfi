@@ -358,69 +358,8 @@ router.get('/expenses/export', async (req: Request, res: Response) => {
 // ==========================================
 router.get('/branch-wise', async (req: Request, res: Response) => {
   try {
-    const allBranches = await withTenant('PL', () => Branch.find({ active: true }).sort({ name: 1 }).lean());
-    const hasMd = Boolean(getMadathukulamConnection());
-    const branches = allBranches.filter((b: any) => {
-      const bId = String(b._id);
-      if (isMadathukulamBranch(bId) && !hasMd) return false;
-      return req.user?.role === 'MAIN_ADMIN' || hasMinPermission(getUserPagePermission(req.user, 'reports', bId), 'VIEW');
-    });
-    const branchStats: any[] = [];
-    const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
-
-    for (const b of branches) {
-      await withTenant(String(b._id), async () => {
-        const [loans, payments, rawExpenses, groups, ledger] = await Promise.all([
-          Loan.find({ branchId: b._id, status: { $in: [...DISBURSED_LOAN_STATUSES] } }),
-          Payment.find({ branchId: b._id, isReversed: false }),
-          Expense.find({ branchId: b._id, status: 'APPROVED' }),
-          Group.find({ branchId: b._id }),
-          getFullDailyLedger(b._id, todayDateKey, true, b.code).catch(() => null)
-        ]);
-        const expenses = rawExpenses.filter((e: any) => !isTakeToCoverEntry(e));
-
-        const activeLoans = loans.filter(l => isActivePortfolioStatus(l.status));
-        const disbursed = loans.reduce((sum, l) => sum + (l.principal || 0), 0);
-        const collected = payments.reduce((sum, p) => sum + (p.amount || 0), 0);
-        const outstanding = activeLoans.reduce((sum, l) => sum + (l.outstandingTotal || 0), 0);
-        const overdueLoans = activeLoans.filter(l => isOverdueLoanStatus(l.status));
-        const overdueAmt = overdueLoans.reduce((sum, l) => sum + (l.outstandingTotal || 0), 0);
-        const totalExp = expenses.reduce((sum, e) => sum + (e.amount || 0), 0);
-        const liveCashBalance = ledger ? (ledger.closingBalance || 0) : (b.cashBalance || 0);
-
-        branchStats.push({
-          branchId: b._id,
-          code: b.code,
-          name: b.name,
-          address: b.address,
-          phone: b.phone,
-          cashBalance: liveCashBalance,
-          bankBalance: b.bankBalance || 0,
-          groupsCount: groups.length,
-          borrowersCount: activeLoans.length,
-          disbursedAmount: disbursed,
-          collectedAmount: collected,
-          outstandingAmount: outstanding,
-          overdueAmount: overdueAmt,
-          overduePercent: outstanding > 0 ? Math.round((overdueAmt / outstanding) * 100) : 0,
-          expensesAmount: totalExp,
-          netBalance: collected - (disbursed + totalExp)
-        });
-      });
-    }
-
-    const consolidated = {
-      totalBranches: branches.length,
-      totalGroups: branchStats.reduce((sum, b) => sum + b.groupsCount, 0),
-      totalBorrowers: branchStats.reduce((sum, b) => sum + b.borrowersCount, 0),
-      totalDisbursed: branchStats.reduce((sum, b) => sum + b.disbursedAmount, 0),
-      totalCollected: branchStats.reduce((sum, b) => sum + b.collectedAmount, 0),
-      totalOutstanding: branchStats.reduce((sum, b) => sum + b.outstandingAmount, 0),
-      totalOverdue: branchStats.reduce((sum, b) => sum + b.overdueAmount, 0),
-      totalExpenses: branchStats.reduce((sum, b) => sum + b.expensesAmount, 0),
-      totalCashBalance: branchStats.reduce((sum, b) => sum + b.cashBalance, 0),
-      totalBankBalance: branchStats.reduce((sum, b) => sum + b.bankBalance, 0)
-    };
+    const allowedBranchIds = await getAllowedReportBranchIds(req);
+    const { branches: branchStats, consolidated } = await ReportService.getBranchWiseSummaryData(allowedBranchIds);
 
     res.json({
       success: true,

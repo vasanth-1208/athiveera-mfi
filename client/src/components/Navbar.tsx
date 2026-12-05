@@ -18,7 +18,8 @@ import {
   Bell,
   ChevronDown,
   CheckCheck,
-  ExternalLink
+  ExternalLink,
+  Trash2
 } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
@@ -57,11 +58,33 @@ export const Navbar: React.FC = () => {
   const actionsContainerRef = useRef<HTMLDivElement | null>(null);
 
   const { data: notifData } = useQuery({
-    queryKey: ['notifications', 'navbar', 15],
-    queryFn: () => api.getNotifications({ limit: 15 }),
-    enabled: Boolean(user),
-    refetchInterval: 15000
+    queryKey: ['notifications', 'navbar', 20],
+    queryFn: () => api.getNotifications({ limit: 20 }),
+    enabled: Boolean(user) && isOnline,
+    refetchInterval: isOnline ? 3000 : false,
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
+    staleTime: 0,
+    gcTime: 60 * 1000,
+    networkMode: 'online'
   });
+
+  useEffect(() => {
+    if (!user || !isOnline) return;
+    queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [user, isOnline, queryClient]);
 
   const notifications: any[] = notifData?.notifications || [];
   const notifUnreadCount: number = notifData?.unreadCount || 0;
@@ -75,6 +98,18 @@ export const Navbar: React.FC = () => {
     mutationFn: () => api.markAllNotificationsRead(),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] })
   });
+
+  const deleteNotifForAllMutation = useMutation({
+    mutationFn: (id: string) => api.deleteNotificationForAll(id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] })
+  });
+
+  const deleteAllNotifsForAllMutation = useMutation({
+    mutationFn: () => api.deleteAllNotificationsForAll(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] })
+  });
+
+  const isMainAdmin = user?.role === 'MAIN_ADMIN';
 
   useEffect(() => {
     setIsNotifOpen(false);
@@ -294,15 +329,21 @@ export const Navbar: React.FC = () => {
           <div className="relative" ref={notifContainerRef}>
             <button
               type="button"
-              onClick={() => setIsNotifOpen((prev) => !prev)}
+              onClick={() =>
+                setIsNotifOpen((prev) => {
+                  const next = !prev;
+                  if (next) queryClient.invalidateQueries({ queryKey: ['notifications'] });
+                  return next;
+                })
+              }
               title="Notifications"
               aria-label="Notifications"
               className="relative p-2 rounded-xl bg-[#f6f0e4] hover:bg-[#ebdcc4] dark:bg-[#251b14] dark:hover:bg-[#34271e] text-stone-700 dark:text-amber-300 border border-[#ded3be] dark:border-amber-800/60 shadow-xs transition cursor-pointer flex items-center justify-center shrink-0"
             >
               <Bell className="w-4 h-4 text-amber-700 dark:text-amber-400" />
               {notifUnreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center shadow-xs">
-                  {notifUnreadCount > 99 ? '99+' : notifUnreadCount}
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center shadow-xs">
+                  {notifUnreadCount}
                 </span>
               )}
             </button>
@@ -330,6 +371,26 @@ export const Navbar: React.FC = () => {
                         <span>Mark all read</span>
                       </button>
                     )}
+                    {isMainAdmin && notifications.some((n: any) => !n.isLivePendingTransfer) && (
+                      <button
+                        type="button"
+                        disabled={deleteAllNotifsForAllMutation.isPending}
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              'Permanently delete ALL notifications for ALL users?'
+                            )
+                          ) {
+                            deleteAllNotifsForAllMutation.mutate();
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-400 hover:underline cursor-pointer disabled:opacity-50"
+                        title="Main Admin only: delete all notifications for all users"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Delete all</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -339,37 +400,67 @@ export const Navbar: React.FC = () => {
                       No recent notifications.
                     </div>
                   ) : (
-                    notifications.slice(0, 8).map((n: any) => {
+                    notifications.slice(0, 20).map((n: any) => {
                       const nId = n.id || n._id;
                       return (
-                        <button
+                        <div
                           key={nId}
-                          type="button"
-                          onClick={() => {
-                            if (!n.isRead && !n.isLivePendingTransfer) {
-                              markNotifReadMutation.mutate(nId);
-                            }
-                            setIsNotifOpen(false);
-                            if (n.link) navigate(n.link);
-                          }}
-                          className={`w-full text-left px-3.5 py-2.5 hover:bg-[#faf6ee] dark:hover:bg-[#241911] transition flex items-start gap-2.5 cursor-pointer ${
+                          className={`w-full text-left px-3.5 py-2.5 transition flex items-start justify-between gap-2.5 ${
                             !n.isRead ? 'bg-[#fffaf0] dark:bg-[#221710]' : ''
                           }`}
                         >
-                          <span
-                            className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${
-                              !n.isRead ? 'bg-rose-600' : 'bg-stone-300 dark:bg-stone-700'
-                            }`}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs font-bold text-stone-900 dark:text-amber-100 truncate">
-                              {n.title}
-                            </p>
-                            <p className="text-[11px] text-stone-600 dark:text-stone-300 line-clamp-2 mt-0.5">
-                              {n.message}
-                            </p>
+                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                            <span
+                              className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${
+                                !n.isRead ? 'bg-rose-600' : 'bg-stone-300 dark:bg-stone-700'
+                              }`}
+                              title={!n.isRead ? 'Unread' : 'Read'}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-stone-900 dark:text-amber-100 truncate">
+                                {n.title}
+                              </p>
+                              <p className="text-[11px] text-stone-600 dark:text-stone-300 line-clamp-2 mt-0.5">
+                                {n.message}
+                              </p>
+                            </div>
                           </div>
-                        </button>
+                          <div className="flex items-center gap-1.5 shrink-0 self-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!n.isRead && !n.isLivePendingTransfer) {
+                                  markNotifReadMutation.mutate(nId);
+                                }
+                                setIsNotifOpen(false);
+                                if (n.link) navigate(n.link);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#251b14] hover:bg-amber-900 dark:bg-amber-600 dark:hover:bg-amber-500 text-amber-200 dark:text-stone-950 text-[10px] font-black cursor-pointer transition"
+                            >
+                              <span>Open</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </button>
+                            {isMainAdmin && !n.isLivePendingTransfer && (
+                              <button
+                                type="button"
+                                disabled={deleteNotifForAllMutation.isPending}
+                                onClick={() => {
+                                  if (
+                                    window.confirm(
+                                      `Delete "${n.title}" for ALL users?`
+                                    )
+                                  ) {
+                                    deleteNotifForAllMutation.mutate(nId);
+                                  }
+                                }}
+                                title="Main Admin only: delete for all users"
+                                className="p-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 border border-rose-200 dark:border-rose-800 cursor-pointer transition disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       );
                     })
                   )}
@@ -425,7 +516,7 @@ export const Navbar: React.FC = () => {
             <ChevronDown className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
             {notifUnreadCount > 0 && (
               <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center shadow-xs">
-                {notifUnreadCount > 99 ? '99+' : notifUnreadCount}
+                {notifUnreadCount}
               </span>
             )}
           </button>

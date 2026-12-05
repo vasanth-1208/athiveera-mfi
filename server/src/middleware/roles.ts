@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { PermissionLevel, UserRole } from '../models/User';
 import { updateTenantContext } from '../config/tenantContext';
+import { getCachedActiveBranches, isBranchScopeCacheWarm } from '../utils/branchScope';
 import {
   canUserAccessBranch,
   extractBranchIdString,
@@ -212,6 +213,22 @@ export function enforceBranchScope(req: Request, res: Response, next: NextFuncti
 
   if (req.user.role === 'MAIN_ADMIN') {
     next();
+    return;
+  }
+
+  if (process.env.NODE_ENV !== 'test' && !isBranchScopeCacheWarm()) {
+    getCachedActiveBranches()
+      .catch(() => {})
+      .finally(() => continueBranchScope(req, res, next));
+    return;
+  }
+
+  continueBranchScope(req, res, next);
+}
+
+function continueBranchScope(req: Request, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: 'Unauthenticated' });
     return;
   }
 

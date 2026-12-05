@@ -6,6 +6,8 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { AuditLog } from '../models/AuditLog';
+import { CollectionDeletionRequest } from '../models/CollectionDeletionRequest';
+import { withTenant } from '../config/tenantContext';
 import { findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 
 const router = Router();
@@ -50,14 +52,14 @@ router.get('/', requirePagePermission('logs', 'VIEW'), async (req: Request, res:
   }
 });
 
-// Delete Audit Log entry — STRICTLY ADMIN ONLY (MAIN_ADMIN / BRANCH_ADMIN; managers & staff can ONLY view)
+// Delete Audit Log entry — STRICTLY MAIN ADMIN ONLY (also deletes linked CollectionDeletionRequest)
 router.delete('/:id', requirePagePermission('logs', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const userRole = req.user?.role;
-    if (userRole !== 'MAIN_ADMIN' && userRole !== 'BRANCH_ADMIN') {
+    if (userRole !== 'MAIN_ADMIN') {
       res.status(403).json({
         success: false,
-        message: 'Only Admin can delete audit log entries. Managers and staff have read-only access.'
+        message: 'Only Main Admin can delete audit log entries and collection deletion queue history.'
       });
       return;
     }
@@ -71,8 +73,25 @@ router.delete('/:id', requirePagePermission('logs', 'DELETE'), async (req: Reque
     const logDoc: any = located.doc;
     if (!assertBranchActionPermission(req, res, 'logs', 'DELETE', logDoc.branchId)) return;
 
-    await logDoc.deleteOne();
-    res.json({ success: true, message: 'Audit log entry deleted permanently' });
+    await withTenant(located.tenant, async () => {
+      await AuditLog.deleteOne({ _id: logDoc._id });
+
+      if (logDoc.deletionRequestId) {
+        await CollectionDeletionRequest.deleteOne({ _id: logDoc.deletionRequestId });
+      }
+      if (logDoc.receiptNumber) {
+        const fallbackQuery: any = {
+          receiptNumber: logDoc.receiptNumber,
+          status: { $in: ['APPROVED', 'REJECTED'] }
+        };
+        if (logDoc.loanId) {
+          fallbackQuery.loanId = logDoc.loanId;
+        }
+        await CollectionDeletionRequest.deleteMany(fallbackQuery);
+      }
+    });
+
+    res.json({ success: true, message: 'Audit log entry and linked deletion request removed permanently' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

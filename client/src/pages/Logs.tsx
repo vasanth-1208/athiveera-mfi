@@ -27,9 +27,10 @@ export const Logs: React.FC = () => {
   const [reviewNotes, setReviewNotes] = useState('');
 
   const logsCaps = getPageCapabilities(user, 'logs', selectedBranchId);
-  const isAdminRole = user?.role === 'MAIN_ADMIN' || user?.role === 'BRANCH_ADMIN';
+  const isMainAdmin = user?.role === 'MAIN_ADMIN';
+  const isAdminRole = isMainAdmin || user?.role === 'BRANCH_ADMIN';
   const isApproverRole = isAdminRole || user?.role === 'BRANCH_MANAGER';
-  const canDeleteLog = isAdminRole && logsCaps.canDelete;
+  const canDeleteLog = isMainAdmin && logsCaps.canDelete;
 
   const { data: requestsData, isLoading: requestsLoading } = useQuery({
     queryKey: ['collectionReversalRequests', selectedBranchId, reqStatusFilter],
@@ -103,20 +104,44 @@ export const Logs: React.FC = () => {
     mutationFn: (id: string) => api.deleteLog(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['auditLogs'] });
+      queryClient.invalidateQueries({ queryKey: ['collectionReversalRequests'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
     onError: (err: any) => alert(err.message || 'Failed to delete log entry')
+  });
+
+  const deleteRequestMutation = useMutation({
+    mutationFn: (id: string) => api.deleteReversalRequest(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['collectionReversalRequests'] });
+      queryClient.invalidateQueries({ queryKey: ['auditLogs'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    },
+    onError: (err: any) => alert(err.message || 'Failed to delete deletion request record')
   });
 
   const handleDeleteLog = (logItem: any) => {
     if (!canDeleteLog) return;
     if (
       !window.confirm(
-        `Permanently delete audit log record for deleted receipt ${logItem.receiptNumber} (${logItem.customerName})? This cannot be undone.`
+        `Permanently delete audit log and linked deletion request record for ${logItem.receiptNumber} (${logItem.customerName})? This cannot be undone.`
       )
     ) {
       return;
     }
     deleteLogMutation.mutate(logItem._id);
+  };
+
+  const handleDeleteRequest = (reqItem: any) => {
+    if (!canDeleteLog) return;
+    if (
+      !window.confirm(
+        `Permanently delete collection deletion request ${reqItem.receiptNumber} (${reqItem.customerName}) and any linked audit log? This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    deleteRequestMutation.mutate(reqItem._id);
   };
 
   const canActOnRequest = (reqItem: any) => {
@@ -149,7 +174,7 @@ export const Logs: React.FC = () => {
           }`}
         >
           {canDeleteLog ? <ShieldCheck className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" />}
-          <span>{canDeleteLog ? 'Admin Mode (Can Delete Logs)' : 'View-Only Audit Policy (No Edit / Delete)'}</span>
+          <span>{canDeleteLog ? 'Main Admin Mode (Can Delete Logs)' : 'View-Only Audit Policy (Main Admin Delete Only)'}</span>
         </div>
       </div>
 
@@ -225,17 +250,30 @@ export const Logs: React.FC = () => {
                       </p>
                     </div>
 
-                    <span
-                      className={`px-2 py-0.5 rounded-lg text-[10px] font-black shrink-0 ${
-                        r.status === 'PENDING'
-                          ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700'
-                          : r.status === 'APPROVED'
-                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
-                          : 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-700'
-                      }`}
-                    >
-                      {r.status}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-black shrink-0 ${
+                          r.status === 'PENDING'
+                            ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700'
+                            : r.status === 'APPROVED'
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
+                            : 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-700'
+                        }`}
+                      >
+                        {r.status}
+                      </span>
+                      {canDeleteLog && r.status !== 'PENDING' && (
+                        <button
+                          type="button"
+                          disabled={deleteRequestMutation.isPending}
+                          onClick={() => handleDeleteRequest(r)}
+                          className="p-1 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 cursor-pointer transition"
+                          title="Main Admin only: delete request & linked log"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="p-2.5 rounded-lg bg-[#f6f0e4] dark:bg-[#1a120c] border border-[#e8dfcf] dark:border-[#382316] text-[11px] space-y-1">
@@ -371,7 +409,7 @@ export const Logs: React.FC = () => {
                         disabled={deleteLogMutation.isPending}
                         onClick={() => handleDeleteLog(log)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 rounded-xl text-[11px] font-bold cursor-pointer transition self-end sm:self-start shrink-0"
-                        title="Admin only: permanently delete log entry"
+                        title="Main Admin only: permanently delete log & linked request"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Delete Log</span>

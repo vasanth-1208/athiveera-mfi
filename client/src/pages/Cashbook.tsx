@@ -883,8 +883,8 @@ export const Cashbook: React.FC = () => {
                   { value: 'UPI', label: 'Mode: UPI / DIGITAL' },
                   { value: 'BANK', label: 'Mode: BANK' },
                   { value: 'ACTIVE', label: 'Loan: ACTIVE' },
-                  { value: 'LIVE_OD', label: 'Loan: LIVE_OD' },
-                  { value: 'CLOSED_OD', label: 'Loan: CLOSED_OD' },
+                  { value: 'LIVE_OD', label: 'Loan: PENDING' },
+                  { value: 'CLOSED_OD', label: 'Loan: OVERDUE' },
                   { value: 'CLOSED', label: 'Loan: CLOSED' },
                   { value: 'APPROVED', label: 'Expense: APPROVED' },
                   { value: 'COMPLETED', label: 'Transfer: COMPLETED' },
@@ -1423,7 +1423,8 @@ export const Cashbook: React.FC = () => {
               </div>
 
               <div className="p-5 space-y-4">
-                <table className="w-full text-left text-xs">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[420px] text-left text-xs">
                   <thead className="bg-[#fcf9f2] text-amber-950 font-bold uppercase tracking-wider border-b border-[#ece3d4]">
                     <tr>
                       <th className="px-4 py-2.5">Currency Note / Coin</th>
@@ -1639,6 +1640,7 @@ export const Cashbook: React.FC = () => {
                     </tr>
                   </tbody>
                 </table>
+                </div>
               </div>
             </div>
 

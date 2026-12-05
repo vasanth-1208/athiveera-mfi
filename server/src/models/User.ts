@@ -5,6 +5,8 @@ export type UserRole = 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLE
 
 export type PermissionLevel = 'NONE' | 'VIEW' | 'EDIT' | 'DELETE';
 
+export type CollectionsViewMode = 'MODERN' | 'CLASSIC';
+
 export type BranchPermissionsMap = Record<string, Record<string, PermissionLevel>>;
 
 export interface IUser extends Document {
@@ -17,6 +19,7 @@ export interface IUser extends Document {
   active: boolean;
   allowedPages?: string[];
   branchPermissions?: BranchPermissionsMap;
+  collectionsViewMode?: CollectionsViewMode;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -36,7 +39,12 @@ const UserSchema: Schema = new Schema(
     phone: { type: String, default: '' },
     active: { type: Boolean, default: true },
     allowedPages: { type: [String], default: [] },
-    branchPermissions: { type: Schema.Types.Mixed, default: {} }
+    branchPermissions: { type: Schema.Types.Mixed, default: {} },
+    collectionsViewMode: {
+      type: String,
+      enum: ['MODERN', 'CLASSIC'],
+      default: 'MODERN'
+    }
   },
   { timestamps: true }
 );

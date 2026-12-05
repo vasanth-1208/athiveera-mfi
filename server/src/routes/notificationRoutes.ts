@@ -30,15 +30,26 @@ function buildNotificationFilter(user: any) {
       : [{ recipientBranchId: null }];
   }
 
+  const now = new Date();
   return {
     dismissedBy: { $ne: userId },
-    $or: [{ recipientUserId: userId }, roleMatch]
+    $and: [
+      { $or: [{ recipientUserId: userId }, roleMatch] },
+      {
+        $or: [
+          { scheduledFor: null },
+          { scheduledFor: { $exists: false } },
+          { scheduledFor: { $lte: now } }
+        ]
+      }
+    ]
   };
 }
 
 // List notifications for the logged-in user (plus live pending incoming transfer alerts)
 router.get('/', async (req: Request, res: Response) => {
   try {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const user = req.user!;
     const userIdStr = String(user.id || user._id);
     const limit = Math.min(200, Math.max(10, parseInt(String(req.query.limit || '50'), 10) || 50));
@@ -47,7 +58,7 @@ router.get('/', async (req: Request, res: Response) => {
 
     const [storedDocs, totalStoredUnread, branches] = await Promise.all([
       withTenant('PL', () =>
-        Notification.find(filter).sort({ createdAt: -1 }).limit(limit).lean()
+        Notification.find(filter).sort({ createdAt: -1 }).limit(Math.max(limit * 2, 100)).lean()
       ),
       withTenant('PL', () =>
         Notification.countDocuments({ ...filter, readBy: { $ne: new mongoose.Types.ObjectId(userIdStr) } })
@@ -57,20 +68,28 @@ router.get('/', async (req: Request, res: Response) => {
 
     const branchMap = new Map<string, any>(branches.map((b: any) => [String(b._id), b]));
 
-    const formatted = storedDocs.map((n: any) => {
-      const isRead = Array.isArray(n.readBy)
-        ? n.readBy.some((id: any) => String(id) === userIdStr)
-        : false;
-      const targetBranch = n.recipientBranchId ? branchMap.get(String(n.recipientBranchId)) : null;
-      return {
-        ...n,
-        id: String(n._id),
-        isRead,
-        recipientBranchName: targetBranch?.name || '',
-        recipientBranchCode: targetBranch?.code || '',
-        isLivePendingTransfer: false
-      };
-    });
+    const formatted = storedDocs
+      .map((n: any) => {
+        const isRead = Array.isArray(n.readBy)
+          ? n.readBy.some((id: any) => String(id) === userIdStr)
+          : false;
+        const targetBranch = n.recipientBranchId ? branchMap.get(String(n.recipientBranchId)) : null;
+        const effectiveCreatedAt =
+          n.scheduledFor && new Date(n.scheduledFor).getTime() > new Date(n.createdAt).getTime()
+            ? n.scheduledFor
+            : n.createdAt;
+        return {
+          ...n,
+          createdAt: effectiveCreatedAt,
+          id: String(n._id),
+          isRead,
+          recipientBranchName: targetBranch?.name || '',
+          recipientBranchCode: targetBranch?.code || '',
+          isLivePendingTransfer: false
+        };
+      })
+      .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, limit);
 
     // Ensure pending incoming branch transfers always surface across all permitted branches
     const allowedTransferBranchIds = branches
@@ -174,6 +193,69 @@ router.post('/mark-all-read', async (req: Request, res: Response) => {
       Notification.updateMany(filter, { $addToSet: { readBy: userId } })
     );
     res.json({ success: true, message: 'All notifications marked as read' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Permanently delete ALL notifications for ALL users — STRICTLY MAIN ADMIN ONLY
+router.delete('/all', async (req: Request, res: Response) => {
+  try {
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      res.status(403).json({
+        success: false,
+        message: 'Only Main Admin can permanently delete notifications for all users.'
+      });
+      return;
+    }
+
+    const result = await withTenant('PL', () => Notification.deleteMany({}));
+    res.json({
+      success: true,
+      deletedCount: result.deletedCount || 0,
+      message: 'All stored notifications deleted permanently for all users.'
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Permanently delete a notification (and its paired recipients) for ALL users — STRICTLY MAIN ADMIN ONLY
+router.delete('/:id/all', async (req: Request, res: Response) => {
+  try {
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      res.status(403).json({
+        success: false,
+        message: 'Only Main Admin can delete notifications for all users.'
+      });
+      return;
+    }
+
+    const id = req.params.id;
+    if (id.startsWith('live-trf-')) {
+      res.status(400).json({
+        success: false,
+        message: 'Live pending transfer alerts clear automatically once received.'
+      });
+      return;
+    }
+
+    await withTenant('PL', async () => {
+      const doc: any = await Notification.findById(id).lean();
+      if (!doc) return;
+      if (doc.type === 'FOLLOW_UP_ACTION' && doc.relatedEntityId) {
+        await Notification.deleteMany({
+          type: 'FOLLOW_UP_ACTION',
+          relatedEntityId: doc.relatedEntityId,
+          title: doc.title,
+          scheduledFor: doc.scheduledFor ?? null
+        });
+      } else {
+        await Notification.deleteOne({ _id: doc._id });
+      }
+    });
+
+    res.json({ success: true, message: 'Notification deleted permanently for all users.' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

@@ -6,6 +6,9 @@ import { Customer } from '../models/Customer';
 import { Group } from '../models/Group';
 import { Branch } from '../models/Branch';
 import { Payment } from '../models/Payment';
+import { User } from '../models/User';
+import { Notification } from '../models/Notification';
+import { createNotification } from '../services/notificationService';
 import { recordCashbookEntry } from '../services/cashbookService';
 import { getNextReceiptNumber } from '../services/receiptService';
 import { getPendingOverdueRegister, PendingOverdueSummary } from '../services/pendingService';
@@ -22,14 +25,34 @@ const router = Router();
 
 router.use(authenticate);
 router.use(enforceBranchScope);
-router.use(requirePagePermission('pending', 'VIEW'));
+
+type PendingSplitPageKey = 'pending' | 'overdue' | 'bad-debts';
+
+function resolvePendingPageKey(req: Request): PendingSplitPageKey {
+  const explicitKey = String(req.query?.pageKey || req.body?.pageKey || '').toLowerCase().trim();
+  if (explicitKey === 'overdue') return 'overdue';
+  if (explicitKey === 'bad-debts') return 'bad-debts';
+  if (explicitKey === 'pending') return 'pending';
+
+  const statusVal = String(req.query?.status || req.body?.status || '').toUpperCase().trim();
+  if (statusVal === 'CLOSED_OD' || statusVal === 'OVERDUE') return 'overdue';
+  if (statusVal === 'BAD_DEBT' || statusVal === 'BAD_DEBTS') return 'bad-debts';
+  return 'pending';
+}
 
 // Get pending overdue register
 router.get('/', async (req: Request, res: Response) => {
+  const pageKey = resolvePendingPageKey(req);
+  let permitted = false;
+  requirePagePermission(pageKey, 'VIEW')(req, res, () => {
+    permitted = true;
+  });
+  if (!permitted) return;
+
   try {
     const { weekday, branchId, status = 'PENDING', search, staffId } = req.query;
 
-    const results = await mapAcrossUserBranches(req, branchId, 'pending', async (b) =>
+    const results = await mapAcrossUserBranches(req, branchId, pageKey, async (b) =>
       getPendingOverdueRegister({
         branchId: b._id,
         weekday: weekday as string,
@@ -93,7 +116,14 @@ router.get('/', async (req: Request, res: Response) => {
 });
 
 // Record follow-up remark, promise date, payment recovery, and status update (Requires EDIT permission)
-router.post('/follow-up', requirePagePermission('pending', 'EDIT'), async (req: Request, res: Response) => {
+router.post('/follow-up', async (req: Request, res: Response) => {
+  const reqPageKey = resolvePendingPageKey(req);
+  let permitted = false;
+  requirePagePermission(reqPageKey, 'EDIT')(req, res, () => {
+    permitted = true;
+  });
+  if (!permitted) return;
+
   try {
     const {
       id,
@@ -137,10 +167,10 @@ router.post('/follow-up', requirePagePermission('pending', 'EDIT'), async (req: 
         loan = await Loan.findById(loanId || lookupId).populate('customerId').populate('groupId');
       }
 
-      if (loan && !assertBranchActionPermission(req, res, 'pending', 'EDIT', loan.branchId)) {
+      if (loan && !assertBranchActionPermission(req, res, reqPageKey, 'EDIT', loan.branchId)) {
         return { handledByAssert: true };
       }
-      if (!loan && (followUp as any)?.branchId && !assertBranchActionPermission(req, res, 'pending', 'EDIT', (followUp as any).branchId)) {
+      if (!loan && (followUp as any)?.branchId && !assertBranchActionPermission(req, res, reqPageKey, 'EDIT', (followUp as any).branchId)) {
         return { handledByAssert: true };
       }
 
@@ -384,7 +414,129 @@ router.post('/follow-up', requirePagePermission('pending', 'EDIT'), async (req: 
     });
 
     await followUp.save();
-    invalidateDashboardCache(loan?.branchId || (followUp as any)?.branchId);
+    const targetBranchId = loan?.branchId || (followUp as any)?.branchId;
+    invalidateDashboardCache(targetBranchId);
+
+    const rawNextDate = nextFollowUpDate ? String(nextFollowUpDate).trim() : '';
+    if (rawNextDate) {
+      let actionDateDisplay = rawNextDate;
+      let scheduledFor: Date | null = null;
+      const isoMatch = rawNextDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (isoMatch) {
+        actionDateDisplay = `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}`;
+        scheduledFor = new Date(`${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}T00:00:00+05:30`);
+      } else {
+        const parsedDate = new Date(rawNextDate);
+        if (!isNaN(parsedDate.getTime())) {
+          const dd = String(parsedDate.getUTCDate()).padStart(2, '0');
+          const mm = String(parsedDate.getUTCMonth() + 1).padStart(2, '0');
+          const yyyy = parsedDate.getUTCFullYear();
+          actionDateDisplay = `${dd}-${mm}-${yyyy}`;
+          scheduledFor = new Date(`${yyyy}-${mm}-${dd}T00:00:00+05:30`);
+        }
+      }
+
+      const populatedGroup: any =
+        loan?.groupId && typeof loan.groupId === 'object' ? loan.groupId : null;
+      const assignedStaffId =
+        loan?.assignedStaffId || populatedGroup?.staffId || followUp.staffId || null;
+      const assignedStaffName =
+        String(
+          loan?.assignedStaffName ||
+            populatedGroup?.staffName ||
+            followUp.staffName ||
+            req.user?.name ||
+            'Staff'
+        ).trim() || 'Staff';
+
+      const [branchDoc, assignedStaffUser] = await withTenant('PL', async () => {
+        const bPromise = targetBranchId
+          ? Branch.findById(targetBranchId).select('name code').lean()
+          : Promise.resolve(null);
+        let uDoc: any = null;
+        if (assignedStaffId) {
+          uDoc = await User.findById(assignedStaffId).select('_id role active name').lean();
+        } else if (assignedStaffName && assignedStaffName.toLowerCase() !== 'staff' && targetBranchId) {
+          const escaped = assignedStaffName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          uDoc = await User.findOne({
+            branchId: targetBranchId,
+            active: true,
+            name: new RegExp(`^${escaped}$`, 'i')
+          })
+            .select('_id role active name')
+            .lean();
+        }
+        return [await bPromise, uDoc] as const;
+      });
+
+      const pendingAmt = Number(followUp.actualPending || 0);
+      const amountText =
+        !isNaN(payAmt) && payAmt > 0
+          ? `Paid ₹${payAmt.toLocaleString('en-IN')} (Pending ₹${pendingAmt.toLocaleString('en-IN')})`
+          : `₹${pendingAmt.toLocaleString('en-IN')} Pending`;
+
+      const pageLabel =
+        reqPageKey === 'overdue'
+          ? 'Overdue'
+          : reqPageKey === 'bad-debts'
+          ? 'Bad Debts'
+          : 'Pending';
+      const pageLink =
+        reqPageKey === 'overdue'
+          ? '/overdue'
+          : reqPageKey === 'bad-debts'
+          ? '/bad-debts'
+          : '/pending';
+
+      const notifRemark =
+        cleanRemarks
+          .replace(/^Next Action Date:\s*\d{2}-\d{2}-\d{4}\s*(?:[-–—:]\s*)?/i, '')
+          .trim() || cleanRemarks;
+      const notifTitle = `Next Action (${actionDateDisplay}) • ${pageLabel}: ${followUp.customerName}`;
+      const notifMessage = `Customer: ${followUp.customerName} | Group: ${followUp.groupName || '-'} | Staff: ${assignedStaffName} | Amount: ${amountText} | Next Action Date: ${actionDateDisplay} | Remarks: ${notifRemark}`;
+
+      await withTenant('PL', () =>
+        Notification.deleteMany({
+          type: 'FOLLOW_UP_ACTION',
+          relatedEntityId: String(followUp._id),
+          scheduledFor: { $gt: new Date() }
+        })
+      );
+
+      await createNotification({
+        recipientRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'],
+        recipientBranchId: targetBranchId,
+        type: 'FOLLOW_UP_ACTION',
+        title: notifTitle,
+        message: notifMessage,
+        link: pageLink,
+        relatedEntityId: String(followUp._id),
+        actorId: req.user?.id || req.user?._id,
+        actorName: req.user?.name || '',
+        actorBranchName: branchDoc?.name || '',
+        scheduledFor
+      });
+
+      if (
+        assignedStaffUser &&
+        assignedStaffUser.active !== false &&
+        !['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'].includes(assignedStaffUser.role)
+      ) {
+        await createNotification({
+          recipientUserId: assignedStaffUser._id,
+          recipientBranchId: targetBranchId,
+          type: 'FOLLOW_UP_ACTION',
+          title: notifTitle,
+          message: notifMessage,
+          link: pageLink,
+          relatedEntityId: String(followUp._id),
+          actorId: req.user?.id || req.user?._id,
+          actorName: req.user?.name || '',
+          actorBranchName: branchDoc?.name || '',
+          scheduledFor
+        });
+      }
+    }
 
     return { followUp, payment: paymentRecord, payAmt };
     };

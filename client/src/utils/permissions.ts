@@ -77,9 +77,25 @@ export const ALL_PAGE_PERMISSIONS: PagePermissionDefinition[] = [
   },
   {
     key: 'pending',
-    label: 'Overdue & Bad Debts',
-    description: 'Pending borrower follow-ups, delinquent tracking and overdue records',
+    label: 'Pending',
+    description: 'Live overdue borrower follow-ups and active loan pending dues',
     path: '/pending',
+    category: 'OPERATIONS',
+    defaultRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER']
+  },
+  {
+    key: 'overdue',
+    label: 'Overdue',
+    description: 'Closed overdue (matured loan) follow-ups and overdue recovery records',
+    path: '/overdue',
+    category: 'OPERATIONS',
+    defaultRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER']
+  },
+  {
+    key: 'bad-debts',
+    label: 'Bad Debts',
+    description: 'Written-off and chronic bad debt recovery accounts',
+    path: '/bad-debts',
     category: 'OPERATIONS',
     defaultRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER']
   },
@@ -232,7 +248,11 @@ export function getPagePermissionLevel(
     if (user.role === 'MAIN_ADMIN' && (normalizedKey === 'staff' || normalizedKey === 'branches')) {
       return 'DELETE';
     }
-    const rawVal = bp[effectiveTarget][normalizedKey];
+    const isSplitPendingKey = normalizedKey === 'overdue' || normalizedKey === 'bad-debts';
+    const rawVal =
+      bp[effectiveTarget][normalizedKey] !== undefined
+        ? bp[effectiveTarget][normalizedKey]
+        : (isSplitPendingKey ? bp[effectiveTarget]['pending'] : undefined);
     const isOwnTarget = Boolean(userBranchId && effectiveTarget === userBranchId);
     const lvl = rawVal
       ? normalizePermissionLevel(rawVal)
@@ -248,16 +268,24 @@ export function getPagePermissionLevel(
 
   // 2. Consolidated ('ALL' / empty branchId)
   if (effectiveTarget === 'ALL') {
+    const isSplitPendingKey = normalizedKey === 'overdue' || normalizedKey === 'bad-debts';
+    const allSection = bp?.ALL && typeof bp.ALL === 'object' ? bp.ALL : null;
+    const rawAllVal = allSection
+      ? (allSection[normalizedKey] !== undefined
+          ? allSection[normalizedKey]
+          : (isSplitPendingKey ? allSection['pending'] : undefined))
+      : undefined;
+
     if (user.role === 'MAIN_ADMIN') {
-      if (bp?.ALL && typeof bp.ALL === 'object' && bp.ALL[normalizedKey]) {
+      if (rawAllVal) {
         if (normalizedKey === 'staff' || normalizedKey === 'branches') return 'DELETE';
-        return normalizePermissionLevel(bp.ALL[normalizedKey]);
+        return normalizePermissionLevel(rawAllVal);
       }
       return 'DELETE';
     }
 
-    if (bp?.ALL && typeof bp.ALL === 'object' && bp.ALL[normalizedKey]) {
-      return normalizePermissionLevel(bp.ALL[normalizedKey]);
+    if (rawAllVal) {
+      return normalizePermissionLevel(rawAllVal);
     }
 
     const configuredBranchIds = bp ? Object.keys(bp).filter((k) => k !== 'ALL') : [];
@@ -278,7 +306,8 @@ export function getPagePermissionLevel(
     if (user.role === 'BRANCH_ADMIN') {
       if (normalizedKey === 'branches' || normalizedKey === 'import') return 'NONE';
       if (Array.isArray(user.allowedPages) && user.allowedPages.length > 0) {
-        return user.allowedPages.includes(normalizedKey) ? 'VIEW' : 'NONE';
+        const hasSplitLegacy = !bp && isSplitPendingKey && user.allowedPages.includes('pending');
+        return user.allowedPages.includes(normalizedKey) || hasSplitLegacy ? 'VIEW' : 'NONE';
       }
       return 'VIEW';
     }
@@ -287,6 +316,7 @@ export function getPagePermissionLevel(
 
   // 3. Specific branch without an explicit override in bp
   const isOwnBranch = Boolean(userBranchId && effectiveTarget === userBranchId);
+  const isSplitPendingKey = normalizedKey === 'overdue' || normalizedKey === 'bad-debts';
 
   if (isOwnBranch && Array.isArray(user.allowedPages) && user.allowedPages.length > 0) {
     if (user.role === 'MAIN_ADMIN' && (normalizedKey === 'staff' || normalizedKey === 'branches')) {
@@ -295,7 +325,8 @@ export function getPagePermissionLevel(
     if (normalizedKey === 'logs' && !user.allowedPages.includes('__NONE__') && (user.role === 'BRANCH_ADMIN' || user.role === 'BRANCH_MANAGER')) {
       return getDefaultPagePermissionForRole(user.role, 'logs', true);
     }
-    if (user.allowedPages.includes('__NONE__') || !user.allowedPages.includes(normalizedKey)) {
+    const hasSplitLegacy = !bp && isSplitPendingKey && user.allowedPages.includes('pending');
+    if (user.allowedPages.includes('__NONE__') || (!user.allowedPages.includes(normalizedKey) && !hasSplitLegacy)) {
       return 'NONE';
     }
     const defOwn = getDefaultPagePermissionForRole(user.role, normalizedKey, true);
@@ -387,6 +418,8 @@ export function getRoutePageKey(pathname: string): string {
   if (path.startsWith('/loan-tiers')) return 'loan-tiers';
   if (path.startsWith('/collections')) return 'collections';
   if (path.startsWith('/pending')) return 'pending';
+  if (path.startsWith('/overdue')) return 'overdue';
+  if (path.startsWith('/bad-debts')) return 'bad-debts';
   if (path.startsWith('/cashbook')) return 'cashbook';
   if (path.startsWith('/expenses')) return 'expenses';
   if (path.startsWith('/transfers')) return 'transfers';

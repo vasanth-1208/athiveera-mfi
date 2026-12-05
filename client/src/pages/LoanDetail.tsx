@@ -24,6 +24,7 @@ import { getLocalDateString } from '../utils/dateUtils';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
+import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 
 export const LoanDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -105,6 +106,10 @@ export const LoanDetail: React.FC = () => {
     mutationFn: (settleData: any) => api.settleLoan(id!, settleData),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['loan', id] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['expenses'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
       setIsSettleModalOpen(false);
     }
   });
@@ -314,7 +319,7 @@ export const LoanDetail: React.FC = () => {
               loan.status === 'SETTLED' ? 'bg-purple-100 text-purple-800' :
               'bg-slate-100 text-slate-600'
             }`}>
-              {loan.status}
+              {formatLoanStatusLabel(loan.status)}
             </span>
             <span className="text-xs font-semibold text-slate-500">
               Cycle {loan.cycle} &bull; {formatProductTierName(loan.productType, loan.principal, loan.tenureWeeks)}
@@ -486,9 +491,9 @@ export const LoanDetail: React.FC = () => {
         </div>
         {loan.earlySettlementDiscount > 0 && (
           <div className="bg-purple-50/70 p-4 rounded-xl border border-purple-200 shadow-xs">
-            <p className="text-[10px] uppercase font-bold text-purple-700">Interest Discount</p>
+            <p className="text-[10px] uppercase font-bold text-purple-700">Interest Discount (Remark)</p>
             <p className="text-xl font-bold text-purple-900 mt-1">₹{loan.earlySettlementDiscount.toLocaleString('en-IN')}</p>
-            <p className="text-xs text-purple-600 mt-0.5">Early Closure Waiver</p>
+            <p className="text-xs text-purple-600 mt-0.5">Debited to Expenses • Full Interest Collected</p>
           </div>
         )}
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
@@ -497,7 +502,7 @@ export const LoanDetail: React.FC = () => {
           <p className="text-xs text-slate-500 mt-0.5">
             {loan.savingsAmount > 0 && (loan.totalPayable || 0) <= (loan.principal || 0) + (loan.interestAmount || 0)
               ? `₹${loan.savingsAmount.toLocaleString('en-IN')} Savings collected & returned/adjusted`
-              : `Includes ₹${loan.savingsAmount} Savings/Doc`}
+              : `Includes ₹${(loan.savingsAmount || 0).toLocaleString('en-IN')} Savings • Doc Charges: ₹${(loan.docCharges || 0).toLocaleString('en-IN')}`}
           </p>
         </div>
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
@@ -533,8 +538,8 @@ export const LoanDetail: React.FC = () => {
             </span>
           )}
         </div>
-        <div className="overflow-y-auto max-h-96">
-          <table className="w-full text-left text-[11px] table-auto">
+        <div className="overflow-x-auto overflow-y-auto max-h-96">
+          <table className="w-full min-w-[700px] text-left text-[11px] table-auto">
             <thead className="bg-slate-100 sticky top-0 text-slate-600 text-[10px] font-semibold uppercase tracking-wide border-b border-slate-200 z-10">
               <tr>
                 <SortableTh label={getInstallmentUnits(loan).shortAbbr} sortKey="installmentNumber" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
@@ -582,7 +587,7 @@ export const LoanDetail: React.FC = () => {
                       {inst.status === 'PAID' && <CheckCircle2 className="w-2.5 h-2.5" />}
                       <span>{inst.status}</span>
                     </span>
-                    {(inst.status === 'WAIVED' || /savings|offset|settled|closed/i.test(inst.remarks || '')) && inst.remarks && (
+                    {(inst.status === 'WAIVED' || (/savings|offset/i.test(inst.remarks || '') && !/early settled/i.test(inst.remarks || ''))) && inst.remarks && (
                       <div className="text-[10px] text-indigo-700 font-medium mt-0.5 whitespace-normal max-w-[220px] ml-auto">
                         {inst.remarks}
                       </div>
@@ -590,6 +595,33 @@ export const LoanDetail: React.FC = () => {
                   </td>
                 </tr>
               ))}
+              {Number(loan.earlySettlementDiscount || 0) > 0 && (() => {
+                const settlementPayment = payments.find(
+                  (p: any) => /Early Settlement/i.test(p.remarks || '') || p.paymentMethod === 'SETTLEMENT'
+                );
+                const settlementDateRaw = loan.closedDate || settlementPayment?.paymentDate || settlementPayment?.createdAt;
+                const settlementDateStr = settlementDateRaw
+                  ? new Date(settlementDateRaw).toLocaleDateString('en-IN')
+                  : '';
+                return (
+                  <tr className="bg-purple-50 dark:bg-purple-950/60 border-t-2 border-purple-300 dark:border-purple-600 font-bold">
+                    <td className="px-2 py-2.5 font-mono font-black text-purple-900 dark:text-purple-200 whitespace-nowrap">NOTE</td>
+                    <td colSpan={3} className="px-2 py-2.5 text-purple-950 dark:text-purple-100 font-extrabold">
+                      Interest Discount Remark (Early Loan Closure{settlementDateStr ? ` on ${settlementDateStr}` : ''}) — ₹{Number(loan.earlySettlementDiscount).toLocaleString('en-IN')} recorded as Expense (Full Contractual Interest Collected)
+                    </td>
+                    <td className="px-2 py-2.5 text-slate-500 dark:text-stone-400 whitespace-nowrap">₹0</td>
+                    <td className="px-2 py-2.5 text-slate-500 dark:text-stone-400 whitespace-nowrap">₹0</td>
+                    <td className="px-2 py-2.5 text-slate-500 dark:text-stone-400 whitespace-nowrap">₹0</td>
+                    <td className="px-2 py-2.5 text-slate-500 dark:text-stone-400 whitespace-nowrap">₹0</td>
+                    <td className="px-2 py-2.5 text-slate-700 dark:text-stone-300 font-bold whitespace-nowrap">₹0</td>
+                    <td className="px-2 py-2.5 text-right whitespace-nowrap">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-black bg-purple-100 text-purple-900 dark:bg-purple-900/90 dark:text-purple-100 border border-purple-300 dark:border-purple-500 shadow-2xs">
+                        EXPENSE: ₹{Number(loan.earlySettlementDiscount).toLocaleString('en-IN')}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })()}
             </tbody>
           </table>
         </div>
@@ -715,10 +747,10 @@ export const LoanDetail: React.FC = () => {
               {/* Manual Discount Entry */}
               <div className="bg-white p-3 rounded-xl border border-amber-300 shadow-2xs space-y-1.5">
                 <label className="block font-bold text-amber-950 text-xs">
-                  Discount Amount to Waive / Reduce (₹)
+                  Discount Amount to Record as Expense (₹)
                 </label>
                 <p className="text-[11px] text-stone-500 font-medium">
-                  Enter any negotiated discount or interest waiver decided for this borrower
+                  Full contractual amount will be marked collected; any discount entered here will automatically be booked as an Interest Discount Expense.
                 </p>
                 <div className="relative mt-1">
                   <span className="absolute left-3 top-2 font-bold text-stone-400">₹</span>
@@ -982,8 +1014,8 @@ export const LoanDetail: React.FC = () => {
                       className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-amber-600"
                     >
                       <option value="ACTIVE">ACTIVE</option>
-                      <option value="LIVE_OD">LIVE_OD</option>
-                      <option value="CLOSED_OD">CLOSED_OD</option>
+                      <option value="LIVE_OD">PENDING</option>
+                      <option value="CLOSED_OD">OVERDUE</option>
                       <option value="BAD_DEBT">BAD_DEBT</option>
                       <option value="CLOSED">CLOSED</option>
                       <option value="SETTLED">SETTLED</option>

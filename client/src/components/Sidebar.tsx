@@ -6,7 +6,9 @@ import {
   FolderTree, 
   HandCoins, 
   Coins, 
+  Clock,
   AlertCircle, 
+  AlertTriangle,
   BookOpen, 
   TrendingDown, 
   ArrowLeftRight, 
@@ -156,9 +158,21 @@ export const Sidebar: React.FC = () => {
                 </NavLink>
               )}
               {canSeePage('pending') && (
-                <NavLink to="/pending" onClick={handleNavClick} className={navItemClass} title="Overdue & Bad Debts">
+                <NavLink to="/pending" onClick={handleNavClick} className={navItemClass} title="Pending">
+                  <Clock className="w-4 h-4 shrink-0" />
+                  {!isCollapsed && <span>Pending</span>}
+                </NavLink>
+              )}
+              {canSeePage('overdue') && (
+                <NavLink to="/overdue" onClick={handleNavClick} className={navItemClass} title="Overdue">
                   <AlertCircle className="w-4 h-4 shrink-0" />
-                  {!isCollapsed && <span>Overdue & Bad Debts</span>}
+                  {!isCollapsed && <span>Overdue</span>}
+                </NavLink>
+              )}
+              {canSeePage('bad-debts') && (
+                <NavLink to="/bad-debts" onClick={handleNavClick} className={navItemClass} title="Bad Debts">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  {!isCollapsed && <span>Bad Debts</span>}
                 </NavLink>
               )}
             </nav>

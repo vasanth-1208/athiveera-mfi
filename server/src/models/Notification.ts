@@ -7,6 +7,7 @@ export type NotificationType =
   | 'REVERSAL_REQUESTED'
   | 'REVERSAL_APPROVED'
   | 'REVERSAL_REJECTED'
+  | 'FOLLOW_UP_ACTION'
   | 'SYSTEM';
 
 export interface INotification extends Document {
@@ -23,6 +24,7 @@ export interface INotification extends Document {
   actorBranchName?: string;
   readBy: mongoose.Types.ObjectId[];
   dismissedBy: mongoose.Types.ObjectId[];
+  scheduledFor?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -40,6 +42,7 @@ const NotificationSchema = new Schema(
         'REVERSAL_REQUESTED',
         'REVERSAL_APPROVED',
         'REVERSAL_REJECTED',
+        'FOLLOW_UP_ACTION',
         'SYSTEM'
       ],
       default: 'SYSTEM',
@@ -53,7 +56,8 @@ const NotificationSchema = new Schema(
     actorName: { type: String, default: '' },
     actorBranchName: { type: String, default: '' },
     readBy: [{ type: Schema.Types.ObjectId, ref: 'User' }],
-    dismissedBy: [{ type: Schema.Types.ObjectId, ref: 'User' }]
+    dismissedBy: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    scheduledFor: { type: Date, default: null, index: true }
   },
   { timestamps: true }
 );

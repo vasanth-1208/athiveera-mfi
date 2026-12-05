@@ -6,14 +6,16 @@ import { Group } from '../models/Group';
 import { Branch } from '../models/Branch';
 import { Installment } from '../models/Installment';
 import { Payment } from '../models/Payment';
+import { Expense } from '../models/Expense';
 import { FollowUp } from '../models/FollowUp';
 import { User } from '../models/User';
 import { calculateLoanSchedule, ensureDefaultTiers, getNextWeekdayDate, calculateInstallmentDueDate } from '../services/loanCalculator';
-import { calculateEarlySettlement } from '../services/earlySettlementService';
+import { calculateEarlySettlement, allocateEarlySettlementAcrossInstallments } from '../services/earlySettlementService';
 import { recordCashbookEntry } from '../services/cashbookService';
 import { invalidateLedgerCache } from './cashbookRoutes';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { getNextReceiptNumber } from '../services/receiptService';
+import { getNextVoucherNumber } from '../services/expenseService';
 import { getNextCustomerId } from '../services/customerService';
 import { authenticate } from '../middleware/auth';
 import {
@@ -24,6 +26,7 @@ import {
 } from '../middleware/roles';
 import { Enquiry } from '../models/Enquiry';
 import { LoanTier } from '../models/LoanTier';
+import { Counter } from '../models/Counter';
 import { tenantContext, withTenant, isMadathukulamBranch } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
@@ -1283,61 +1286,61 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
       ? Math.max(0, parseFloat(String(settlementAmount)))
       : calculatedPayoff;
     const settleAmt = parsedSettleAmt;
+    // Collect full contractual balance (never reduce interest on loan/installments); record discount separately as an Expense
+    const fullCollectionAmt = Math.min(totalRemaining, settleAmt + discount);
     const loanBranchId = String((loan.branchId as any)?._id || loan.branchId || '');
     const accountType: 'CASH' | 'BANK' = (paymentMethod === 'UPI' || paymentMethod === 'BANK_TRANSFER') ? 'BANK' : 'CASH';
 
-    const payment = await withTenant(loanBranchId, async () => {
-      // Mark remaining installments as settled without double-counting already-paid partial amounts
+    const { payment, discountExpense } = await withTenant(loanBranchId, async () => {
+      // Mark remaining installments as PAID in full (no interest deduction; discount is booked to Expenses)
       const unpaidInstallments = await Installment.find({
         loanId: loan!._id,
         status: { $ne: 'PAID' }
       }).sort({ installmentNumber: 1 });
 
+      const plan = allocateEarlySettlementAcrossInstallments(unpaidInstallments, fullCollectionAmt, {
+        prioritizeSavingsWaiver: isDeductSavings
+      });
+      const planByInstId = new Map(plan.map((p) => [String(p.installmentId), p]));
+
       const allocations: any[] = [];
-      let remainingCashToAllocate = settleAmt;
       for (const inst of unpaidInstallments) {
-        const due = inst.balanceAmount > 0 ? inst.balanceAmount : Math.max(0, (inst.expectedAmount || 0) - (inst.paidAmount || 0));
-        const prevPaid = Number(inst.paidAmount) || 0;
-        const cashForInst = Math.min(due, remainingCashToAllocate);
-        remainingCashToAllocate = Math.max(0, remainingCashToAllocate - cashForInst);
+        const row = planByInstId.get(String(inst._id));
+        if (!row) continue;
 
-        const ratio = due > 0 ? cashForInst / due : 0;
-        const remP = Math.max(0, (inst.allocatedPrincipal || 0) - Math.min(prevPaid, inst.allocatedPrincipal || 0));
-        const remI = Math.max(0, (inst.allocatedInterest || 0) - Math.max(0, prevPaid - (inst.allocatedPrincipal || 0)));
-        const remS = Math.max(0, (inst.allocatedSavings || 0) - Math.max(0, prevPaid - (inst.allocatedPrincipal || 0) - (inst.allocatedInterest || 0)));
-
-        const pPortion = Math.round(remP * ratio);
-        const iPortion = Math.round(remI * ratio);
-        const sPortion = Math.max(0, cashForInst - pPortion - iPortion);
-
-        inst.paidAmount = prevPaid + cashForInst;
+        inst.paidAmount = row.newPaidAmount;
         inst.balanceAmount = 0;
-        inst.status = cashForInst > 0 ? 'PAID' : 'WAIVED';
-        inst.paidDate = cashForInst > 0 ? paymentDate : null as any;
-        inst.remarks = remarks
-          ? `Early Settled: ${remarks}`
-          : (cashForInst > 0 ? 'Early Settled / Account Closed' : 'Waived on Early Settlement');
+        inst.status = row.status;
+        inst.paidDate = row.cashForInst > 0 ? paymentDate : null as any;
+        inst.remarks =
+          discount > 0 && row.status === 'PAID'
+            ? `Early Settled (Full Collected; ₹${discount} Discount Debited to Expenses)`
+            : row.status === 'PAID'
+            ? 'Early Settled / Account Closed'
+            : (remarks ? `Early Settled: ${remarks}` : 'Savings Offset on Early Settlement');
         await inst.save();
 
-        if (cashForInst > 0) {
+        if (row.cashForInst > 0) {
           allocations.push({
             installmentId: inst._id,
             installmentNumber: inst.installmentNumber,
-            amount: cashForInst,
-            principalPortion: pPortion,
-            interestPortion: iPortion,
-            savingsPortion: Math.min(sPortion, remS)
+            amount: row.cashForInst,
+            principalPortion: row.principalPortion,
+            interestPortion: row.interestPortion,
+            savingsPortion: row.savingsPortion
           });
         }
       }
 
-      // Create payment receipt with unique collision-proof number
+      const loanBranch = await withTenant('PL', () => Branch.findById(loan!.branchId).lean());
+      const bCode = (loanBranch?.code || 'PL').trim().toUpperCase();
+
+      // Create payment receipt for full collection amount (before discount) with unique collision-proof number
       let createdPayment: any;
       let attempts = 0;
       while (attempts < 5) {
         try {
-          const loanBranch = await Branch.findById(loan!.branchId);
-          const receiptNumber = await getNextReceiptNumber(loanBranch?.code || 'PL');
+          const receiptNumber = await getNextReceiptNumber(bCode);
           createdPayment = await Payment.create({
             receiptNumber,
             loanId: loan!._id,
@@ -1346,10 +1349,10 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
             branchId: loan!.branchId,
             collectorId: req.user?.id,
             paymentDate,
-            amount: settleAmt,
+            amount: fullCollectionAmt,
             paymentMethod,
             referenceNo,
-            remarks: `Early Settlement. Total Due: ₹${totalRemaining}, Discount: ₹${discount}, Savings: ₹${savingsAmount} (${isDeductSavings ? 'Deducted from payoff' : 'Refunded in cash'}). ${remarks}`.trim(),
+            remarks: `Early Settlement (Full Collected: ₹${fullCollectionAmt}, Net Payoff: ₹${settleAmt}${discount > 0 ? `, Interest Discount Expense: ₹${discount}` : ''}, Savings: ₹${savingsAmount} (${isDeductSavings ? 'Deducted from payoff' : 'Refunded in cash'})). ${remarks}`.trim(),
             allocations
           });
           break;
@@ -1365,10 +1368,10 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
         throw new Error('Failed to generate unique settlement receipt number');
       }
 
-      // Update loan status to SETTLED
+      // Update loan status to SETTLED with full collection totalPaid (discount stored purely as remark/reference)
       const prevPaidOnLoan = Number(loan!.totalPaid) || 0;
       loan!.status = 'SETTLED';
-      loan!.totalPaid = isDeductSavings ? (prevPaidOnLoan + settleAmt) : Math.max(0, (loan!.totalPayable || 0) - discount);
+      loan!.totalPaid = isDeductSavings ? (prevPaidOnLoan + fullCollectionAmt) : Number(loan!.totalPayable || (prevPaidOnLoan + fullCollectionAmt));
       loan!.outstandingPrincipal = 0;
       loan!.outstandingInterest = 0;
       loan!.outstandingTotal = 0;
@@ -1394,20 +1397,59 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
       }
 
       const grpName = ((loan!.groupId as any)?.name || loan!.groupName || 'GROUP');
+      const custDoc = loan!.customerId ? await Customer.findById(loan!.customerId).select('name').lean() : null;
+      const custName = (custDoc as any)?.name || loan!.customerName || 'BORROWER';
 
-      // Record cashbook inflow for settlement amount received
-      if (settleAmt > 0) {
+      // Record cashbook inflow for full settlement collection amount
+      if (fullCollectionAmt > 0) {
         await recordCashbookEntry({
           branchId: loan!.branchId,
           transactionDate: paymentDate,
           type: 'CREDIT',
           accountType,
           category: `EARLY LOAN SETTLEMENT - ${grpName}`,
-          amount: settleAmt,
+          amount: fullCollectionAmt,
           vNo: createdPayment.receiptNumber,
           relatedEntityType: 'SETTLEMENT',
           relatedEntityId: createdPayment._id,
-          description: `Settlement receipt ${createdPayment.receiptNumber}. Contractual Bal ₹${totalRemaining}, Discount ₹${discount}`,
+          description: `Settlement receipt ${createdPayment.receiptNumber}. Contractual Bal ₹${totalRemaining}${discount > 0 ? `, Discount ₹${discount} debited to Expenses` : ''}`,
+          createdById: req.user?.id
+        });
+      }
+
+      // Auto-create an APPROVED Interest Discount Expense + Cashbook DEBIT when discount > 0
+      let createdDiscountExpense: any = null;
+      if (discount > 0) {
+        const voucherNumber = await getNextVoucherNumber(bCode, 'DR', paymentDate);
+        const expenseCategory = bCode === 'MD' ? 'INTEREST DISCOUNT' : 'INTEREST_DISCOUNT';
+        const expenseDescription = `${custName} - ${grpName} (${loan!.loanNumber}) EARLY LOAN CLOSURE INTEREST DISCOUNT`;
+        createdDiscountExpense = await Expense.create({
+          voucherNumber,
+          voucherType: 'DR',
+          branchId: loan!.branchId,
+          expenseDate: paymentDate,
+          category: expenseCategory,
+          amount: discount,
+          billRef: createdPayment.receiptNumber,
+          description: expenseDescription,
+          staffId: loan!.assignedStaffId || req.user?.id || null,
+          staffName: loan!.assignedStaffName || (req.user as any)?.name || 'Branch Manager',
+          paymentMethod: accountType,
+          status: 'APPROVED',
+          approvedById: req.user?.id || null
+        });
+
+        await recordCashbookEntry({
+          branchId: loan!.branchId,
+          transactionDate: paymentDate,
+          type: 'DEBIT',
+          accountType,
+          category: expenseCategory,
+          amount: discount,
+          vNo: voucherNumber,
+          relatedEntityType: 'EXPENSE',
+          relatedEntityId: createdDiscountExpense._id,
+          description: expenseDescription,
           createdById: req.user?.id
         });
       }
@@ -1431,7 +1473,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
 
       await invalidateLedgerCache(loan!.branchId, paymentDate);
       invalidateDashboardCache(loan!.branchId);
-      return createdPayment;
+      return { payment: createdPayment, discountExpense: createdDiscountExpense };
     });
 
     res.json({
@@ -1439,10 +1481,12 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
       message: 'Loan settled successfully',
       loan,
       payment,
+      expense: discountExpense,
       quote: {
         ...quote,
         discountAmount: discount,
         settlementAmount: settleAmt,
+        fullCollectionAmount: fullCollectionAmt,
         isDeductSavings
       }
     });
@@ -1585,7 +1629,8 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'DELETE'), as
       const gName = groupName ? groupName.trim() : `GROUP - ${gCode}`;
 
       if (!group) {
-        group = await Group.findOne({ groupCode: gCode, branchId });
+        group = await Group.findOne({ groupCode: gCode, branchId, status: 'LIVE' })
+          || await Group.findOne({ groupCode: gCode, branchId });
       }
 
       if (!group) {
@@ -1606,6 +1651,13 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'DELETE'), as
           cycle: 1,
           status: 'LIVE'
         });
+        if (gCode > 0 && gCode < 9000) {
+          await Counter.updateOne(
+            { _id: `groupCode_${String(branchId)}` },
+            { $max: { seq: gCode } },
+            { upsert: true }
+          );
+        }
       } else {
         const priorGroupLoansCount = await Loan.countDocuments({ groupId: group._id });
         if (priorGroupLoansCount === 0 || (!group.headCustomerId && (!group.headName || !group.headName.trim()))) {

@@ -286,6 +286,8 @@ export const api = {
     apiRequest(`/collections/reversal-requests/${id}/approve`, { method: 'POST', body: JSON.stringify({ reviewNotes }) }),
   rejectCollectionReversal: (id: string, reviewNotes?: string) =>
     apiRequest(`/collections/reversal-requests/${id}/reject`, { method: 'POST', body: JSON.stringify({ reviewNotes }) }),
+  deleteReversalRequest: (id: string) =>
+    apiRequest(`/collections/reversal-requests/${id}`, { method: 'DELETE' }),
 
   // Pending
   getPending: (params?: any) => apiRequest(`/pending${cleanQuery(params)}`),
@@ -353,10 +355,13 @@ export const api = {
   deleteLog: (id: string) => apiRequest(`/logs/${id}`, { method: 'DELETE' }),
 
   // Notifications
-  getNotifications: (params?: any) => apiRequest(`/notifications${cleanQuery(params)}`),
+  getNotifications: (params?: any) =>
+    apiRequest(`/notifications${cleanQuery(params)}`, { cache: 'no-store' }),
   markNotificationRead: (id: string) => apiRequest(`/notifications/${id}/read`, { method: 'PATCH' }),
   markAllNotificationsRead: () => apiRequest('/notifications/mark-all-read', { method: 'POST' }),
   deleteNotification: (id: string) => apiRequest(`/notifications/${id}`, { method: 'DELETE' }),
+  deleteNotificationForAll: (id: string) => apiRequest(`/notifications/${id}/all`, { method: 'DELETE' }),
+  deleteAllNotificationsForAll: () => apiRequest('/notifications/all', { method: 'DELETE' }),
 
   // Health Check
   pingHealth: () => fetch(`${API_BASE}/health`).then(r => r.json()).catch(() => null)

@@ -2491,8 +2491,8 @@ export const MasterData: React.FC = () => {
               >
                 <option value="ALL">All Statuses</option>
                 <option value="ACTIVE">ACTIVE</option>
-                <option value="LIVE_OD">LIVE_OD</option>
-                <option value="CLOSED_OD">CLOSED_OD</option>
+                <option value="LIVE_OD">PENDING</option>
+                <option value="CLOSED_OD">OVERDUE</option>
                 <option value="BAD_DEBT">BAD_DEBT</option>
                 <option value="CLOSED">CLOSED</option>
                 <option value="SETTLED">SETTLED</option>
@@ -2612,8 +2612,8 @@ export const MasterData: React.FC = () => {
                             value={l.status || 'ACTIVE'}
                             options={[
                               { label: 'ACTIVE', value: 'ACTIVE' },
-                              { label: 'LIVE_OD', value: 'LIVE_OD' },
-                              { label: 'CLOSED_OD', value: 'CLOSED_OD' },
+                              { label: 'PENDING', value: 'LIVE_OD' },
+                              { label: 'OVERDUE', value: 'CLOSED_OD' },
                               { label: 'BAD_DEBT', value: 'BAD_DEBT' },
                               { label: 'CLOSED', value: 'CLOSED' },
                               { label: 'SETTLED', value: 'SETTLED' }
@@ -3551,8 +3551,8 @@ export const MasterData: React.FC = () => {
                     className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-bold text-stone-900"
                   >
                     <option value="ACTIVE">ACTIVE</option>
-                    <option value="LIVE_OD">LIVE_OD</option>
-                    <option value="CLOSED_OD">CLOSED_OD</option>
+                    <option value="LIVE_OD">PENDING</option>
+                    <option value="CLOSED_OD">OVERDUE</option>
                     <option value="BAD_DEBT">BAD_DEBT</option>
                     <option value="CLOSED">CLOSED</option>
                     <option value="SETTLED">SETTLED</option>

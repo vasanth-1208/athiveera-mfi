@@ -4,6 +4,7 @@ import { Group } from '../models/Group';
 import { Customer } from '../models/Customer';
 import { Loan } from '../models/Loan';
 import { Counter } from '../models/Counter';
+import { User } from '../models/User';
 import { authenticate } from '../middleware/auth';
 import {
   assertBranchActionPermission,
@@ -245,9 +246,20 @@ router.get('/:id', async (req: Request, res: Response) => {
   }
 });
 
+async function resolveStaffByNameInBranch(branchId: any, staffName: string) {
+  const trimmed = String(staffName || '').trim();
+  if (!trimmed) return null;
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return withTenant('PL', () =>
+    User.findOne({ branchId, name: { $regex: `^${escaped}$`, $options: 'i' } })
+      .select('_id name')
+      .lean()
+  );
+}
+
 router.post('/', requirePagePermission('groups', 'DELETE'), async (req: Request, res: Response) => {
   try {
-    const { name, collectionDay, area, staffName, headName, headPhone, cycle } = req.body;
+    const { name, collectionDay, area, staffId, staffName, headCustomerId, headName, headPhone, cycle } = req.body;
     if (!name || !collectionDay) {
       res.status(400).json({ success: false, message: 'Name and collectionDay are required' });
       return;
@@ -261,10 +273,23 @@ router.post('/', requirePagePermission('groups', 'DELETE'), async (req: Request,
     }
     if (!assertBranchActionPermission(req, res, 'groups', 'DELETE', branchId)) return;
 
+    let resolvedStaffId = staffId || null;
+    let resolvedStaffName = staffName || '';
+    if (resolvedStaffId) {
+      const staffUser = await withTenant('PL', () => User.findById(resolvedStaffId).select('name').lean());
+      if (staffUser && !resolvedStaffName) resolvedStaffName = staffUser.name || '';
+    } else if (resolvedStaffName) {
+      const staffUser = await resolveStaffByNameInBranch(branchId, resolvedStaffName);
+      if (staffUser) {
+        resolvedStaffId = staffUser._id;
+        resolvedStaffName = staffUser.name;
+      }
+    }
+
     const counterId = `groupCode_${String(branchId)}`;
     const existingCounter = await Counter.findById(counterId);
     if (!existingCounter) {
-      const highestGroup = await Group.findOne({ branchId }).sort({ groupCode: -1 }).lean();
+      const highestGroup = await Group.findOne({ branchId, groupCode: { $lt: 9000 } }).sort({ groupCode: -1 }).lean();
       await Counter.updateOne(
         { _id: counterId },
         { $setOnInsert: { seq: highestGroup ? highestGroup.groupCode : 0 } },
@@ -282,11 +307,13 @@ router.post('/', requirePagePermission('groups', 'DELETE'), async (req: Request,
       groupCode,
       name,
       branchId,
+      headCustomerId: headCustomerId || null,
       headName: headName || '',
       headPhone: headPhone || '',
       collectionDay,
       area: area || '',
-      staffName: staffName || '',
+      staffId: resolvedStaffId,
+      staffName: resolvedStaffName,
       cycle: cycle || 1,
       status: 'LIVE'
     });
@@ -322,7 +349,16 @@ router.put('/:id', requirePagePermission('groups', 'EDIT'), async (req: Request,
       if (collectionDay) group.collectionDay = collectionDay;
       if (area !== undefined) group.area = area;
       if (staffId !== undefined) group.staffId = staffId || null;
-      if (staffName !== undefined) group.staffName = staffName;
+      if (staffName !== undefined) {
+        group.staffName = staffName;
+        if (staffId === undefined && String(staffName).trim()) {
+          const matchedStaff = await resolveStaffByNameInBranch(group.branchId, staffName);
+          if (matchedStaff) {
+            group.staffId = matchedStaff._id;
+            group.staffName = matchedStaff.name;
+          }
+        }
+      }
       if (headName !== undefined) {
         if (headName !== group.headName && req.body.headCustomerId === undefined) {
           group.headCustomerId = null as any;

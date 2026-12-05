@@ -29,7 +29,7 @@ import { LoanEnquiries } from './pages/LoanEnquiries';
 import { LoanTiers } from './pages/LoanTiers';
 import { MasterData } from './pages/MasterData';
 import { Collections } from './pages/Collections';
-import { Pending } from './pages/Pending';
+import { Pending, OverduePage, BadDebtsPage } from './pages/Pending';
 import { Cashbook } from './pages/Cashbook';
 import { Expenses } from './pages/Expenses';
 import { Transfers } from './pages/Transfers';
@@ -255,6 +255,8 @@ export const App: React.FC = () => {
                 <Route path="approvals" element={<Navigate to="/loans" replace />} />
                 <Route path="collections" element={<PermissionRoute pageKey="collections"><Collections /></PermissionRoute>} />
                 <Route path="pending" element={<PermissionRoute pageKey="pending"><Pending /></PermissionRoute>} />
+                <Route path="overdue" element={<PermissionRoute pageKey="overdue"><OverduePage /></PermissionRoute>} />
+                <Route path="bad-debts" element={<PermissionRoute pageKey="bad-debts"><BadDebtsPage /></PermissionRoute>} />
                 <Route path="cashbook" element={<PermissionRoute pageKey="cashbook"><Cashbook /></PermissionRoute>} />
                 <Route path="cashbook/:subtab" element={<PermissionRoute pageKey="cashbook"><Cashbook /></PermissionRoute>} />
                 <Route path="expenses" element={<PermissionRoute pageKey="expenses"><Expenses /></PermissionRoute>} />

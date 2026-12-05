@@ -14,6 +14,7 @@ export interface CreateNotificationInput {
   actorId?: any;
   actorName?: string;
   actorBranchName?: string;
+  scheduledFor?: Date | string | null;
 }
 
 export async function createNotification(input: CreateNotificationInput): Promise<void> {
@@ -31,8 +32,9 @@ export async function createNotification(input: CreateNotificationInput): Promis
         actorId: input.actorId ? new mongoose.Types.ObjectId(String(input.actorId)) : null,
         actorName: input.actorName || '',
         actorBranchName: input.actorBranchName || '',
-        readBy: input.actorId ? [new mongoose.Types.ObjectId(String(input.actorId))] : [],
-        dismissedBy: []
+        readBy: [],
+        dismissedBy: [],
+        scheduledFor: input.scheduledFor ? new Date(input.scheduledFor) : null
       })
     );
   } catch (err) {
