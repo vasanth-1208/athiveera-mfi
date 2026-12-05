@@ -42,6 +42,7 @@ export interface OfflineCollectionItem {
   syncedSnapshotAt: number;
   status: 'PENDING' | 'SYNCING' | 'CONFLICT' | 'FAILED';
   forceApplyNextInstallment?: boolean;
+  targetInstallmentOnly?: boolean;
   conflictReason?: string;
   conflictMessage?: string;
   existingPaymentInfo?: {

@@ -664,9 +664,250 @@ describe('Transfers, Collections Reversal Approval, Logs RBAC, Chat & Notificati
     const sheetAfterClosed = await request(app)
       .get(`/api/collections/daily-sheet?weekday=THURSDAY&branchId=${plBranchId}&mode=ALL&date=${thuIso}`)
       .set('Authorization', `Bearer ${mainAdminToken}`)
+      .set('x-force-refresh', '1')
       .expect(200);
     const gRow2 = (sheetAfterClosed.body.groups || []).find((g: any) => String(g.group?._id) === String(grp._id));
     expect(gRow2.expectedTotal).toBe(1100);
     expect(gRow2.members.some((m: any) => String(m.loanId) === String(closedLoan._id))).toBe(false);
+
+    // Partial payment ON Thursday (₹200) + remaining ₹350 paid LATER (Friday) -> Thursday Remaining Due must stay ₹350
+    const instLoan1: any = await Installment.findOne({ loanId: loan1._id, installmentNumber: 1 });
+    const laterDateUtc = new Date(thuDueUtc.getTime() + 2 * 24 * 3600 * 1000);
+    await Payment.create([
+      {
+        receiptNumber: 'RCP-TEST-PT-1',
+        loanId: loan1._id,
+        customerId: cust1._id,
+        groupId: grp._id,
+        branchId: plBranchId,
+        collectorId: staffPlId,
+        paymentDate: thuDueUtc,
+        amount: 200,
+        paymentMethod: 'CASH',
+        allocations: [{ installmentId: instLoan1._id, installmentNumber: 1, amount: 200, principalPortion: 200, interestPortion: 0, savingsPortion: 0 }]
+      },
+      {
+        receiptNumber: 'RCP-TEST-PT-2',
+        loanId: loan1._id,
+        customerId: cust1._id,
+        groupId: grp._id,
+        branchId: plBranchId,
+        collectorId: staffPlId,
+        paymentDate: laterDateUtc,
+        amount: 350,
+        paymentMethod: 'CASH',
+        allocations: [{ installmentId: instLoan1._id, installmentNumber: 1, amount: 350, principalPortion: 300, interestPortion: 50, savingsPortion: 0 }]
+      }
+    ]);
+    await Installment.updateOne(
+      { _id: instLoan1._id },
+      { $set: { paidAmount: 550, balanceAmount: 0, status: 'PAID', paidDate: laterDateUtc } }
+    );
+
+    const sheetPit = await request(app)
+      .get(`/api/collections/daily-sheet?weekday=THURSDAY&branchId=${plBranchId}&mode=ALL&date=${thuIso}`)
+      .set('Authorization', `Bearer ${mainAdminToken}`)
+      .set('x-force-refresh', '1')
+      .expect(200);
+    const gRow3 = (sheetPit.body.groups || []).find((g: any) => String(g.group?._id) === String(grp._id));
+    expect(gRow3.expectedTotal).toBe(1100);
+    expect(gRow3.collectedToday).toBe(200);
+    expect(gRow3.remainingDue).toBe(350);
+    const mLoan1 = gRow3.members.find((m: any) => String(m.loanId) === String(loan1._id));
+    expect(mLoan1.routeExpected).toBe(550);
+    expect(mLoan1.todayPaid).toBe(200);
+    expect(mLoan1.routeRemaining).toBe(350);
+  });
+
+  it('marks only current route installment on targetInstallmentOnly Mark Paid while keeping FIFO for Action modal', async () => {
+    const cust = await Customer.create({
+      branchId: plBranchId,
+      customerId: 'ATH-PL-CUST-8901',
+      name: 'CurrentWeek Overdue Borrower',
+      phone: '9899998901',
+      address: 'Pollachi'
+    });
+    const grp = await Group.create({
+      branchId: plBranchId,
+      groupCode: 890,
+      name: 'CURRENT WEEK TARGET GROUP',
+      collectionDay: 'MONDAY',
+      staffId: staffPlId,
+      staffName: 'PL Staff'
+    });
+    const nowIst = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const diffToMon = nowIst.getUTCDay() === 0 ? -6 : 1 - nowIst.getUTCDay();
+    const monIst = new Date(nowIst.getTime() + diffToMon * 24 * 3600 * 1000);
+    const thuIso = monIst.toISOString().split('T')[0];
+    const thuDueUtc = new Date(`${thuIso}T00:00:00.000Z`);
+    const prevOverdueDueUtc = new Date(thuDueUtc.getTime() - 14 * 24 * 3600 * 1000);
+
+    const loan = await Loan.create({
+      branchId: plBranchId,
+      loanNumber: 'ATH-PL-LN-8901',
+      customerId: cust._id,
+      groupId: grp._id,
+      principal: 1500,
+      interestRate: 16.67,
+      interestAmount: 250,
+      savingsAmount: 0,
+      totalPayable: 1750,
+      tenureWeeks: 3,
+      installmentAmount: 500,
+      outstandingPrincipal: 1500,
+      outstandingInterest: 250,
+      outstandingTotal: 1750,
+      totalPaid: 0,
+      status: 'LIVE_OD',
+      disbursedDate: new Date(prevOverdueDueUtc.getTime() - 7 * 24 * 3600 * 1000),
+      collectionDay: 'MONDAY',
+      assignedStaffId: staffPlId,
+      assignedStaffName: 'PL Staff'
+    });
+    const nextWeekDueUtc = new Date(thuDueUtc.getTime() + 7 * 24 * 3600 * 1000);
+    const [w1, w2] = await Installment.create([
+      {
+        loanId: loan._id, customerId: cust._id, groupId: grp._id, branchId: plBranchId,
+        installmentNumber: 1, dueDate: prevOverdueDueUtc, expectedAmount: 750,
+        allocatedPrincipal: 650, allocatedInterest: 100, allocatedSavings: 0,
+        paidAmount: 0, balanceAmount: 750, status: 'OVERDUE'
+      },
+      {
+        loanId: loan._id, customerId: cust._id, groupId: grp._id, branchId: plBranchId,
+        installmentNumber: 2, dueDate: thuDueUtc, expectedAmount: 500,
+        allocatedPrincipal: 450, allocatedInterest: 50, allocatedSavings: 0,
+        paidAmount: 0, balanceAmount: 500, status: 'OVERDUE'
+      },
+      {
+        loanId: loan._id, customerId: cust._id, groupId: grp._id, branchId: plBranchId,
+        installmentNumber: 3, dueDate: nextWeekDueUtc, expectedAmount: 500,
+        allocatedPrincipal: 400, allocatedInterest: 100, allocatedSavings: 0,
+        paidAmount: 0, balanceAmount: 500, status: 'PENDING'
+      }
+    ]);
+
+    // Before paying W2: displays W2 (current week ₹500), overdueWeeks=2, balanceDueUpToToday=1250
+    const beforeSheet = await request(app)
+      .get(`/api/collections/daily-sheet?weekday=MONDAY&branchId=${plBranchId}&mode=ALL&date=${thuIso}`)
+      .set('Authorization', `Bearer ${mainAdminToken}`)
+      .set('x-force-refresh', '1')
+      .expect(200);
+    const mBefore = (beforeSheet.body.groups || [])
+      .find((g: any) => String(g.group?._id) === String(grp._id))
+      ?.members?.find((m: any) => String(m.loanId) === String(loan._id));
+    expect(mBefore.installmentNumber).toBe(2);
+    expect(mBefore.expectedAmount).toBe(500);
+    expect(mBefore.overdueWeeks).toBe(2);
+    expect(mBefore.isCurrentPeriodPaid).toBe(false);
+    expect(mBefore.balanceDueUpToToday).toBe(1250);
+
+    // 1. Mark Paid targets ONLY W2 (current week), leaving overdue W1 untouched
+    await request(app)
+      .post('/api/collections/record')
+      .set('Authorization', `Bearer ${mainAdminToken}`)
+      .send({
+        loanId: String(loan._id),
+        installmentId: String(w2._id),
+        amount: 500,
+        paymentMethod: 'CASH',
+        collectionDate: thuIso,
+        targetInstallmentOnly: true
+      })
+      .expect(201);
+
+    const w1AfterMark: any = await Installment.findById(w1._id).lean();
+    const w2AfterMark: any = await Installment.findById(w2._id).lean();
+    expect(w1AfterMark.balanceAmount).toBe(750);
+    expect(w1AfterMark.status).toBe('OVERDUE');
+    expect(w2AfterMark.balanceAmount).toBe(0);
+    expect(w2AfterMark.status).toBe('PAID');
+
+    const afterMarkSheet = await request(app)
+      .get(`/api/collections/daily-sheet?weekday=MONDAY&branchId=${plBranchId}&mode=ALL&date=${thuIso}`)
+      .set('Authorization', `Bearer ${mainAdminToken}`)
+      .set('x-force-refresh', '1')
+      .expect(200);
+    const mAfter = (afterMarkSheet.body.groups || [])
+      .find((g: any) => String(g.group?._id) === String(grp._id))
+      ?.members?.find((m: any) => String(m.loanId) === String(loan._id));
+    expect(mAfter.isCurrentPeriodPaid).toBe(true);
+    expect(mAfter.expectedAmount).toBe(0);
+    expect(mAfter.overdueWeeks).toBe(1);
+    expect(mAfter.installmentStatus).toBe('LIVE_OD');
+    expect(mAfter.balanceDueUpToToday).toBe(750);
+
+    // 2. Action modal collection (no targetInstallmentOnly) applies to remaining overdue W1 once W2 is paid
+    await request(app)
+      .post('/api/collections/record')
+      .set('Authorization', `Bearer ${mainAdminToken}`)
+      .send({
+        loanId: String(loan._id),
+        installmentId: String(w2._id),
+        amount: 750,
+        paymentMethod: 'CASH',
+        collectionDate: thuIso
+      })
+      .expect(201);
+    const w1Final: any = await Installment.findById(w1._id).lean();
+    expect(w1Final.status).toBe('PAID');
+    expect(w1Final.balanceAmount).toBe(0);
+
+    // 3. Entering > current-week amount inside Action pays current week FIRST, then overflows into prior overdue FIFO
+    const loanOverflow = await Loan.create({
+      branchId: plBranchId,
+      loanNumber: 'ATH-PL-LN-8902',
+      customerId: cust._id,
+      groupId: grp._id,
+      principal: 1100,
+      interestRate: 15,
+      interestAmount: 150,
+      savingsAmount: 0,
+      totalPayable: 1250,
+      tenureWeeks: 2,
+      installmentAmount: 500,
+      outstandingPrincipal: 1100,
+      outstandingInterest: 150,
+      outstandingTotal: 1250,
+      totalPaid: 0,
+      status: 'LIVE_OD',
+      disbursedDate: new Date(prevOverdueDueUtc.getTime() - 7 * 24 * 3600 * 1000),
+      collectionDay: 'MONDAY',
+      assignedStaffId: staffPlId,
+      assignedStaffName: 'PL Staff'
+    });
+    const [ow1, ow2] = await Installment.create([
+      {
+        loanId: loanOverflow._id, customerId: cust._id, groupId: grp._id, branchId: plBranchId,
+        installmentNumber: 1, dueDate: prevOverdueDueUtc, expectedAmount: 750,
+        allocatedPrincipal: 650, allocatedInterest: 100, allocatedSavings: 0,
+        paidAmount: 0, balanceAmount: 750, status: 'OVERDUE'
+      },
+      {
+        loanId: loanOverflow._id, customerId: cust._id, groupId: grp._id, branchId: plBranchId,
+        installmentNumber: 2, dueDate: thuDueUtc, expectedAmount: 500,
+        allocatedPrincipal: 450, allocatedInterest: 50, allocatedSavings: 0,
+        paidAmount: 0, balanceAmount: 500, status: 'OVERDUE'
+      }
+    ]);
+
+    await request(app)
+      .post('/api/collections/record')
+      .set('Authorization', `Bearer ${mainAdminToken}`)
+      .send({
+        loanId: String(loanOverflow._id),
+        installmentId: String(ow2._id),
+        amount: 900,
+        paymentMethod: 'CASH',
+        collectionDate: thuIso
+      })
+      .expect(201);
+
+    const ow2After: any = await Installment.findById(ow2._id).lean();
+    const ow1After: any = await Installment.findById(ow1._id).lean();
+    expect(ow2After.status).toBe('PAID');
+    expect(ow2After.balanceAmount).toBe(0);
+    expect(ow1After.status).toBe('PARTIAL');
+    expect(ow1After.paidAmount).toBe(400);
+    expect(ow1After.balanceAmount).toBe(350);
   });
 });

@@ -675,8 +675,12 @@ export const Collections: React.FC = () => {
               outstandingTotal: data?.updatedLoan?.outstandingTotal ?? Math.max(0, (m.outstandingTotal || 0) - paidAmt),
               expectedAmount: nextExp,
               isPaidToday: clearedCurrent ? true : m.isPaidToday,
-              installmentStatus: clearedCurrent ? 'PAID' : (paidAmt > 0 && !isAdvance && m.installmentStatus === 'PENDING' ? 'PARTIAL' : m.installmentStatus),
+              isCurrentPeriodPaid: clearedCurrent ? true : m.isCurrentPeriodPaid,
               overdueWeeks: clearedCurrent ? Math.max(0, (m.overdueWeeks || 0) - 1) : m.overdueWeeks,
+              installmentStatus:
+                clearedCurrent && Math.max(0, (m.overdueWeeks || 0) - 1) === 0
+                  ? 'PAID'
+                  : (paidAmt > 0 && !isAdvance && m.installmentStatus === 'PENDING' ? 'PARTIAL' : m.installmentStatus),
               lastPaymentId: data?.payment?._id || m.lastPaymentId,
               lastReceiptNumber: data?.payment?.receiptNumber || m.lastReceiptNumber,
               lastPaymentAmount: paidAmt,
@@ -818,6 +822,7 @@ export const Collections: React.FC = () => {
       remarks: `Full ${mUnits.lowerSingular} ${member.installmentNumber || ''} payment`,
       weekday: selectedDay === 'WEEKLY' ? (member.collectionDay || todayWeekday) : selectedDay,
       installmentId: member.installmentId,
+      targetInstallmentOnly: Boolean(member.hasScheduledOnRoute),
       collectionDate: entryCollectionDate,
       _offlineMeta: {
         member,
@@ -837,7 +842,7 @@ export const Collections: React.FC = () => {
       const queuedForLoan = (outboxByLoanId[m.loanId] || []).some(
         (q) => (q.status === 'PENDING' || q.status === 'SYNCING') && q.actionType === 'COLLECT'
       );
-      const isAlreadyPaid = Boolean(optimisticPaidLoans[m.loanId]) || queuedForLoan || m.isPaidToday || m.installmentStatus === 'PAID' || m.loanStatus === 'BAD_DEBT' || m.status === 'BAD_DEBT' || !m.installmentNumber || m.expectedAmount <= 0;
+      const isAlreadyPaid = Boolean(optimisticPaidLoans[m.loanId]) || queuedForLoan || Boolean(m.isCurrentPeriodPaid) || m.isPaidToday || m.installmentStatus === 'PAID' || m.loanStatus === 'BAD_DEBT' || m.status === 'BAD_DEBT' || !m.installmentNumber || m.expectedAmount <= 0;
       return !isAlreadyPaid;
     }) || [];
     if (unpaidMembers.length === 0) return;
@@ -862,6 +867,7 @@ export const Collections: React.FC = () => {
         installmentId: m.installmentId ? String(m.installmentId) : undefined,
         installmentNumber: m.installmentNumber,
         expectedInstallmentBalance: m.expectedAmount,
+        targetInstallmentOnly: Boolean(m.hasScheduledOnRoute),
         amount: m.expectedAmount,
         paymentMethod: 'CASH',
         weekday: selectedDay === 'WEEKLY' ? (item.collectionDay || todayWeekday) : selectedDay,
@@ -965,7 +971,8 @@ export const Collections: React.FC = () => {
   // Open Unified Action Modal (Collect / Advance / Request Reverse)
   const handleOpenActionModal = (member: any, defaultTab?: 'COLLECT' | 'ADVANCE' | 'REVERSE', groupObj?: any) => {
     setActionMember({ ...member, _groupObj: groupObj });
-    const isPaid = member.isPaidToday || member.installmentStatus === 'PAID';
+    const hasAnyCollectableDue = (member.overdueWeeks || 0) > 0 || (member.balanceDueUpToToday || 0) > 0 || (member.expectedAmount || 0) > 0;
+    const isPaid = !hasAnyCollectableDue && (Boolean(member.isCurrentPeriodPaid) || member.isPaidToday || member.installmentStatus === 'PAID');
     const initialTab = defaultTab || (isPaid ? 'ADVANCE' : 'COLLECT');
     setActionTab(initialTab);
     setReversalReason('');
@@ -974,7 +981,10 @@ export const Collections: React.FC = () => {
       const nextInst = member.upcomingInstallments?.[0];
       setActionAmount(String(nextInst?.expectedAmount || member.installmentExpected || ''));
     } else {
-      setActionAmount(String(member.expectedAmount || member.installmentExpected || ''));
+      const defaultCollectAmt = member.expectedAmount > 0
+        ? member.expectedAmount
+        : (member.upcomingInstallments?.[0]?.balanceAmount || member.balanceDueUpToToday || member.installmentExpected || '');
+      setActionAmount(String(defaultCollectAmt));
     }
 
     setPaymentMethod('CASH');
@@ -1047,8 +1057,26 @@ export const Collections: React.FC = () => {
     if (actionTab === 'ADVANCE') {
       targetInsts = actionMember.upcomingInstallments || [];
     } else {
-      targetInsts = actionMember.upcomingInstallments?.length > 0
-        ? actionMember.upcomingInstallments
+      const upcoming = [...(actionMember.upcomingInstallments || [])];
+      if (actionMember.installmentId && actionMember.expectedAmount > 0) {
+        const curIdx = upcoming.findIndex((i: any) => String(i._id) === String(actionMember.installmentId));
+        if (curIdx > 0) {
+          const [curInst] = upcoming.splice(curIdx, 1);
+          upcoming.unshift(curInst);
+        } else if (curIdx === -1) {
+          upcoming.unshift({
+            _id: actionMember.installmentId,
+            installmentNumber: actionMember.installmentNumber,
+            expectedAmount: actionMember.routeExpected || actionMember.expectedAmount || actionMember.installmentExpected || 0,
+            balanceAmount: actionMember.expectedAmount || 0,
+            allocatedPrincipal: actionMember.allocatedPrincipal || 0,
+            allocatedInterest: actionMember.allocatedInterest || 0,
+            allocatedSavings: actionMember.allocatedSavings || 0
+          });
+        }
+      }
+      targetInsts = upcoming.length > 0
+        ? upcoming
         : [{
             installmentNumber: actionMember.installmentNumber,
             expectedAmount: actionMember.expectedAmount || actionMember.installmentExpected || 0,
@@ -1842,6 +1870,7 @@ export const Collections: React.FC = () => {
                 const hasUnpaidMemberDues = Boolean(
                   item.members?.some(
                     (mem: any) =>
+                      !mem.isCurrentPeriodPaid &&
                       !mem.isPaidToday &&
                       mem.installmentStatus !== 'PAID' &&
                       mem.installmentStatus !== 'BAD_DEBT' &&
@@ -1971,7 +2000,7 @@ export const Collections: React.FC = () => {
                             </button>
                           ) : !(canEdit && getPageCapabilities(user, 'collections', extractBranchId(item.group?.branchId) || selectedBranchId).canEdit) ? (
                             <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
-                          ) : grpRemaining > 0 ? (
+                          ) : grpRemaining > 0 && hasUnpaidMemberDues ? (
                             <button
                               type="button"
                               onClick={() => handleMarkWholeGroupPaid(item)}
@@ -2044,13 +2073,13 @@ export const Collections: React.FC = () => {
                               const offlineConflictItem = loanOutbox.find((q) => q.status === 'CONFLICT' || q.status === 'FAILED');
                               const isOfflineQueued = Boolean(offlineQueuedCollect);
                               const isOptPaid = Boolean(opt) || isOfflineQueued;
-                              const hasMoreOverdueAfterOpt = isOptPaid && (m.overdueWeeks > 1);
-                              const isFullyPaid = (isOptPaid && !hasMoreOverdueAfterOpt) || m.isPaidToday || m.installmentStatus === 'PAID' || !m.installmentNumber || m.expectedAmount <= 0;
-                              const isPartial = !isFullyPaid && (m.installmentStatus === 'PARTIAL' || (m.installmentPaid > 0 && m.expectedAmount > 0));
+                              const isCurrentPeriodPaid = isOptPaid || Boolean(m.isCurrentPeriodPaid) || m.isPaidToday || m.installmentStatus === 'PAID' || !m.installmentNumber || m.expectedAmount <= 0;
+                              const isFullyPaid = isCurrentPeriodPaid && !(m.overdueWeeks > 0);
+                              const isPartial = !isCurrentPeriodPaid && (m.installmentStatus === 'PARTIAL' || (m.installmentPaid > 0 && m.expectedAmount > 0));
                               const isPayingThis = Boolean(payingLoanIds[m.loanId]);
                               const displayExpected = m.routeExpected !== undefined
                                 ? m.routeExpected
-                                : ((isOptPaid && !hasMoreOverdueAfterOpt) ? 0 : (m.installmentExpected || m.expectedAmount || m.todayPaid || 0));
+                                : (isCurrentPeriodPaid ? 0 : (m.installmentExpected || m.expectedAmount || m.todayPaid || 0));
                               const offlineCollectAmt = offlineQueuedCollect ? (offlineQueuedCollect.amount || 0) : 0;
                               const offlineAdvAmt = offlineQueuedAdvance.reduce((s, q) => s + (q.amount || 0), 0);
                               const displayTodayPaid = (m.todayPaid || 0) + (!m.isPaidToday ? offlineCollectAmt : 0) + offlineAdvAmt + (opt && !m.isPaidToday && !offlineQueuedCollect ? opt.amount : 0);
@@ -2304,7 +2333,7 @@ export const Collections: React.FC = () => {
                                           <span>Undo</span>
                                         </button>
                                       </div>
-                                    ) : !isFullyPaid ? (
+                                    ) : !isCurrentPeriodPaid ? (
                                       m.installmentStatus === 'BAD_DEBT' ? (
                                         <div className="flex items-center justify-end gap-2">
                                           <button
@@ -2462,7 +2491,7 @@ export const Collections: React.FC = () => {
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-stone-600 dark:text-stone-400">Current {actionUnits.singular} Status:</span>
-                {actionMember.isPaidToday ? (
+                {actionMember.isCurrentPeriodPaid || actionMember.isPaidToday ? (
                   <span className="inline-flex items-center gap-1 text-emerald-800 dark:text-emerald-300 font-bold bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md text-[11px]">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                     {actionUnits.singular} {actionMember.installmentNumber} Paid (₹{actionMember.todayPaid} Collected)
@@ -2473,11 +2502,23 @@ export const Collections: React.FC = () => {
                   </span>
                 )}
               </div>
-              <div className="flex justify-between items-center border-t border-[#ded3be] dark:border-[#442a1b] pt-1.5">
-                <span className="text-stone-700 dark:text-stone-300 font-bold">Remaining Loan Balance:</span>
-                <span className="font-black text-amber-950 dark:text-amber-200 text-sm">
-                  ₹{(actionMember.outstandingTotal || 0).toLocaleString('en-IN')}
-                </span>
+              <div className="grid grid-cols-2 gap-3 border-t border-[#ded3be] dark:border-[#442a1b] pt-2">
+                <div>
+                  <span className="text-[11px] text-stone-600 dark:text-stone-400 font-bold block">Remaining Loan Balance:</span>
+                  <span className="font-black text-amber-950 dark:text-amber-200 text-sm">
+                    ₹{(actionMember.outstandingTotal || 0).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="text-right">
+                  <span className="text-[11px] text-stone-600 dark:text-stone-400 font-bold block">Balance to Pay Up To Today:</span>
+                  <span className="font-black text-rose-700 dark:text-rose-400 text-sm">
+                    ₹{(
+                      actionMember.balanceDueUpToToday !== undefined
+                        ? actionMember.balanceDueUpToToday
+                        : (actionMember.isPaidToday ? 0 : (actionMember.totalOverdueDue ?? actionMember.expectedAmount ?? 0))
+                    ).toLocaleString('en-IN')}
+                  </span>
+                </div>
               </div>
             </div>
 

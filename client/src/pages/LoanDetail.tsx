@@ -24,7 +24,7 @@ import { getLocalDateString } from '../utils/dateUtils';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
-import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
+import { formatInstallmentStatusLabel, formatLoanStatusLabel } from '../utils/loanStatusLabel';
 
 export const LoanDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -213,7 +213,7 @@ export const LoanDetail: React.FC = () => {
     allocatedSavings: (i: any) => Number(i.allocatedSavings || 0),
     paidAmount: (i: any) => Number(i.paidAmount || 0),
     balanceAmount: (i: any) => Number(i.balanceAmount || 0),
-    status: (i: any) => i.status || ''
+    status: (i: any) => formatInstallmentStatusLabel(i.status, i.dueDate)
   });
 
   const { sortState: paySortState, toggleSort: togglePaySort, sortedRows: sortedPayments } = useTableSort(rawPayments, {
@@ -555,7 +555,9 @@ export const LoanDetail: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {installments.map((inst: any) => (
+              {installments.map((inst: any) => {
+                const displayStatus = formatInstallmentStatusLabel(inst.status, inst.dueDate);
+                return (
                 <tr key={inst._id} className="hover:bg-slate-50/80 transition">
                   <td className="px-2 py-2 font-mono font-bold text-slate-700 whitespace-nowrap">{getInstallmentUnits(loan).shortCode}{inst.installmentNumber}</td>
                   <td className="px-2 py-2 text-slate-600 font-mono whitespace-nowrap">
@@ -576,16 +578,17 @@ export const LoanDetail: React.FC = () => {
                   <td className="px-2 py-2 text-rose-600 font-semibold whitespace-nowrap">₹{inst.balanceAmount}</td>
                   <td className="px-2 py-2 text-right whitespace-nowrap">
                     <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
-                      inst.status === 'PAID' ? 'bg-emerald-100 text-emerald-800' :
-                      inst.status === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900 border border-purple-300 font-black' :
-                      inst.status === 'OVERDUE' ? 'bg-rose-100 text-rose-800 border border-rose-300 font-black' :
-                      inst.status === 'PARTIAL' ? 'bg-amber-100 text-amber-800' :
-                      inst.status === 'DISCOUNT' ? 'bg-purple-100 text-purple-800 border border-purple-300 font-black' :
-                      inst.status === 'WAIVED' ? 'bg-indigo-100 text-indigo-800 border border-indigo-200' :
+                      displayStatus === 'PAID' ? 'bg-emerald-100 text-emerald-800' :
+                      displayStatus === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900 border border-purple-300 font-black' :
+                      displayStatus === 'OVERDUE' ? 'bg-rose-100 text-rose-800 border border-rose-300 font-black' :
+                      displayStatus === 'PARTIAL' ? 'bg-amber-100 text-amber-800' :
+                      displayStatus === 'DISCOUNT' ? 'bg-purple-100 text-purple-800 border border-purple-300 font-black' :
+                      displayStatus === 'WAIVED' ? 'bg-indigo-100 text-indigo-800 border border-indigo-200' :
+                      displayStatus === 'UPCOMING' ? 'bg-sky-200 text-sky-900 border border-sky-300 dark:bg-sky-900/70 dark:text-sky-200 dark:border-sky-600' :
                       'bg-slate-100 text-slate-600'
                     }`} title={inst.remarks || undefined}>
-                      {inst.status === 'PAID' && <CheckCircle2 className="w-2.5 h-2.5" />}
-                      <span>{inst.status}</span>
+                      {displayStatus === 'PAID' && <CheckCircle2 className="w-2.5 h-2.5" />}
+                      <span>{displayStatus}</span>
                     </span>
                     {(inst.status === 'WAIVED' || (/savings|offset/i.test(inst.remarks || '') && !/early settled/i.test(inst.remarks || ''))) && inst.remarks && (
                       <div className="text-[10px] text-indigo-700 font-medium mt-0.5 whitespace-normal max-w-[220px] ml-auto">
@@ -594,7 +597,8 @@ export const LoanDetail: React.FC = () => {
                     )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {Number(loan.earlySettlementDiscount || 0) > 0 && (() => {
                 const settlementPayment = payments.find(
                   (p: any) => /Early Settlement/i.test(p.remarks || '') || p.paymentMethod === 'SETTLEMENT'

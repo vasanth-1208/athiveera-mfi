@@ -354,37 +354,49 @@ async function fetchRouteEntities(opts: {
   const installmentsByLoan = await fetchInstallmentsByLoanForRoute(allLoanIds, rangeStart, rangeEnd, todayMidnight);
 
   const routePaidLoanIdSet = new Set(allRoutePayments.map(p => String(p.loanId)));
-  const offDatePaidInstIds: any[] = [];
+  const scheduledPaidInstIds: any[] = [];
+  const offDateInstIdSet = new Set<string>();
   for (const [lId, instList] of installmentsByLoan.entries()) {
-    if (routePaidLoanIdSet.has(lId)) continue;
     for (const inst of instList) {
-      if (inst.status === 'PAID' && inst.dueDate) {
+      if ((inst.paidAmount > 0 || inst.status === 'PAID') && inst.dueDate) {
         const dTime = new Date(inst.dueDate).getTime();
         if (dTime >= rangeStart.getTime() && dTime <= rangeEnd.getTime()) {
-          offDatePaidInstIds.push(inst._id);
+          scheduledPaidInstIds.push(inst._id);
+          if (!routePaidLoanIdSet.has(lId) && inst.status === 'PAID') {
+            offDateInstIdSet.add(String(inst._id));
+          }
         }
       }
     }
   }
 
   const offDatePayments =
-    offDatePaidInstIds.length > 0
+    scheduledPaidInstIds.length > 0
       ? await Payment.find({
-          'allocations.installmentId': { $in: offDatePaidInstIds },
+          'allocations.installmentId': { $in: scheduledPaidInstIds },
           isReversed: false
         })
-          .select('loanId amount receiptNumber paymentDate paymentMethod allocations.installmentId')
+          .select('loanId amount receiptNumber paymentDate paymentMethod allocations.installmentId allocations.amount')
           .sort({ paymentDate: -1, createdAt: -1 })
           .lean()
       : [];
 
   const offDatePaymentByInstId = new Map<string, any>();
-  const offDateInstIdSet = new Set(offDatePaidInstIds.map(String));
+  const paymentAllocsByInstId = new Map<string, Array<{ paymentDate: Date; amount: number }>>();
+  const scheduledPaidIdSet = new Set(scheduledPaidInstIds.map(String));
   for (const p of offDatePayments) {
+    const pDate = new Date((p as any).paymentDate);
     for (const alloc of (p as any).allocations || []) {
       const iKey = String(alloc.installmentId || '');
-      if (offDateInstIdSet.has(iKey) && !offDatePaymentByInstId.has(iKey)) {
-        offDatePaymentByInstId.set(iKey, p);
+      if (scheduledPaidIdSet.has(iKey)) {
+        if (offDateInstIdSet.has(iKey) && !offDatePaymentByInstId.has(iKey)) {
+          offDatePaymentByInstId.set(iKey, p);
+        }
+        if (!paymentAllocsByInstId.has(iKey)) paymentAllocsByInstId.set(iKey, []);
+        paymentAllocsByInstId.get(iKey)!.push({
+          paymentDate: pDate,
+          amount: Math.max(0, Number(alloc.amount) || 0)
+        });
       }
     }
   }
@@ -422,7 +434,7 @@ async function fetchRouteEntities(opts: {
     paymentsByGroup.get(gid)!.push(p);
   });
 
-  return { loansByGroup, paymentsByGroup, installmentsByLoan, pendingReversalPaymentIds, offDatePaymentByInstId };
+  return { loansByGroup, paymentsByGroup, installmentsByLoan, pendingReversalPaymentIds, offDatePaymentByInstId, paymentAllocsByInstId };
 }
 
 /**
@@ -481,7 +493,8 @@ function buildRouteMemberRows(
   collectionMode: 'LIVE' | 'OVERDUE' | 'ALL' = 'ALL',
   todayIstKey: string = getIstTodayDateKey(),
   pendingReversalPaymentIds?: Set<string>,
-  offDatePaymentByInstId?: Map<string, any>
+  offDatePaymentByInstId?: Map<string, any>,
+  paymentAllocsByInstId?: Map<string, Array<{ paymentDate: Date; amount: number }>>
 ) {
   let groupExpected = 0;
   let groupCollected = 0;
@@ -491,6 +504,7 @@ function buildRouteMemberRows(
   let overdueMembersCount = 0;
   const memberRows: any[] = [];
 
+  const todayIstEndMs = new Date(`${todayIstKey}T18:29:59.999Z`).getTime();
   const isFutureRoute = startOfDay.getTime() > todayMidnight.getTime();
 
   for (const l of loans) {
@@ -530,7 +544,30 @@ function buildRouteMemberRows(
     });
     const scheduledThisWeek = scheduledOnRouteList[0];
     const routeAssignedExpected = scheduledOnRouteList.reduce((sum, i) => sum + Math.max(0, Number(i.expectedAmount) || 0), 0);
-    const routeAssignedRemaining = scheduledOnRouteList.reduce((sum, i) => sum + Math.max(0, Number(i.balanceAmount) || 0), 0);
+    const routeAssignedRemaining = scheduledOnRouteList.reduce((sum, i) => {
+      const instExp = Math.max(0, Number(i.expectedAmount) || 0);
+      const curPaid = Math.max(0, Number(i.paidAmount) || 0);
+      const allocs = paymentAllocsByInstId?.get(String(i._id));
+      let paidAsOfEnd = 0;
+      if (allocs && allocs.length > 0) {
+        const totalAlloc = allocs.reduce((s, a) => s + a.amount, 0);
+        const allocAsOfEnd = allocs.reduce(
+          (s, a) => (a.paymentDate.getTime() <= endOfDay.getTime() ? s + a.amount : s),
+          0
+        );
+        const legacyPaid = Math.max(0, curPaid - totalAlloc);
+        const legacyPaidAsOfEnd =
+          legacyPaid > 0 && (!i.paidDate || new Date(i.paidDate).getTime() <= endOfDay.getTime())
+            ? legacyPaid
+            : 0;
+        paidAsOfEnd = allocAsOfEnd + legacyPaidAsOfEnd;
+      } else if (curPaid > 0) {
+        if (!i.paidDate || new Date(i.paidDate).getTime() <= endOfDay.getTime()) {
+          paidAsOfEnd = curPaid;
+        }
+      }
+      return sum + Math.max(0, instExp - paidAsOfEnd);
+    }, 0);
     const regularWeeklyAmount = scheduledThisWeek?.expectedAmount || loanInsts.find(i => i.balanceAmount > 0)?.expectedAmount || loanInsts[0]?.expectedAmount || 0;
 
     // For CLOSED/SETTLED loans, only display them on a route date if payment/collection actually happened on that date
@@ -574,16 +611,24 @@ function buildRouteMemberRows(
 
     let resolvedLastPayment = lastPayment;
 
+    const currentWeekRemaining = scheduledThisWeek ? Math.max(0, Number(scheduledThisWeek.balanceAmount) || 0) : 0;
+    const isCurrentWeekPaid = Boolean(
+      scheduledThisWeek && (scheduledThisWeek.status === 'PAID' || currentWeekRemaining <= 0)
+    );
+    const pastDueInstsAll = unpaidInsts.filter(
+      i => new Date(i.dueDate).getTime() < todayMidnight.getTime() || i.status === 'OVERDUE'
+    );
+
     if (isBadDebt && !isLoanClosedOrSettled) {
-      instToDisplay = nextUnpaidInst || loanInsts[loanInsts.length - 1];
+      instToDisplay = scheduledThisWeek || nextUnpaidInst || loanInsts[loanInsts.length - 1];
       instStatus = 'BAD_DEBT';
-      const targetDue = isScheduledPartialOnly ? (scheduledThisWeek!.balanceAmount || 0) : regularWeeklyAmount;
+      const targetDue = scheduledThisWeek ? currentWeekRemaining : (nextUnpaidInst ? Math.max(0, Number(nextUnpaidInst.balanceAmount) || 0) : regularWeeklyAmount);
       if (effectivePaidOnRouteDate > 0) {
-        isPaidToday = effectivePaidOnRouteDate >= targetDue;
-        expAmt = Math.max(0, targetDue - effectivePaidOnRouteDate);
+        isPaidToday = scheduledThisWeek ? isCurrentWeekPaid : effectivePaidOnRouteDate >= targetDue;
+        expAmt = scheduledThisWeek ? currentWeekRemaining : Math.max(0, targetDue - effectivePaidOnRouteDate);
       } else {
-        isPaidToday = false;
-        expAmt = nextUnpaidInst?.balanceAmount ? Math.min(targetDue, nextUnpaidInst.balanceAmount) : targetDue;
+        isPaidToday = scheduledThisWeek ? (!isFutureRoute && isCurrentWeekPaid) : false;
+        expAmt = targetDue;
       }
       overdueWeeks = 0;
     } else if (isLoanClosedOrSettled) {
@@ -595,16 +640,29 @@ function buildRouteMemberRows(
       effectiveTodayPaid = effectivePaidOnRouteDate;
     } else if (effectivePaidOnRouteDate > 0) {
       // Payments were recorded on this route date (either via Payment receipts or ledger paidDate)
-      if (duesUpToThisWeek.length === 0) {
+      if (scheduledThisWeek) {
+        instToDisplay = scheduledThisWeek;
+        overdueWeeks = pastDueInstsAll.length;
+        isPaidToday = isCurrentWeekPaid;
+        expAmt = currentWeekRemaining;
+        if (overdueWeeks > 0) {
+          instStatus = isLastInstCrossed ? 'CLOSED_OD' : 'LIVE_OD';
+        } else if (isCurrentWeekPaid) {
+          instStatus = 'PAID';
+        } else if (scheduledThisWeek.status === 'PARTIAL' || (scheduledThisWeek.paidAmount || 0) > 0) {
+          instStatus = 'PARTIAL';
+        } else {
+          instStatus = 'PENDING';
+        }
+      } else if (duesUpToThisWeek.length === 0) {
         isPaidToday = true;
         instStatus = 'PAID';
-        const paidThisWeekScheduled = scheduledThisWeek && (scheduledThisWeek.status === 'PAID' || (scheduledThisWeek.paidDate && new Date(scheduledThisWeek.paidDate).getTime() >= startOfDay.getTime() && new Date(scheduledThisWeek.paidDate).getTime() <= endOfDay.getTime())) ? scheduledThisWeek : null;
         const paidTodayInst = loanInsts.filter(i => i.paidDate && new Date(i.paidDate).getTime() >= startOfDay.getTime() && new Date(i.paidDate).getTime() <= endOfDay.getTime()).pop();
-        instToDisplay = paidThisWeekScheduled || scheduledThisWeek || paidTodayInst || loanInsts[loanInsts.length - 1];
+        instToDisplay = paidTodayInst || loanInsts[loanInsts.length - 1];
         expAmt = 0;
         overdueWeeks = 0;
       } else {
-        // Borrower paid partially or arrears, and still has remaining overdue/scheduled weeks up to this route date
+        // Borrower paid partially or arrears, and has no scheduled installment on this route date (e.g. CLOSED_OD)
         isPaidToday = false;
         instToDisplay = duesUpToThisWeek[0];
 
@@ -619,7 +677,7 @@ function buildRouteMemberRows(
           instStatus = 'PENDING';
         }
 
-        expAmt = instToDisplay.status === 'PARTIAL' ? instToDisplay.balanceAmount : (regularWeeklyAmount || instToDisplay.balanceAmount);
+        expAmt = Math.max(0, Number(instToDisplay.balanceAmount) || 0);
       }
     } else {
       if (isScheduledPaidOffDate) {
@@ -633,6 +691,17 @@ function buildRouteMemberRows(
         }
         isPaidToday = !isFutureRoute;
         effectiveTodayPaid = 0;
+      } else if (scheduledThisWeek && isCurrentWeekPaid) {
+        // Current week installment IS paid (possibly off-date), while earlier prior weeks are still overdue
+        instToDisplay = scheduledThisWeek;
+        overdueWeeks = pastDueInstsAll.length;
+        isPaidToday = !isFutureRoute;
+        effectiveTodayPaid = 0;
+        expAmt = 0;
+        if (!resolvedLastPayment && offDatePaymentByInstId) {
+          resolvedLastPayment = offDatePaymentByInstId.get(String(scheduledThisWeek._id)) || null;
+        }
+        instStatus = overdueWeeks > 0 ? (isLastInstCrossed ? 'CLOSED_OD' : 'LIVE_OD') : 'PAID';
       } else if (!nextUnpaidInst) {
         // All installments cleared up to date
         instStatus = 'PAID';
@@ -641,12 +710,24 @@ function buildRouteMemberRows(
         overdueWeeks = 0;
         isPaidToday = false;
         effectiveTodayPaid = 0;
+      } else if (scheduledThisWeek) {
+        // Active route borrower with unpaid/partial current-week installment: show & charge ONLY this week's remaining balance
+        instToDisplay = scheduledThisWeek;
+        expAmt = currentWeekRemaining;
+        totalDueUpToToday = duesUpToThisWeek.reduce((sum, i) => sum + (Number(i.balanceAmount) || 0), 0);
+        overdueWeeks = pastDueInstsAll.length;
+
+        if (overdueWeeks > 0 || isOverdueLoanStatus(l.status)) {
+          instStatus = isLastInstCrossed ? 'CLOSED_OD' : 'LIVE_OD';
+        } else if (scheduledThisWeek.status === 'PARTIAL' || (scheduledThisWeek.paidAmount || 0) > 0) {
+          instStatus = 'PARTIAL';
+        } else {
+          instStatus = 'PENDING';
+        }
       } else {
+        // No installment scheduled on this route date (e.g. CLOSED_OD or post-tenure overdue)
         instToDisplay = nextUnpaidInst;
-        const thisWeekDue = isScheduledPartialOnly
-          ? (scheduledThisWeek!.balanceAmount || 0)
-          : (nextUnpaidInst.status === 'PARTIAL' ? nextUnpaidInst.balanceAmount : regularWeeklyAmount);
-        expAmt = thisWeekDue;
+        expAmt = Math.max(0, Number(nextUnpaidInst.balanceAmount) || 0);
 
         // Total dues up to this week (FIFO cumulative dues for presets/balance)
         totalDueUpToToday = duesUpToThisWeek.reduce((sum, i) => sum + i.balanceAmount, 0);
@@ -655,8 +736,7 @@ function buildRouteMemberRows(
         }
 
         // Count overdue weeks (due before todayMidnight)
-        const pastDueInsts = unpaidInsts.filter(i => new Date(i.dueDate).getTime() < todayMidnight.getTime() || i.status === 'OVERDUE');
-        overdueWeeks = pastDueInsts.length;
+        overdueWeeks = pastDueInstsAll.length;
 
         if (overdueWeeks > 0 || isOverdueLoanStatus(l.status)) {
           instStatus = isLastInstCrossed ? 'CLOSED_OD' : 'LIVE_OD';
@@ -675,6 +755,13 @@ function buildRouteMemberRows(
     groupExpected += routeAssignedExpected;
     groupCollected += effectivePaidOnRouteDate;
     groupRemaining += routeAssignedRemaining;
+
+    const balanceDueUpToToday = Math.min(
+      outTotal,
+      unpaidInsts
+        .filter(i => i.dueDate && new Date(i.dueDate).getTime() <= todayIstEndMs)
+        .reduce((sum, i) => sum + Math.max(0, Number(i.balanceAmount) || 0), 0)
+    );
 
     memberRows.push({
       loanId: l._id,
@@ -695,6 +782,8 @@ function buildRouteMemberRows(
       repaymentFrequency: l.repaymentFrequency || ((collectionDay || l.collectionDay) === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY'),
       monthlyScheduleType: l.monthlyScheduleType,
       isPaidToday,
+      isCurrentPeriodPaid: isLoanClosedOrSettled || (scheduledThisWeek ? isCurrentWeekPaid : isPaidToday),
+      hasScheduledOnRoute: Boolean(scheduledThisWeek),
       isPrePaid: false,
       installmentExpected: regularWeeklyAmount,
       routeExpected: routeAssignedExpected,
@@ -704,7 +793,8 @@ function buildRouteMemberRows(
       allocatedInterest: instToDisplay?.allocatedInterest || 0,
       allocatedSavings: instToDisplay?.allocatedSavings || 0,
       expectedAmount: expAmt,
-      totalOverdueDue: Math.min(outTotal, totalDueUpToToday || expAmt),
+      totalOverdueDue: Math.min(outTotal, balanceDueUpToToday || totalDueUpToToday || expAmt),
+      balanceDueUpToToday,
       todayPaid: effectiveTodayPaid,
       outstandingTotal: outTotal,
       tenureWeeks: l.tenureWeeks,
@@ -900,7 +990,7 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
       if (groups.length === 0) return [];
 
       const groupIds = groups.map(g => g._id);
-      const { loansByGroup, paymentsByGroup, installmentsByLoan, pendingReversalPaymentIds, offDatePaymentByInstId } = await fetchRouteEntities({
+      const { loansByGroup, paymentsByGroup, installmentsByLoan, pendingReversalPaymentIds, offDatePaymentByInstId, paymentAllocsByInstId } = await fetchRouteEntities({
         groupIds,
         paymentDateFilter: { paymentDate: { $gte: startOfDay, $lte: endOfDay } },
         rangeStart: startOfDay,
@@ -942,7 +1032,8 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
           collectionMode,
           todayIstKey,
           pendingReversalPaymentIds,
-          offDatePaymentByInstId
+          offDatePaymentByInstId,
+          paymentAllocsByInstId
         );
 
         totalModeLive += liveMembersCount;
@@ -1052,7 +1143,7 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
         .lean();
       const groupIds = groups.map(g => g._id);
 
-      const { loansByGroup, paymentsByGroup, installmentsByLoan, pendingReversalPaymentIds, offDatePaymentByInstId } = await fetchRouteEntities({
+      const { loansByGroup, paymentsByGroup, installmentsByLoan, pendingReversalPaymentIds, offDatePaymentByInstId, paymentAllocsByInstId } = await fetchRouteEntities({
         groupIds,
         paymentDateFilter: { paymentDate: { $gte: weekStart, $lte: weekEnd } },
         rangeStart: weekStart,
@@ -1122,7 +1213,8 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
             collectionMode,
             todayIstKey,
             pendingReversalPaymentIds,
-            offDatePaymentByInstId
+            offDatePaymentByInstId,
+            paymentAllocsByInstId
           );
 
           totalModeLive += liveMembersCount;
@@ -1479,6 +1571,7 @@ interface SingleCollectionInput {
   expectedInstallmentBalance?: number;
   forceApplyNextInstallment?: boolean;
   checkConflicts?: boolean;
+  targetInstallmentOnly?: boolean;
   user: any;
 }
 
@@ -1514,6 +1607,7 @@ async function processSingleCollection(input: SingleCollectionInput): Promise<Si
     expectedInstallmentBalance,
     forceApplyNextInstallment = false,
     checkConflicts = false,
+    targetInstallmentOnly = false,
     user
   } = input;
 
@@ -1641,19 +1735,31 @@ async function processSingleCollection(input: SingleCollectionInput): Promise<Si
     }
   }
 
-  // Allocate payment across pending installments in sequence
-  let pendingInstallments = await Installment.find({
-    loanId: loan._id,
-    status: { $in: ['PENDING', 'PARTIAL', 'OVERDUE'] }
-  }).sort({ installmentNumber: 1 });
+  // Allocate payment across pending installments (either strict current-week target or FIFO)
+  let pendingInstallments: any[] = [];
+  if (targetInstallmentOnly && installmentId && !forceApplyNextInstallment) {
+    const targeted = await Installment.findOne({
+      _id: installmentId,
+      loanId: loan._id,
+      status: { $in: ['PENDING', 'PARTIAL', 'OVERDUE', 'BAD_DEBT'] }
+    });
+    if (!targeted || (targeted.balanceAmount || 0) <= 0) {
+      return {
+        status: checkConflicts ? 'CONFLICT' : 'FAILED',
+        conflictReason: 'INSTALLMENT_ALREADY_PAID',
+        message: 'Selected current-week installment is already paid.'
+      };
+    }
+    pendingInstallments = [targeted];
+  } else {
+    pendingInstallments = await Installment.find({
+      loanId: loan._id,
+      status: { $in: ['PENDING', 'PARTIAL', 'OVERDUE'] }
+    }).sort({ installmentNumber: 1 });
 
-  if (installmentId && !forceApplyNextInstallment) {
-    const targetIdx = pendingInstallments.findIndex(i => String(i._id) === String(installmentId));
-    if (targetIdx > 0) {
-      const hasPriorOverdue = pendingInstallments.slice(0, targetIdx).some(
-        inst => new Date(inst.dueDate).getTime() <= paymentDate.getTime()
-      );
-      if (!hasPriorOverdue) {
+    if (installmentId && !forceApplyNextInstallment) {
+      const targetIdx = pendingInstallments.findIndex(i => String(i._id) === String(installmentId));
+      if (targetIdx > 0) {
         const target = pendingInstallments.splice(targetIdx, 1)[0];
         pendingInstallments.unshift(target);
       }
@@ -1843,7 +1949,8 @@ router.post('/record', requirePagePermission('collections', 'EDIT'), async (req:
       remarks = '',
       collectionDate,
       installmentId,
-      clientMutationId
+      clientMutationId,
+      targetInstallmentOnly = false
     } = req.body;
 
     const result = await processSingleCollection({
@@ -1856,6 +1963,7 @@ router.post('/record', requirePagePermission('collections', 'EDIT'), async (req:
       installmentId,
       clientMutationId,
       checkConflicts: false,
+      targetInstallmentOnly: Boolean(targetInstallmentOnly),
       user: req.user
     });
 
@@ -1909,6 +2017,7 @@ router.post('/sync-batch', requirePagePermission('collections', 'EDIT'), async (
           actionType: item.actionType || 'COLLECT',
           expectedInstallmentBalance: item.expectedInstallmentBalance,
           forceApplyNextInstallment: Boolean(item.forceApplyNextInstallment),
+          targetInstallmentOnly: Boolean(item.targetInstallmentOnly),
           checkConflicts: true,
           user: req.user
         });
@@ -1964,7 +2073,7 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
       refDate = new Date(Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 12, 0, 0));
     }
     const routeInfo = getRouteDateForWeekday(targetWeekday, refDate);
-    const { endOfDay } = routeInfo;
+    const { startOfDay, endOfDay } = routeInfo;
     const todayIstKey = getIstTodayDateKey();
     const rawMode = String(mode || 'LIVE').toUpperCase();
     const collectionMode: 'LIVE' | 'OVERDUE' | 'ALL' =
@@ -2027,16 +2136,26 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
       if (collectionMode === 'LIVE' && isLastInstCrossed) continue;
       if (collectionMode === 'OVERDUE' && !isLastInstCrossed) continue;
 
-      // Collect ONLY unpaid installments due up to endOfDay (never charge pre-paid borrowers ahead)
-      const unpaidInstsDue = loanInsts.filter(
-        i => i.status !== 'PAID' && (i.balanceAmount > 0) && new Date(i.dueDate).getTime() <= endOfDay.getTime()
-      );
-
-      if (unpaidInstsDue.length === 0) {
-        continue;
+      // Collect ONLY the current route installment when scheduled on this date; otherwise oldest unpaid up to endOfDay
+      const scheduledThisWeek = loanInsts.find(i => {
+        const t = new Date(i.dueDate).getTime();
+        return t >= startOfDay.getTime() && t <= endOfDay.getTime();
+      });
+      let targetInst: any = null;
+      if (scheduledThisWeek) {
+        if (scheduledThisWeek.status !== 'PAID' && (scheduledThisWeek.balanceAmount || 0) > 0) {
+          targetInst = scheduledThisWeek;
+        }
+      } else {
+        const unpaidInstsDue = loanInsts.filter(
+          i => i.status !== 'PAID' && (i.balanceAmount > 0) && new Date(i.dueDate).getTime() <= endOfDay.getTime()
+        );
+        targetInst = unpaidInstsDue[0] || null;
       }
 
-      const targetInst = unpaidInstsDue[0];
+      if (!targetInst) {
+        continue;
+      }
       const instsToPay = [targetInst];
       const payAmt = Math.min(loan.outstandingTotal, targetInst.balanceAmount);
 
@@ -2132,8 +2251,8 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
         loan.closedDate = paymentDate;
       } else if (isOverdueLoanStatus(loan.status)) {
         const todayMidnight = getIstTodayStartUtc();
-        const hasRemainingPastDue = unpaidInstsDue.some(
-          i => (i.balanceAmount > 0) && (i.status === 'OVERDUE' || new Date(i.dueDate).getTime() < todayMidnight.getTime())
+        const hasRemainingPastDue = loanInsts.some(
+          (i: any) => (i.balanceAmount > 0) && (i.status === 'OVERDUE' || new Date(i.dueDate).getTime() < todayMidnight.getTime())
         );
         if (!hasRemainingPastDue) {
           loan.status = 'ACTIVE';
