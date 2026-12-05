@@ -368,8 +368,15 @@ router.post('/follow-up', async (req: Request, res: Response) => {
     }
 
     followUp.remarks = cleanRemarks;
-    if (nextFollowUpDate) {
-      followUp.nextFollowUpDate = new Date(nextFollowUpDate);
+    let rawNextDate = nextFollowUpDate ? String(nextFollowUpDate).trim() : '';
+    if (!rawNextDate) {
+      const remarkNextMatch = cleanRemarks.match(/Next Action Date:\s*(\d{2})-(\d{2})-(\d{4})/i);
+      if (remarkNextMatch) {
+        rawNextDate = `${remarkNextMatch[3]}-${remarkNextMatch[2]}-${remarkNextMatch[1]}`;
+      }
+    }
+    if (rawNextDate) {
+      followUp.nextFollowUpDate = new Date(rawNextDate);
     }
     
     // Set status
@@ -417,7 +424,6 @@ router.post('/follow-up', async (req: Request, res: Response) => {
     const targetBranchId = loan?.branchId || (followUp as any)?.branchId;
     invalidateDashboardCache(targetBranchId);
 
-    const rawNextDate = nextFollowUpDate ? String(nextFollowUpDate).trim() : '';
     if (rawNextDate) {
       let actionDateDisplay = rawNextDate;
       let scheduledFor: Date | null = null;
@@ -499,7 +505,10 @@ router.post('/follow-up', async (req: Request, res: Response) => {
         Notification.deleteMany({
           type: 'FOLLOW_UP_ACTION',
           relatedEntityId: String(followUp._id),
-          scheduledFor: { $gt: new Date() }
+          $or: [
+            { scheduledFor: { $gte: getIstTodayStartUtc() } },
+            ...(scheduledFor ? [{ scheduledFor }] : [])
+          ]
         })
       );
 

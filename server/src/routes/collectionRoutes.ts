@@ -523,11 +523,14 @@ function buildRouteMemberRows(
       continue;
     }
 
-    // 1. Regular contractual weekly installment amount for this route week
-    const scheduledThisWeek = loanInsts.find(i => {
+    // 1. Regular contractual weekly installment amount & route-date assigned totals
+    const scheduledOnRouteList = loanInsts.filter(i => {
       const d = new Date(i.dueDate).getTime();
       return d >= startOfDay.getTime() && d <= endOfDay.getTime();
     });
+    const scheduledThisWeek = scheduledOnRouteList[0];
+    const routeAssignedExpected = scheduledOnRouteList.reduce((sum, i) => sum + Math.max(0, Number(i.expectedAmount) || 0), 0);
+    const routeAssignedRemaining = scheduledOnRouteList.reduce((sum, i) => sum + Math.max(0, Number(i.balanceAmount) || 0), 0);
     const regularWeeklyAmount = scheduledThisWeek?.expectedAmount || loanInsts.find(i => i.balanceAmount > 0)?.expectedAmount || loanInsts[0]?.expectedAmount || 0;
 
     // For CLOSED/SETTLED loans, only display them on a route date where they had a payment or a scheduled paid installment
@@ -563,12 +566,10 @@ function buildRouteMemberRows(
     const isScheduledPartialOnly =
       !isLoanClosedOrSettled &&
       Boolean(scheduledThisWeek && scheduledThisWeek.status === 'PARTIAL' && effectivePaidOnRouteDate === 0 && duesUpToThisWeek.length <= 1);
-    const expectedForWeek = isScheduledPartialOnly ? (scheduledThisWeek!.balanceAmount || 0) : regularWeeklyAmount;
 
     let instToDisplay = nextUnpaidInst;
     let isPaidToday = false;
     let expAmt = 0;
-    let remainingThisWeek = 0;
     let instStatus: string = 'PENDING';
     let overdueWeeks = 0;
     let totalDueUpToToday = 0;
@@ -580,35 +581,23 @@ function buildRouteMemberRows(
       instToDisplay = nextUnpaidInst || loanInsts[loanInsts.length - 1];
       instStatus = 'BAD_DEBT';
       const targetDue = isScheduledPartialOnly ? (scheduledThisWeek!.balanceAmount || 0) : regularWeeklyAmount;
-      groupExpected += (effectivePaidOnRouteDate > 0 ? (regularWeeklyAmount || effectivePaidOnRouteDate) : (isScheduledPaidOffDate ? 0 : expectedForWeek));
-      groupCollected += effectivePaidOnRouteDate;
       if (effectivePaidOnRouteDate > 0) {
         isPaidToday = effectivePaidOnRouteDate >= targetDue;
-        remainingThisWeek = Math.max(0, targetDue - effectivePaidOnRouteDate);
-        expAmt = remainingThisWeek;
+        expAmt = Math.max(0, targetDue - effectivePaidOnRouteDate);
       } else {
         isPaidToday = false;
         expAmt = nextUnpaidInst?.balanceAmount ? Math.min(targetDue, nextUnpaidInst.balanceAmount) : targetDue;
-        remainingThisWeek = expAmt;
       }
       overdueWeeks = 0;
     } else if (isLoanClosedOrSettled) {
-      const closedAmt = effectivePaidOnRouteDate > 0
-        ? effectivePaidOnRouteDate
-        : (closedScheduledPaidInst?.paidAmount || closedScheduledPaidInst?.expectedAmount || regularWeeklyAmount);
       instToDisplay = paidInstsOnRoute[paidInstsOnRoute.length - 1] || scheduledThisWeek || loanInsts[loanInsts.length - 1];
       instStatus = 'PAID';
       isPaidToday = true;
       expAmt = 0;
-      remainingThisWeek = 0;
       overdueWeeks = 0;
-      effectiveTodayPaid = closedAmt;
-      groupExpected += (scheduledThisWeek?.expectedAmount || closedAmt);
-      groupCollected += closedAmt;
+      effectiveTodayPaid = effectivePaidOnRouteDate;
     } else if (effectivePaidOnRouteDate > 0) {
       // Payments were recorded on this route date (either via Payment receipts or ledger paidDate)
-      groupExpected += (regularWeeklyAmount || effectivePaidOnRouteDate);
-      groupCollected += effectivePaidOnRouteDate;
       if (duesUpToThisWeek.length === 0) {
         isPaidToday = true;
         instStatus = 'PAID';
@@ -616,7 +605,6 @@ function buildRouteMemberRows(
         const paidTodayInst = loanInsts.filter(i => i.paidDate && new Date(i.paidDate).getTime() >= startOfDay.getTime() && new Date(i.paidDate).getTime() <= endOfDay.getTime()).pop();
         instToDisplay = paidThisWeekScheduled || scheduledThisWeek || paidTodayInst || loanInsts[loanInsts.length - 1];
         expAmt = 0;
-        remainingThisWeek = 0;
         overdueWeeks = 0;
       } else {
         // Borrower paid partially or arrears, and still has remaining overdue/scheduled weeks up to this route date
@@ -635,36 +623,24 @@ function buildRouteMemberRows(
         }
 
         expAmt = instToDisplay.status === 'PARTIAL' ? instToDisplay.balanceAmount : (regularWeeklyAmount || instToDisplay.balanceAmount);
-        remainingThisWeek = expAmt;
       }
     } else {
       if (isScheduledPaidOffDate) {
-        // Installment scheduled for this route week is already marked PAID (paid on a nearby date, e.g. next day)
+        // Installment scheduled for this route week is already marked PAID on an off-date
         instToDisplay = scheduledThisWeek;
         instStatus = 'PAID';
         expAmt = 0;
-        remainingThisWeek = 0;
         overdueWeeks = 0;
         if (!resolvedLastPayment && offDatePaymentByInstId) {
           resolvedLastPayment = offDatePaymentByInstId.get(String(scheduledThisWeek!._id)) || null;
         }
-        if (!isFutureRoute) {
-          const paidForWeekAmt = scheduledThisWeek!.paidAmount || scheduledThisWeek!.expectedAmount || regularWeeklyAmount;
-          isPaidToday = true;
-          effectiveTodayPaid = paidForWeekAmt;
-          groupExpected += (scheduledThisWeek!.expectedAmount || regularWeeklyAmount || paidForWeekAmt);
-          groupCollected += paidForWeekAmt;
-        } else {
-          // On a future route date, pre-paid earlier installments must not count as collected on that future date
-          isPaidToday = false;
-          effectiveTodayPaid = 0;
-        }
+        isPaidToday = !isFutureRoute;
+        effectiveTodayPaid = 0;
       } else if (!nextUnpaidInst) {
         // All installments cleared up to date
         instStatus = 'PAID';
         instToDisplay = loanInsts[loanInsts.length - 1];
         expAmt = 0;
-        remainingThisWeek = 0;
         overdueWeeks = 0;
         isPaidToday = false;
         effectiveTodayPaid = 0;
@@ -674,8 +650,6 @@ function buildRouteMemberRows(
           ? (scheduledThisWeek!.balanceAmount || 0)
           : (nextUnpaidInst.status === 'PARTIAL' ? nextUnpaidInst.balanceAmount : regularWeeklyAmount);
         expAmt = thisWeekDue;
-        remainingThisWeek = thisWeekDue;
-        groupExpected += expectedForWeek;
 
         // Total dues up to this week (FIFO cumulative dues for presets/balance)
         totalDueUpToToday = duesUpToThisWeek.reduce((sum, i) => sum + i.balanceAmount, 0);
@@ -697,7 +671,13 @@ function buildRouteMemberRows(
       }
     }
 
-    groupRemaining += remainingThisWeek;
+    // Strict route-date totals:
+    // - Expected Due = installment(s) assigned with dueDate on this route date
+    // - Collected = actual payments received ON this route date (regardless of installment)
+    // - Remaining Balance Due = unpaid balance of installment(s) assigned on this route date
+    groupExpected += routeAssignedExpected;
+    groupCollected += effectivePaidOnRouteDate;
+    groupRemaining += routeAssignedRemaining;
 
     memberRows.push({
       loanId: l._id,
@@ -720,7 +700,9 @@ function buildRouteMemberRows(
       isPaidToday,
       isPrePaid: false,
       installmentExpected: regularWeeklyAmount,
-      installmentPaid: instToDisplay?.paidAmount || (isPaidToday ? (effectiveTodayPaid || regularWeeklyAmount) : 0),
+      routeExpected: routeAssignedExpected,
+      routeRemaining: routeAssignedRemaining,
+      installmentPaid: instToDisplay?.paidAmount || (isPaidToday ? effectiveTodayPaid : 0),
       allocatedPrincipal: instToDisplay?.allocatedPrincipal || 0,
       allocatedInterest: instToDisplay?.allocatedInterest || 0,
       allocatedSavings: instToDisplay?.allocatedSavings || 0,

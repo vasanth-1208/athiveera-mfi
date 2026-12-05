@@ -1839,7 +1839,17 @@ export const Collections: React.FC = () => {
                   : Math.max(0, grpExpected - grpCollected);
                 const groupKey = String(item.group?._id || item.group?.groupCode || '');
                 const isGroupExpanded = Boolean(expandedGroupIds[groupKey]);
-                const isGroupPaid = grpRemaining <= 0;
+                const hasUnpaidMemberDues = Boolean(
+                  item.members?.some(
+                    (mem: any) =>
+                      !mem.isPaidToday &&
+                      mem.installmentStatus !== 'PAID' &&
+                      mem.installmentStatus !== 'BAD_DEBT' &&
+                      (mem.expectedAmount || 0) > 0 &&
+                      !optimisticPaidLoans[mem.loanId]
+                  )
+                );
+                const isGroupPaid = grpRemaining <= 0 && !hasUnpaidMemberDues;
                 const showMembersTable = !isModernView || isGroupExpanded;
 
                 return (
@@ -2014,7 +2024,7 @@ export const Collections: React.FC = () => {
                                   customerName: (m: any) => m.customer?.name || '',
                                   loanNumber: (m: any) => m.loanNumber || '',
                                   installmentNumber: (m: any) => Number(m.installmentNumber || 0),
-                                  expectedAmount: (m: any) => Number(m.expectedAmount || m.installmentExpected || 0),
+                                  expectedAmount: (m: any) => Number(m.routeExpected ?? m.expectedAmount ?? m.installmentExpected ?? 0),
                                   status: (m: any) => m.installmentStatus || (m.isPaidToday ? 'PAID' : 'PENDING')
                                 })
                               : [...item.members].sort((a: any, b: any) => {
@@ -2038,7 +2048,9 @@ export const Collections: React.FC = () => {
                               const isFullyPaid = (isOptPaid && !hasMoreOverdueAfterOpt) || m.isPaidToday || m.installmentStatus === 'PAID' || !m.installmentNumber || m.expectedAmount <= 0;
                               const isPartial = !isFullyPaid && (m.installmentStatus === 'PARTIAL' || (m.installmentPaid > 0 && m.expectedAmount > 0));
                               const isPayingThis = Boolean(payingLoanIds[m.loanId]);
-                              const displayExpected = (isOptPaid && !hasMoreOverdueAfterOpt) ? 0 : (m.installmentExpected || m.expectedAmount || m.todayPaid || 0);
+                              const displayExpected = m.routeExpected !== undefined
+                                ? m.routeExpected
+                                : ((isOptPaid && !hasMoreOverdueAfterOpt) ? 0 : (m.installmentExpected || m.expectedAmount || m.todayPaid || 0));
                               const offlineCollectAmt = offlineQueuedCollect ? (offlineQueuedCollect.amount || 0) : 0;
                               const offlineAdvAmt = offlineQueuedAdvance.reduce((s, q) => s + (q.amount || 0), 0);
                               const displayTodayPaid = (m.todayPaid || 0) + (!m.isPaidToday ? offlineCollectAmt : 0) + offlineAdvAmt + (opt && !m.isPaidToday && !offlineQueuedCollect ? opt.amount : 0);

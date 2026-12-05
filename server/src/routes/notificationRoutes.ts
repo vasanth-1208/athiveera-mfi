@@ -58,7 +58,22 @@ router.get('/', async (req: Request, res: Response) => {
 
     const [storedDocs, totalStoredUnread, branches] = await Promise.all([
       withTenant('PL', () =>
-        Notification.find(filter).sort({ createdAt: -1 }).limit(Math.max(limit * 2, 100)).lean()
+        Notification.aggregate([
+          { $match: filter },
+          {
+            $addFields: {
+              effectiveSortAt: {
+                $cond: [
+                  { $and: [{ $ne: ['$scheduledFor', null] }, { $gt: ['$scheduledFor', '$createdAt'] }] },
+                  '$scheduledFor',
+                  '$createdAt'
+                ]
+              }
+            }
+          },
+          { $sort: { effectiveSortAt: -1, _id: -1 } },
+          { $limit: limit }
+        ])
       ),
       withTenant('PL', () =>
         Notification.countDocuments({ ...filter, readBy: { $ne: new mongoose.Types.ObjectId(userIdStr) } })

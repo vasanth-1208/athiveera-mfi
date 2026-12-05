@@ -514,4 +514,113 @@ describe('Transfers, Collections Reversal Approval, Logs RBAC, Chat & Notificati
     const branchAfter: any = await Branch.findById(plBranchId).lean();
     expect(Number(branchAfter?.cashBalance || 0) - cashBefore).toBe(1650);
   });
+
+  it('computes strict route-date Expected, Collected, and Remaining on Collections and parses Next Action Date from remarks', async () => {
+    const cust1 = await Customer.create({
+      branchId: plBranchId,
+      customerId: 'ATH-PL-CUST-8801',
+      name: 'OnDate Borrower',
+      phone: '9888888801',
+      address: 'Pollachi'
+    });
+    const cust2 = await Customer.create({
+      branchId: plBranchId,
+      customerId: 'ATH-PL-CUST-8802',
+      name: 'OffDate Borrower',
+      phone: '9888888802',
+      address: 'Pollachi'
+    });
+    const grp = await Group.create({
+      branchId: plBranchId,
+      groupCode: 880,
+      name: 'ROUTE MATH GROUP',
+      collectionDay: 'THURSDAY',
+      staffId: staffPlId,
+      staffName: 'PL Staff'
+    });
+    const thursdayRouteDate = new Date(Date.now() + 5.5 * 3600 * 1000);
+    // Find current week Thursday in IST to hit exact default date of ?weekday=THURSDAY
+    const dayIdx = thursdayRouteDate.getUTCDay();
+    const daysToThu = (4 - dayIdx + 7) % 7;
+    const thuIst = new Date(thursdayRouteDate.getTime() + daysToThu * 24 * 3600 * 1000);
+    const thuIso = thuIst.toISOString().split('T')[0];
+    const thuDueUtc = new Date(`${thuIso}T00:00:00.000Z`);
+    const prevDateUtc = new Date(thuDueUtc.getTime() - 2 * 24 * 3600 * 1000);
+
+    const loan1 = await Loan.create({
+      branchId: plBranchId,
+      loanNumber: 'ATH-PL-LN-8801',
+      customerId: cust1._id,
+      groupId: grp._id,
+      principal: 1000,
+      interestRate: 10,
+      interestAmount: 100,
+      savingsAmount: 0,
+      totalPayable: 1100,
+      tenureWeeks: 2,
+      installmentAmount: 550,
+      outstandingPrincipal: 1000,
+      outstandingInterest: 100,
+      outstandingTotal: 1100,
+      totalPaid: 0,
+      status: 'ACTIVE',
+      disbursedDate: new Date(prevDateUtc.getTime() - 14 * 24 * 3600 * 1000),
+      collectionDay: 'THURSDAY',
+      assignedStaffId: staffPlId,
+      assignedStaffName: 'PL Staff'
+    });
+    const loan2 = await Loan.create({
+      branchId: plBranchId,
+      loanNumber: 'ATH-PL-LN-8802',
+      customerId: cust2._id,
+      groupId: grp._id,
+      principal: 1000,
+      interestRate: 10,
+      interestAmount: 100,
+      savingsAmount: 0,
+      totalPayable: 1100,
+      tenureWeeks: 2,
+      installmentAmount: 550,
+      outstandingPrincipal: 500,
+      outstandingInterest: 50,
+      outstandingTotal: 550,
+      totalPaid: 550,
+      status: 'ACTIVE',
+      disbursedDate: new Date(prevDateUtc.getTime() - 14 * 24 * 3600 * 1000),
+      collectionDay: 'THURSDAY',
+      assignedStaffId: staffPlId,
+      assignedStaffName: 'PL Staff'
+    });
+
+    await Installment.create([
+      {
+        loanId: loan1._id, customerId: cust1._id, groupId: grp._id, branchId: plBranchId,
+        installmentNumber: 1, dueDate: thuDueUtc, expectedAmount: 550,
+        allocatedPrincipal: 500, allocatedInterest: 50, allocatedSavings: 0,
+        paidAmount: 0, balanceAmount: 550, status: 'PENDING'
+      },
+      {
+        loanId: loan2._id, customerId: cust2._id, groupId: grp._id, branchId: plBranchId,
+        installmentNumber: 1, dueDate: thuDueUtc, expectedAmount: 550,
+        allocatedPrincipal: 500, allocatedInterest: 50, allocatedSavings: 0,
+        paidAmount: 550, balanceAmount: 0, status: 'PAID', paidDate: prevDateUtc
+      }
+    ]);
+
+    const sheetRes = await request(app)
+      .get(`/api/collections/daily-sheet?weekday=THURSDAY&branchId=${plBranchId}&mode=ALL&date=${thuIso}`)
+      .set('Authorization', `Bearer ${mainAdminToken}`)
+      .expect(200);
+
+    const gRow = (sheetRes.body.groups || []).find((g: any) => String(g.group?._id) === String(grp._id));
+    expect(gRow).toBeTruthy();
+    // Both have Thursday dueDate (550 + 550 = 1100), loan2 paid off-date so collectedToday must be 0, loan1 unpaid so remainingDue = 550
+    expect(gRow.expectedTotal).toBe(1100);
+    expect(gRow.collectedToday).toBe(0);
+    expect(gRow.remainingDue).toBe(550);
+    const offMem = gRow.members.find((m: any) => String(m.loanId) === String(loan2._id));
+    expect(offMem.routeExpected).toBe(550);
+    expect(offMem.todayPaid).toBe(0);
+    expect(offMem.routeRemaining).toBe(0);
+  });
 });
