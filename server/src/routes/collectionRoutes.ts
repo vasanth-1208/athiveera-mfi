@@ -533,11 +533,8 @@ function buildRouteMemberRows(
     const routeAssignedRemaining = scheduledOnRouteList.reduce((sum, i) => sum + Math.max(0, Number(i.balanceAmount) || 0), 0);
     const regularWeeklyAmount = scheduledThisWeek?.expectedAmount || loanInsts.find(i => i.balanceAmount > 0)?.expectedAmount || loanInsts[0]?.expectedAmount || 0;
 
-    // For CLOSED/SETTLED loans, only display them on a route date where they had a payment or a scheduled paid installment
-    const closedScheduledPaidInst = isLoanClosedOrSettled && !isFutureRoute && scheduledThisWeek && scheduledThisWeek.status === 'PAID'
-      ? scheduledThisWeek
-      : null;
-    if (isLoanClosedOrSettled && effectivePaidOnRouteDate <= 0 && !closedScheduledPaidInst) {
+    // For CLOSED/SETTLED loans, only display them on a route date if payment/collection actually happened on that date
+    if (isLoanClosedOrSettled && effectivePaidOnRouteDate <= 0) {
       continue;
     }
 

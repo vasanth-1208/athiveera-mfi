@@ -622,5 +622,51 @@ describe('Transfers, Collections Reversal Approval, Logs RBAC, Chat & Notificati
     expect(offMem.routeExpected).toBe(550);
     expect(offMem.todayPaid).toBe(0);
     expect(offMem.routeRemaining).toBe(0);
+
+    // Closed/Settled loan paid on an earlier date must NOT show up or inflate Expected Due on a later route date
+    const custClosed = await Customer.create({
+      branchId: plBranchId,
+      customerId: 'ATH-PL-CUST-8803',
+      name: 'Earlier Closed Borrower',
+      phone: '9888888803',
+      address: 'Pollachi'
+    });
+    const closedLoan = await Loan.create({
+      branchId: plBranchId,
+      loanNumber: 'ATH-PL-LN-8803',
+      customerId: custClosed._id,
+      groupId: grp._id,
+      principal: 1000,
+      interestRate: 10,
+      interestAmount: 100,
+      savingsAmount: 0,
+      totalPayable: 1100,
+      tenureWeeks: 1,
+      installmentAmount: 1100,
+      outstandingPrincipal: 0,
+      outstandingInterest: 0,
+      outstandingTotal: 0,
+      totalPaid: 1100,
+      status: 'CLOSED',
+      disbursedDate: new Date(prevDateUtc.getTime() - 14 * 24 * 3600 * 1000),
+      closedDate: prevDateUtc,
+      collectionDay: 'THURSDAY',
+      assignedStaffId: staffPlId,
+      assignedStaffName: 'PL Staff'
+    });
+    await Installment.create({
+      loanId: closedLoan._id, customerId: custClosed._id, groupId: grp._id, branchId: plBranchId,
+      installmentNumber: 1, dueDate: thuDueUtc, expectedAmount: 1100,
+      allocatedPrincipal: 1000, allocatedInterest: 100, allocatedSavings: 0,
+      paidAmount: 1100, balanceAmount: 0, status: 'PAID', paidDate: prevDateUtc
+    });
+
+    const sheetAfterClosed = await request(app)
+      .get(`/api/collections/daily-sheet?weekday=THURSDAY&branchId=${plBranchId}&mode=ALL&date=${thuIso}`)
+      .set('Authorization', `Bearer ${mainAdminToken}`)
+      .expect(200);
+    const gRow2 = (sheetAfterClosed.body.groups || []).find((g: any) => String(g.group?._id) === String(grp._id));
+    expect(gRow2.expectedTotal).toBe(1100);
+    expect(gRow2.members.some((m: any) => String(m.loanId) === String(closedLoan._id))).toBe(false);
   });
 });
